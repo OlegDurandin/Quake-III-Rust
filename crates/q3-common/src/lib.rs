@@ -12,6 +12,7 @@ pub mod md4;
 pub mod msg;
 pub mod net;
 pub mod netchan;
+pub mod protocol;
 
 pub use error::{ComError, ErrorKind, Q3Result};
 

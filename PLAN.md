@@ -19,7 +19,7 @@ compatible so original assets, servers and clients interoperate.
 | `q3-vm`      | vm.c, vm_interpreted.c               | done: loader + interpreter; runs real qagame.qvm |
 | `q3-server`  | server/*                             | done: runs retail qagame.qvm; clients connect, spawn, play; bots via q3-botlib |
 | `q3-botlib`  | botlib/*                             | done: AAS (load incl. stripped 1.32 files, routing, reachability, movement prediction), AI (chat, goals, movement, weapons, weights, characters, EA), script parser; retail bots play on q3dm17 |
-| `q3-client`  | client/* (incl. sound mixer)         | todo |
+| `q3-client`  | client/* (incl. sound mixer)         | in progress: library done (cl_main, parse, netchan, input, keys, console, scrn, cgame + ui VM interfaces, RoQ cinematics); null renderer/sound; not yet wired into the binary |
 | `q3-renderer`| renderer/*                           | todo (OpenGL via glutin/glow) |
 | `q3-platform`| unix/, sdl/                          | todo (winit, cpal: pure Rust) |
 | `quake3`     | binary                               | dedicated server; `q3probe` test client |

@@ -1,0 +1,12 @@
+[package]
+name = "q3-client"
+description = "Quake 3 client (port of code/client)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-shared.workspace = true
+q3-common.workspace = true
+q3-vm.workspace = true
+q3-botlib.workspace = true

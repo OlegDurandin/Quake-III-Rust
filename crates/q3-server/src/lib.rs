@@ -38,51 +38,16 @@ pub use world::World;
 /// `PERS_SCORE`: must not change, server and game both reference it.
 pub const PERS_SCORE: usize = 0;
 pub const MAX_ENT_CLUSTERS: usize = 16;
-/// Number of old messages that must be kept on client and server for delta
-/// compression and ping estimation.
-pub const PACKET_BACKUP: usize = 32;
-pub const PACKET_MASK: i32 = PACKET_BACKUP as i32 - 1;
-/// Max number of usercmd_t in a packet.
-pub const MAX_PACKET_USERCMDS: usize = 32;
-/// Max string commands buffered for retransmit.
-pub const MAX_RELIABLE_COMMANDS: usize = 64;
-pub const MAX_DOWNLOAD_WINDOW: usize = 8;
-pub const MAX_DOWNLOAD_BLKSIZE: usize = 2048;
+pub use q3_common::protocol::{
+    MAX_DOWNLOAD_BLKSIZE, MAX_DOWNLOAD_WINDOW, MAX_PACKET_USERCMDS, MAX_RELIABLE_COMMANDS, PACKET_BACKUP, PACKET_MASK,
+    SNAPFLAG_NOT_ACTIVE, SNAPFLAG_RATE_DELAYED, SNAPFLAG_SERVERCOUNT, clc, svc,
+};
 /// Max entities in one snapshot.
 pub const MAX_SNAPSHOT_ENTITIES: usize = 256;
 /// `MAX_CHALLENGES` is large to prevent a denial of service attack that
 /// could cycle all of them out before legitimate users connected.
 pub const MAX_CHALLENGES: usize = 1024;
 pub const MAX_MASTER_SERVERS: usize = 5;
-
-pub const SNAPFLAG_RATE_DELAYED: i32 = 1;
-/// Snapshot used during connection and for zombies.
-pub const SNAPFLAG_NOT_ACTIVE: i32 = 2;
-/// Toggled every map_restart so transitions can be detected.
-pub const SNAPFLAG_SERVERCOUNT: i32 = 4;
-
-/// Server to client message opcodes (`svc_ops_e`).
-pub mod svc {
-    pub const BAD: i32 = 0;
-    pub const NOP: i32 = 1;
-    pub const GAMESTATE: i32 = 2;
-    pub const CONFIGSTRING: i32 = 3;
-    pub const BASELINE: i32 = 4;
-    pub const SERVER_COMMAND: i32 = 5;
-    pub const DOWNLOAD: i32 = 6;
-    pub const SNAPSHOT: i32 = 7;
-    pub const EOF: i32 = 8;
-}
-
-/// Client to server message opcodes (`clc_ops_e`).
-pub mod clc {
-    pub const BAD: i32 = 0;
-    pub const NOP: i32 = 1;
-    pub const MOVE: i32 = 2;
-    pub const MOVE_NO_DELTA: i32 = 3;
-    pub const CLIENT_COMMAND: i32 = 4;
-    pub const EOF: i32 = 5;
-}
 
 /// `svEntity_t`.
 #[derive(Debug, Clone, Copy, Default)]

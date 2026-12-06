@@ -26,6 +26,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "q3-client"
+version = "0.1.0"
+dependencies = [
+ "q3-botlib",
+ "q3-common",
+ "q3-shared",
+ "q3-vm",
+]
+
+[[package]]
 name = "q3-common"
 version = "0.1.0"
 dependencies = [
