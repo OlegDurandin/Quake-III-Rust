@@ -9,3 +9,4 @@ license.workspace = true
 q3-shared.workspace = true
 q3-common.workspace = true
 q3-vm.workspace = true
+q3-botlib.workspace = true

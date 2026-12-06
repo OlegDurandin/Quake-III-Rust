@@ -298,11 +298,6 @@ impl Server {
 // frame, packets, masters
 
 impl Ctx<'_> {
-    /// `SV_BotFrame`: the botlib arrives in phase 5.
-    pub(crate) fn bot_frame(&mut self, _time: i32) -> Q3Result<()> {
-        Ok(())
-    }
-
     /// Drops the clients whose reliable command queue overflowed (the
     /// deferred half of `SV_AddServerCommand`). Dropping broadcasts a
     /// message that may overflow further clients, so this repeats until no

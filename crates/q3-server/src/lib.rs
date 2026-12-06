@@ -10,6 +10,9 @@
 //! not borrowed through the server while it runs: server code that may call
 //! the game takes a [`Ctx`], which carries the VM separately.
 
+mod bot;
+mod botlib_aas;
+mod botlib_ai;
 mod ccmds;
 mod client;
 mod game;
@@ -415,6 +418,11 @@ pub struct Server {
     pub sv: Level,
     /// `gvm`: the game module, when not running.
     pub(crate) game_vm: Option<Vm>,
+    /// `botlib_export`: the bot library, taken out while a botlib call
+    /// runs ([`Ctx::with_botlib`]).
+    pub(crate) botlib: Option<Box<q3_botlib::Botlib>>,
+    /// `bot_enable`, read when the game is loaded.
+    pub(crate) bot_enable: bool,
     pub cvars: ServerCvars,
 }
 
@@ -463,6 +471,9 @@ impl Server {
             authorize_address: NetAdr::default(),
             sv: Level::default(),
             game_vm: None,
+            // SV_BotInitBotLib
+            botlib: Some(Box::default()),
+            bot_enable: false,
             cvars,
         }
     }
@@ -556,39 +567,38 @@ impl Server {
 
     /// `SV_BotInitCvars`.
     fn bot_init_cvars(cv: &mut Cvars) {
-        for (name, value) in [
-            ("bot_enable", "1"),
-            ("bot_developer", "0"),
-            ("bot_debug", "0"),
-            ("bot_maxdebugpolys", "2"),
-            ("bot_groundonly", "1"),
-            ("bot_reachability", "0"),
-            ("bot_visualizejumppads", "0"),
-            ("bot_forceclustering", "0"),
-            ("bot_forcereachability", "0"),
-            ("bot_forcewrite", "0"),
-            ("bot_aasoptimize", "0"),
-            ("bot_saveroutingcache", "0"),
-            ("bot_thinktime", "100"),
-            ("bot_reloadcharacters", "0"),
-            ("bot_testichat", "0"),
-            ("bot_testrchat", "0"),
-            ("bot_testsolid", "0"),
-            ("bot_testclusters", "0"),
-            ("bot_fastchat", "0"),
-            ("bot_nochat", "0"),
-            ("bot_pause", "0"),
-            ("bot_report", "0"),
-            ("bot_grapple", "0"),
-            ("bot_rocketjump", "1"),
-            ("bot_challenge", "0"),
-            ("bot_minplayers", "0"),
-            ("bot_interbreedchar", "0"),
-            ("bot_interbreedbots", "10"),
-            ("bot_interbreedcycle", "20"),
-            ("bot_interbreedwrite", "0"),
+        for (name, value, f) in [
+            ("bot_enable", "1", 0),
+            ("bot_developer", "0", flags::CHEAT),
+            ("bot_debug", "0", flags::CHEAT),
+            ("bot_maxdebugpolys", "2", 0),
+            ("bot_groundonly", "1", 0),
+            ("bot_reachability", "0", 0),
+            ("bot_visualizejumppads", "0", flags::CHEAT),
+            ("bot_forceclustering", "0", 0),
+            ("bot_forcereachability", "0", 0),
+            ("bot_forcewrite", "0", 0),
+            ("bot_aasoptimize", "0", 0),
+            ("bot_saveroutingcache", "0", 0),
+            ("bot_thinktime", "100", flags::CHEAT),
+            ("bot_reloadcharacters", "0", 0),
+            ("bot_testichat", "0", 0),
+            ("bot_testrchat", "0", 0),
+            ("bot_testsolid", "0", flags::CHEAT),
+            ("bot_testclusters", "0", flags::CHEAT),
+            ("bot_fastchat", "0", 0),
+            ("bot_nochat", "0", 0),
+            ("bot_pause", "0", flags::CHEAT),
+            ("bot_report", "0", flags::CHEAT),
+            ("bot_grapple", "0", 0),
+            ("bot_rocketjump", "1", 0),
+            ("bot_challenge", "0", 0),
+            ("bot_minplayers", "0", 0),
+            ("bot_interbreedchar", "", flags::CHEAT),
+            ("bot_interbreedbots", "10", flags::CHEAT),
+            ("bot_interbreedcycle", "20", flags::CHEAT),
+            ("bot_interbreedwrite", "", flags::CHEAT),
         ] {
-            let f = if name == "bot_enable" || name == "bot_minplayers" { 0 } else { flags::CHEAT };
             cv.get(name, value, f);
         }
     }

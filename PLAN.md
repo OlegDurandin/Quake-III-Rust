@@ -17,8 +17,8 @@ compatible so original assets, servers and clients interoperate.
 |              | qcommon: cm_* (collision)            | done: BSP load, PVS, areas, box/capsule traces, patches; bit-exact with C on 3000 golden traces |
 |              | qcommon: common.c (frame loop, zone) | done in `quake3`: Com_Init, Com_Frame, Cmd_ExecuteString, rcon redirect |
 | `q3-vm`      | vm.c, vm_interpreted.c               | done: loader + interpreter; runs real qagame.qvm |
-| `q3-server`  | server/*                             | done: runs retail qagame.qvm; clients connect, spawn, play (bots wait for botlib) |
-| `q3-botlib`  | botlib/*                             | todo |
+| `q3-server`  | server/*                             | done: runs retail qagame.qvm; clients connect, spawn, play; bots via q3-botlib |
+| `q3-botlib`  | botlib/*                             | done: AAS (load incl. stripped 1.32 files, routing, reachability, movement prediction), AI (chat, goals, movement, weapons, weights, characters, EA), script parser; retail bots play on q3dm17 |
 | `q3-client`  | client/* (incl. sound mixer)         | todo |
 | `q3-renderer`| renderer/*                           | todo (OpenGL via glutin/glow) |
 | `q3-platform`| unix/, sdl/                          | todo (winit, cpal: pure Rust) |
@@ -37,8 +37,8 @@ Conventions:
 1. **Foundation** — shared, common (cvar/cmd/fs), VM. ✅
 2. **Network layer** — msg, huffman, netchan, net (UDP). ✅
 3. **Collision** — cm_load, cm_trace, cm_patch, cm_test, cm_polylib. ✅
-4. **Server** — sv_* with game QVM; dedicated server runs a map. ✅ (bots need phase 5)
-5. **Botlib** — AAS, AI, chat, weights, script parser.
+4. **Server** — sv_* with game QVM; dedicated server runs a map. ✅
+5. **Botlib** — AAS, AI, chat, weights, script parser. ✅
 6. **Client** — cl_*, cgame/ui QVM interfaces, input, console.
 7. **Renderer** — tr_* (shaders, bsp, md3, curves, sky, flares, fonts).
 8. **Sound** — snd_* mixer, wav/adpcm, cpal output.

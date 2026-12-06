@@ -1,8 +1,8 @@
 //! Interface to the game module.
 //!
 //! Port of `code/server/sv_game.c` (and the client slot part of
-//! `sv_bot.c`). The botlib system calls (200 and up) are answered with
-//! zero until the botlib is ported.
+//! `sv_bot.c`). The botlib system calls 300 and up are in
+//! `botlib_aas.rs` (AAS, elementary actions) and `botlib_ai.rs` (AI).
 
 use q3_common::common::{Common, real_time};
 use q3_common::error::{ComError, Q3Result};
@@ -307,11 +307,62 @@ impl Ctx<'_> {
                 0
             }
 
-            // botlib, until it is ported
-            BOTLIB_SETUP | BOTLIB_LOAD_MAP => {
-                self.botlib_warning();
-                -1
+            // botlib (`botlib_export`)
+            BOTLIB_SETUP => self.bot_lib_setup()?,
+            BOTLIB_SHUTDOWN => self.bot_lib_shutdown()?,
+            BOTLIB_LIBVAR_SET => {
+                let (name, value) = (self.str_arg(i(1))?, self.str_arg(i(2))?);
+                self.with_botlib(|lib, _| lib.lib_var_set(&name, &value))?
             }
+            BOTLIB_LIBVAR_GET => {
+                let (name, buf, size) = (self.str_arg(i(1))?, i(2), i(3));
+                if size > 0 {
+                    let value = self.with_botlib(|lib, _| lib.lib_var_get(&name, size as usize))?;
+                    self.vm()?.write_cstr(buf, &value, size as usize)?;
+                }
+                0
+            }
+            BOTLIB_PC_ADD_GLOBAL_DEFINE => {
+                let s = self.str_arg(i(1))?;
+                q3_botlib::precomp::add_global_define(&s) as i32
+            }
+            BOTLIB_PC_LOAD_SOURCE => {
+                let name = self.str_arg(i(1))?;
+                self.with_botlib(|lib, imp| lib.sources.load_source(imp, &name))?
+            }
+            BOTLIB_PC_FREE_SOURCE => self.with_botlib(|lib, _| lib.sources.free_source(i(1)) as i32)?,
+            BOTLIB_PC_READ_TOKEN => {
+                let token = self.with_botlib(|lib, imp| lib.sources.read_token_handle(imp, i(1)))?;
+                let ok = token.is_some();
+                self.vm()?.write_pod(i(2), &token.unwrap_or_default())?;
+                ok as i32
+            }
+            BOTLIB_PC_SOURCE_FILE_AND_LINE => {
+                match self.with_botlib(|lib, _| lib.sources.source_file_and_line(i(1)))? {
+                    Some((file, line)) => {
+                        // C: strcpy into a MAX_QPATH buffer
+                        self.vm()?.write_cstr(i(2), &file, q3_shared::MAX_QPATH)?;
+                        self.vm()?.write_pod(i(3), &line)?;
+                        1
+                    }
+                    None => 0,
+                }
+            }
+            BOTLIB_START_FRAME => {
+                let time = a.float(1);
+                self.with_botlib(|lib, imp| lib.lib_start_frame(imp, time))?
+            }
+            BOTLIB_LOAD_MAP => {
+                let name = if i(1) == 0 { None } else { Some(self.str_arg(i(1))?) };
+                self.with_botlib(|lib, imp| lib.lib_load_map(imp, name.as_deref()))?
+            }
+            BOTLIB_UPDATENTITY => {
+                let state: Option<q3_botlib::aas::entity::BotEntityState> =
+                    if i(2) == 0 { None } else { Some(self.vm()?.read_pod(i(2))?) };
+                self.with_botlib(|lib, imp| lib.lib_update_entity(imp, i(1), state.as_ref()))?
+            }
+            // `BotExportTest`: a developer hook that does nothing in 1.32
+            BOTLIB_TEST => 0,
             BOTLIB_USER_COMMAND => {
                 let n = i(1);
                 if n >= 0 && (n as usize) < self.sv.maxclients() {
@@ -320,7 +371,29 @@ impl Ctx<'_> {
                 }
                 0
             }
-            n if (200..600).contains(&n) => 0,
+            BOTLIB_GET_SNAPSHOT_ENTITY => {
+                let n = i(1);
+                if n < 0 || n as usize >= self.sv.maxclients() {
+                    -1
+                } else {
+                    self.bot_get_snapshot_entity(n as usize, i(2))
+                }
+            }
+            BOTLIB_GET_CONSOLE_MESSAGE => {
+                let (n, buf, size) = (i(1), i(2), i(3));
+                if n < 0 || n as usize >= self.sv.maxclients() || size < 1 {
+                    0
+                } else if let Some(msg) = self.bot_get_console_message(n as usize, size as usize) {
+                    self.vm()?.write_cstr(buf, &msg, size as usize)?;
+                    1
+                } else {
+                    0
+                }
+            }
+            n if (300..500).contains(&n) || n == BOTLIB_AAS_ALTERNATIVE_ROUTE_GOAL || n == BOTLIB_AAS_PREDICT_ROUTE || n == BOTLIB_AAS_POINT_REACHABILITY_AREA_INDEX => {
+                self.botlib_aas_ea_syscall(a)?
+            }
+            n if (500..575).contains(&n) => self.botlib_ai_syscall(a)?,
 
             TRAP_MEMSET => {
                 traps::memset(self.vm()?, i(1), i(2), i(3))?;
@@ -351,10 +424,6 @@ impl Ctx<'_> {
             TRAP_CEIL => traps::ceil(a.float(1)),
             n => q3_common::drop_error!("Bad game system trap: {n}"),
         })
-    }
-
-    fn botlib_warning(&mut self) {
-        com_printf!("^3WARNING: the botlib is not ported yet; bots are unavailable\n");
     }
 
     /// `G_GET_ENTITY_TOKEN`: the next token of the map's entity string, and
@@ -504,6 +573,7 @@ impl Ctx<'_> {
     /// map_restart.
     pub(crate) fn init_game_progs(&mut self) -> Q3Result<()> {
         self.com.cvars.get("bot_enable", "1", q3_common::cvar::flags::LATCH);
+        self.sv.bot_enable = self.com.cvars.variable_integer("bot_enable") != 0;
         // load the bytecode
         let Some(image) = self.com.fs.read_file("vm/qagame.qvm") else {
             q3_common::fatal_error!("VM_Create on game failed");
