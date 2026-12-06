@@ -56,6 +56,11 @@ impl Vec3 {
     }
 
     #[inline]
+    pub const fn splat(v: f32) -> Self {
+        Vec3([v; 3])
+    }
+
+    #[inline]
     pub fn dot(self, o: Vec3) -> f32 {
         self.0[0] * o.0[0] + self.0[1] * o.0[1] + self.0[2] * o.0[2]
     }
@@ -340,10 +345,16 @@ pub fn vec_to_angles(v: Vec3) -> Vec3 {
 
 /// `AngleVectors`: returns (forward, right, up).
 pub fn angle_vectors(angles: Vec3) -> (Vec3, Vec3, Vec3) {
-    let to_rad = std::f32::consts::PI * 2.0 / 360.0;
-    let (sy, cy) = (angles[YAW] * to_rad).sin_cos();
-    let (sp, cp) = (angles[PITCH] * to_rad).sin_cos();
-    let (sr, cr) = (angles[ROLL] * to_rad).sin_cos();
+    // C: `angle = angles[i] * (M_PI*2 / 360)` with a double M_PI, stored in
+    // a float, then the double sin()/cos() stored in floats
+    let sc = |a: f32| {
+        let angle = (a as f64 * (std::f64::consts::PI * 2.0 / 360.0)) as f32;
+        let (s, c) = (angle as f64).sin_cos();
+        (s as f32, c as f32)
+    };
+    let (sy, cy) = sc(angles[YAW]);
+    let (sp, cp) = sc(angles[PITCH]);
+    let (sr, cr) = sc(angles[ROLL]);
     let forward = Vec3([cp * cy, cp * sy, -sp]);
     let right = Vec3([-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp]);
     let up = Vec3([cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp]);

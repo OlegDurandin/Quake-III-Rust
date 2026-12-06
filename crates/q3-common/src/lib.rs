@@ -1,6 +1,7 @@
 //! Engine core shared by the client and the server (port of `code/qcommon`):
 //! console variables, commands, the virtual filesystem and checksums.
 
+pub mod cm;
 pub mod cmd;
 pub mod cvar;
 pub mod error;

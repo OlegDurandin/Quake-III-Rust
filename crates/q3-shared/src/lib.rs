@@ -9,6 +9,7 @@ pub mod parse;
 pub mod state;
 pub mod print;
 pub mod strings;
+pub mod surfaceflags;
 
 /// Maximum length of a game-relative path name.
 pub const MAX_QPATH: usize = 64;
@@ -53,6 +54,9 @@ pub const MAX_PERSISTANT: usize = 16;
 pub const MAX_POWERUPS: usize = 16;
 pub const MAX_WEAPONS: usize = 16;
 pub const MAX_PS_EVENTS: usize = 2;
+
+/// Bit vector of area visibility.
+pub const MAX_MAP_AREA_BYTES: usize = 32;
 
 /// Command execution timing for `Cbuf_ExecuteText`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

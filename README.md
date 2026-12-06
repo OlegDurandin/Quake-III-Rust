@@ -5,7 +5,8 @@ A 100% Rust rewrite of the Quake III Arena engine and game code.
 **Original:** [id-Software/Quake-III-Arena](https://github.com/id-Software/Quake-III-Arena)
 (GPL-2.0 source release by id Software). This project ports that C code by hand
 into idiomatic Rust, function by function; doc comments name the original C
-function each piece comes from.
+function each piece comes from. Bug and security fixes from
+[ioquake3](https://github.com/ioquake/ioq3) are adopted where they apply.
 
 No game data is included. To play or run the data-dependent tests you need the
 retail `baseq3` paks (`pak0.pk3` … `pak8.pk3`) from your own copy of the game.
@@ -20,7 +21,8 @@ Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
 | ✅ | `q3-common` — cvars, commands, filesystem (pk3), MD4 |
 | ✅ | `q3-vm` — QVM loader and interpreter (runs retail `qagame.qvm`) |
 | ✅ | `q3-common` — msg / Huffman (bit-exact with C, protocol 68), net, netchan |
-| ⏳ | collision, server, botlib, client, renderer, sound, platform, game / cgame / ui |
+| ✅ | `q3-common::cm` — collision: BSP clip hulls, traces, curved patches, PVS, area portals (bit-exact with C) |
+| ⏳ | server, botlib, client, renderer, sound, platform, game / cgame / ui |
 
 ## Building
 

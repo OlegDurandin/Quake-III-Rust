@@ -210,3 +210,27 @@ mod tests {
         assert_eq!(EntityState::read_from(&buf[1..]), Some(es));
     }
 }
+
+/// Result of a collision trace (`trace_t`).
+///
+/// `entity_num` can be 0 to `MAX_GENTITIES - 1`, `ENTITYNUM_NONE` or
+/// `ENTITYNUM_WORLD`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Trace {
+    /// If true, the plane is not valid.
+    pub allsolid: bool,
+    /// If true, the initial point was in a solid area.
+    pub startsolid: bool,
+    /// Time completed, 1.0 = didn't hit anything.
+    pub fraction: f32,
+    /// Final position.
+    pub endpos: Vec3,
+    /// Surface normal at impact, transformed to world space.
+    pub plane: crate::math::Plane,
+    /// Surface hit.
+    pub surface_flags: i32,
+    /// Contents on the other side of the surface hit.
+    pub contents: i32,
+    /// Entity the contacted surface is a part of.
+    pub entity_num: i32,
+}

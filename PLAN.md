@@ -14,7 +14,7 @@ compatible so original assets, servers and clients interoperate.
 | `q3-shared`  | game/q_shared.c, q_math.c            | done: strings, parser, info strings, vector math |
 | `q3-common`  | qcommon: cvar, cmd, files, md4, unzip| done: cvar, cmd buffer/tokenizer/registry, pk3 filesystem, MD4 checksums |
 |              | qcommon: msg, huffman, net_chan, net | done: bit-exact with C (golden tests), UDP + loopback; interop-tested against the C server |
-|              | qcommon: cm_* (collision)            | todo |
+|              | qcommon: cm_* (collision)            | done: BSP load, PVS, areas, box/capsule traces, patches; bit-exact with C on 3000 golden traces |
 |              | qcommon: common.c (frame loop, zone) | todo (lives in the engine crate) |
 | `q3-vm`      | vm.c, vm_interpreted.c               | done: loader + interpreter; runs real qagame.qvm |
 | `q3-server`  | server/*                             | todo |
@@ -36,7 +36,7 @@ Conventions:
 
 1. **Foundation** — shared, common (cvar/cmd/fs), VM. ✅
 2. **Network layer** — msg, huffman, netchan, net (UDP). ✅
-3. **Collision** — cm_load, cm_trace, cm_patch, cm_test, cm_polylib.
+3. **Collision** — cm_load, cm_trace, cm_patch, cm_test, cm_polylib. ✅
 4. **Server** — sv_* with game QVM; dedicated server runs a map with bots.
 5. **Botlib** — AAS, AI, chat, weights, script parser.
 6. **Client** — cl_*, cgame/ui QVM interfaces, input, console.
