@@ -1,0 +1,48 @@
+# Quake-III-Rust
+
+A 100% Rust rewrite of the Quake III Arena engine and game code.
+
+**Original:** [id-Software/Quake-III-Arena](https://github.com/id-Software/Quake-III-Arena)
+(GPL-2.0 source release by id Software). This project ports that C code by hand
+into idiomatic Rust, function by function; doc comments name the original C
+function each piece comes from.
+
+No game data is included. To play or run the data-dependent tests you need the
+retail `baseq3` paks (`pak0.pk3` … `pak8.pk3`) from your own copy of the game.
+
+## Status
+
+Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
+
+| Done | Module |
+|------|--------|
+| ✅ | `q3-shared` — q_shared / q_math: math, info strings, parser, shared state structs |
+| ✅ | `q3-common` — cvars, commands, filesystem (pk3), MD4 |
+| ✅ | `q3-vm` — QVM loader and interpreter (runs retail `qagame.qvm`) |
+| ✅ | `q3-common` — msg / Huffman (bit-exact with C, protocol 68), net, netchan |
+| ⏳ | collision, server, botlib, client, renderer, sound, platform, game / cgame / ui |
+
+## Building
+
+```sh
+cargo build --workspace
+cargo test --workspace
+```
+
+Examples:
+
+```sh
+# list the contents of a baseq3 directory
+cargo run -p q3-common --example fsinfo -- /path/to/quake3
+# run qagame.qvm's GAME_INIT in the Rust VM
+cargo run -p q3-vm --example qagame_smoke -- /path/to/quake3
+# connect to a real Quake 3 server (protocol 68), fetch the gamestate, disconnect
+cargo run -p q3-common --example q3probe -- 127.0.0.1:27960
+```
+
+## License
+
+GPL-2.0-or-later, the same as the original source release. See [COPYING.txt](COPYING.txt).
+
+Quake III Arena is a trademark of id Software. This project is not affiliated
+with or endorsed by id Software or ZeniMax.
