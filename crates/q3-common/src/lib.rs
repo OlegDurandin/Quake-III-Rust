@@ -5,7 +5,9 @@ pub mod cmd;
 pub mod cvar;
 pub mod error;
 pub mod fs;
+pub mod huffman;
 pub mod md4;
+pub mod msg;
 
 pub use error::{ComError, ErrorKind, Q3Result};
 
