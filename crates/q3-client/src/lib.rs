@@ -551,3 +551,30 @@ pub struct ClCtx<'a> {
     pub cl: &'a mut Client,
     pub com: &'a mut Common,
 }
+
+impl Client {
+    /// A client with the given renderer and sound system, not yet
+    /// initialized ([`ClCtx::init`]).
+    pub fn new(re: Box<dyn refapi::Renderer>, snd: Box<dyn sound::SoundSystem>) -> Self {
+        Client {
+            cls: ClientStatic::default(),
+            cl: ClientActive::default(),
+            clc: ClientConnection::default(),
+            con: console::Console::default(),
+            keys: keys::Keys::default(),
+            input: input::InputState::default(),
+            cin: cin::Cinematics::default(),
+            cvars: main_loop::ClientCvars::default(),
+            pings: main_loop::PingState::default(),
+            cgvm: None,
+            uivm: None,
+            re,
+            snd,
+        }
+    }
+
+    /// Runs `f` with a context holding the engine core.
+    pub fn with_ctx<R>(&mut self, com: &mut Common, f: impl FnOnce(&mut ClCtx) -> R) -> R {
+        f(&mut ClCtx { cl: self, com })
+    }
+}

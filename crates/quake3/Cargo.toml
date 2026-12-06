@@ -13,3 +13,4 @@ path = "src/main.rs"
 q3-shared.workspace = true
 q3-common.workspace = true
 q3-server.workspace = true
+q3-client.workspace = true

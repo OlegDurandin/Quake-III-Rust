@@ -2,12 +2,13 @@
 //!
 //! Port of the top of `code/qcommon/common.c` (`Com_Init`, `Com_Frame`,
 //! `Cmd_ExecuteString`, `Cbuf_Execute`) and the dedicated console of
-//! `code/unix/unix_main.c`. Only the dedicated server runs for now; the
-//! client arrives in a later phase.
+//! `code/unix/unix_main.c`. With `dedicated 0` the client runs too, for now
+//! with the null renderer and sound (phases 7 and 8).
 //!
 //! Usage: `quake3 +set fs_basepath <dir> +set dedicated 1 +map q3dm17`.
 
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 
 use q3_common::cmd::Lookup;
 use q3_common::common::{CmdOwner, Common};
@@ -16,6 +17,7 @@ use q3_common::error::{ComError, ErrorKind, Q3Result};
 use q3_common::fs::{FileSystem, FsConfig};
 use q3_common::msg::{MAX_MSGLEN, Msg};
 use q3_common::net::NetSrc;
+use q3_client::Client;
 use q3_server::Server;
 use q3_shared::com_printf;
 
@@ -36,6 +38,11 @@ struct Engine {
     quit: bool,
     console: Receiver<String>,
     dedicated: bool,
+    /// The client, unless dedicated.
+    cl: Option<Client>,
+    /// Console output not yet handed to the client console
+    /// (`CL_ConsolePrint` from `Com_Printf`).
+    print_buf: Arc<Mutex<String>>,
 }
 
 /// `Com_ParseCommandLine`: splits the command line into console lines at
@@ -104,11 +111,6 @@ impl Engine {
         for name in COMMON_COMMANDS {
             com.cmds.add(name, Some(CmdOwner::Common));
         }
-        // CL_InitKeyCommands runs even on a dedicated server, so the binds
-        // in default.cfg are accepted (and ignored until the client exists)
-        for name in ["bind", "unbind", "unbindall", "bindlist"] {
-            com.cmds.add(name, Some(CmdOwner::Client));
-        }
 
         let mut engine = Engine {
             sv: Server::new(&mut com),
@@ -117,7 +119,24 @@ impl Engine {
             quit: false,
             console: spawn_console(),
             dedicated: false,
+            cl: None,
+            print_buf: Arc::new(Mutex::new(String::new())),
         };
+
+        // the client exists unless dedicated is set on the command line
+        // (the cvar is latched: the config can't change it for this run)
+        let dedicated = engine.com.cvars.get("dedicated", "0", flags::LATCH).integer() != 0;
+        engine.dedicated = dedicated;
+        if !dedicated {
+            engine.start_client_output();
+            let mut cl = Client::new(
+                Box::new(q3_client::refapi::NullRenderer::default()),
+                Box::new(q3_client::sound::NullSound::default()),
+            );
+            // CL_InitKeyCommands, before the configs so their binds work
+            cl.with_ctx(&mut engine.com, |ctx| ctx.init_key_commands());
+            engine.cl = Some(cl);
+        }
 
         engine.com.cbuf.add_text("exec default.cfg\n");
         let safe = lines.iter().any(|l| l.eq_ignore_ascii_case("safe") || l.eq_ignore_ascii_case("cvar_restart"));
@@ -130,15 +149,14 @@ impl Engine {
         // override anything from the config files with command line args
         startup_variable(&mut engine.com.cvars, &lines, None);
 
-        // only a dedicated server can run until the client is ported
-        let cv = &mut engine.com.cvars;
-        cv.get("dedicated", "1", flags::LATCH);
-        if cv.variable_integer("dedicated") == 0 {
-            com_printf!("No client yet: forcing dedicated 1\n");
-            cv.set2("dedicated", Some("1"), true);
+        if engine.dedicated {
+            // CL_InitKeyCommands runs even on a dedicated server, so the
+            // binds in default.cfg are accepted (and ignored)
+            for name in ["bind", "unbind", "unbindall", "bindlist"] {
+                engine.com.cmds.add(name, Some(CmdOwner::Client));
+            }
         }
-        cv.get("dedicated", "1", flags::LATCH);
-        engine.dedicated = true;
+        let cv = &mut engine.com.cvars;
         cv.get("com_maxfps", "85", flags::ARCHIVE);
         cv.get("developer", "0", flags::TEMP);
         cv.get("timescale", "1", flags::CHEAT | flags::SYSTEMINFO);
@@ -150,6 +168,10 @@ impl Engine {
 
         engine.com.net.open_ip(&mut engine.com.cvars)?;
         engine.sv.with_ctx(&mut engine.com, |ctx| ctx.add_operator_commands());
+        if let Some(cl) = &mut engine.cl {
+            // CL_Init, then CL_StartHunkUsers at the end of Com_Init
+            cl.with_ctx(&mut engine.com, |ctx| ctx.init().and_then(|_| ctx.start_hunk_users()))?;
+        }
 
         engine.com.frame_time = engine.com.milliseconds();
         for l in &lines {
@@ -184,12 +206,22 @@ impl Engine {
         match self.com.cmds.lookup(&name) {
             Lookup::Handler(CmdOwner::Common) => return self.common_command(&name),
             Lookup::Handler(CmdOwner::Server) => {
+                self.client_map_loading(&name)?;
                 let (sv, com) = (&mut self.sv, &mut self.com);
                 if sv.with_ctx(com, |ctx| ctx.execute_operator_command(&name))? {
                     return Ok(());
                 }
             }
-            Lookup::Handler(CmdOwner::Client) => return Ok(()),
+            Lookup::Handler(CmdOwner::Client) => {
+                if let Some(cl) = &mut self.cl
+                    && cl.with_ctx(&mut self.com, |ctx| ctx.execute_client_command(&name))?
+                {
+                    return Ok(());
+                }
+                if self.cl.is_none() {
+                    return Ok(()); // key commands on a dedicated server
+                }
+            }
             Lookup::Forward | Lookup::NotFound => {}
         }
         // check cvars
@@ -198,12 +230,67 @@ impl Engine {
             return Ok(());
         }
         // check server game commands
-        let (sv, com) = (&mut self.sv, &mut self.com);
-        if sv.with_ctx(com, |ctx| ctx.game_command())? {
-            return Ok(());
+        if self.com.cvars.variable_integer("sv_running") != 0 {
+            let (sv, com) = (&mut self.sv, &mut self.com);
+            if sv.with_ctx(com, |ctx| ctx.game_command())? {
+                return Ok(());
+            }
+        }
+        if let Some(cl) = &mut self.cl {
+            // check client game commands, then ui commands, then send it to
+            // the server
+            let line = text.to_string();
+            return cl.with_ctx(&mut self.com, |ctx| {
+                if ctx.cgame_command()? || ctx.ui_command()? {
+                    return Ok(());
+                }
+                ctx.forward_command_to_server(&line)
+            });
         }
         com_printf!("Unknown command \"{}\"\n", name);
         Ok(())
+    }
+
+    /// `SV_SpawnServer` calls `CL_MapLoading` and `CL_ShutdownAll` when the
+    /// client runs; the server crate can't, so a map command that will
+    /// spawn a server does it first.
+    fn client_map_loading(&mut self, name: &str) -> Q3Result<()> {
+        let Some(cl) = &mut self.cl else { return Ok(()) };
+        let lower = name.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "map" | "devmap" | "spmap" | "spdevmap") || self.com.args.argc() < 2 {
+            return Ok(());
+        }
+        let bsp = format!("maps/{}.bsp", self.com.args.argv(1));
+        if self.com.fs.read_file(&bsp).is_none() {
+            return Ok(()); // SV_Map_f prints "Can't find map"
+        }
+        // the map command's own arguments must survive the client code
+        let args = self.com.args.clone();
+        cl.with_ctx(&mut self.com, |ctx| ctx.map_loading().and_then(|_| ctx.shutdown_all()))?;
+        self.com.args = args;
+        Ok(())
+    }
+
+    /// Prints go to stdout and are queued for the client console.
+    fn start_client_output(&mut self) {
+        let buf = self.print_buf.clone();
+        q3_shared::print::set_sink(Some(Box::new(move |s: &str| {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(s.as_bytes());
+            let _ = out.flush();
+            buf.lock().unwrap_or_else(|e| e.into_inner()).push_str(s);
+        })));
+    }
+
+    /// Hands queued console output to the client console.
+    fn flush_client_output(&mut self) {
+        let Some(cl) = &mut self.cl else { return };
+        let text = std::mem::take(&mut *self.print_buf.lock().unwrap_or_else(|e| e.into_inner()));
+        if !text.is_empty() {
+            let realtime = cl.cls.realtime;
+            cl.con.print(&text, realtime);
+        }
     }
 
     /// The commands of `common.c`, `cmd.c` and `cvar.c`.
@@ -211,8 +298,12 @@ impl Engine {
         let args = self.com.args.as_slice().to_vec();
         match name.to_ascii_lowercase().as_str() {
             "quit" => {
+                // Com_Quit_f
                 let (sv, com) = (&mut self.sv, &mut self.com);
                 sv.with_ctx(com, |ctx| ctx.shutdown("Server quit\n", false))?;
+                if let Some(cl) = &mut self.cl {
+                    cl.with_ctx(&mut self.com, |ctx| ctx.shutdown())?;
+                }
                 self.quit = true;
             }
             "exec" => {
@@ -272,15 +363,29 @@ impl Engine {
         self.com.fs.write_file(filename, &q3_shared::latin1::encode(&out));
     }
 
-    /// `Com_Error` caught at the frame loop: a drop shuts the server down
-    /// and keeps running; anything else quits.
+    /// `Com_Error` caught at the frame loop: a drop shuts the server down,
+    /// disconnects the client and keeps running; anything else quits.
     fn handle_error(&mut self, e: ComError) {
         match e.kind {
-            ErrorKind::Drop | ErrorKind::ServerDisconnect | ErrorKind::Disconnect => {
+            ErrorKind::ServerDisconnect | ErrorKind::Disconnect => {
+                let (sv, com) = (&mut self.sv, &mut self.com);
+                let _ = sv.with_ctx(com, |ctx| ctx.shutdown("Server disconnected", false));
+                self.client_drop();
+            }
+            ErrorKind::Drop => {
                 com_printf!("********************\nERROR: {}\n********************\n", e.message);
                 let msg = format!("Server crashed: {}\n", e.message);
                 let (sv, com) = (&mut self.sv, &mut self.com);
                 let _ = sv.with_ctx(com, |ctx| ctx.shutdown(&msg, false));
+                self.client_drop();
+            }
+            ErrorKind::NeedCd if self.cl.is_some() => {
+                let (sv, com) = (&mut self.sv, &mut self.com);
+                let _ = sv.with_ctx(com, |ctx| ctx.shutdown("Server didn't have CD\n", false));
+                self.client_drop();
+                if let Some(cl) = &mut self.cl {
+                    cl.with_ctx(&mut self.com, |ctx| ctx.cd_dialog());
+                }
             }
             ErrorKind::Fatal | ErrorKind::NeedCd => {
                 let (sv, com) = (&mut self.sv, &mut self.com);
@@ -291,23 +396,49 @@ impl Engine {
         }
     }
 
+    /// The client half of `Com_Error`: `CL_Disconnect( qtrue )`,
+    /// `CL_FlushMemory()`.
+    fn client_drop(&mut self) {
+        if let Some(cl) = &mut self.cl {
+            let r = cl.with_ctx(&mut self.com, |ctx| ctx.disconnect(true).and_then(|_| ctx.flush_memory()));
+            if let Err(e) = r {
+                com_printf!("ERROR during client disconnect: {}\n", e.message);
+            }
+        }
+    }
+
     /// `Com_EventLoop`: console lines and network packets.
     fn event_loop(&mut self) -> Q3Result<()> {
         while let Ok(line) = self.console.try_recv() {
             self.com.cbuf.add_text(&line);
         }
         loop {
-            // loopback packets first, then the socket
-            let packet = self.com.net.get_loop_packet(NetSrc::Server).or_else(|| self.com.net.get_packet());
+            // loopback packets first (client, then server), then the socket
+            if self.cl.is_some()
+                && let Some((from, data)) = self.com.net.get_loop_packet(NetSrc::Client)
+            {
+                let mut msg = Msg::from_bytes(&data, MAX_MSGLEN);
+                let cl = self.cl.as_mut().unwrap();
+                cl.with_ctx(&mut self.com, |ctx| ctx.packet_event(from, &mut msg))?;
+                continue;
+            }
+            let (packet, to_server) = match self.com.net.get_loop_packet(NetSrc::Server) {
+                Some(p) => (Some(p), true),
+                None => (self.com.net.get_packet(), false),
+            };
             let Some((from, data)) = packet else { break };
             if data.len() > MAX_MSGLEN {
                 com_printf!("Com_EventLoop: oversize packet\n");
                 continue;
             }
+            let mut msg = Msg::from_bytes(&data, MAX_MSGLEN);
             if self.com.cvars.variable_integer("sv_running") == 0 {
+                // network packets go to the client when no server runs
+                if !to_server && let Some(cl) = &mut self.cl {
+                    cl.with_ctx(&mut self.com, |ctx| ctx.packet_event(from, &mut msg))?;
+                }
                 continue;
             }
-            let mut msg = Msg::from_bytes(&data, MAX_MSGLEN);
             let (sv, com) = (&mut self.sv, &mut self.com);
             let rcon = sv.with_ctx(com, |ctx| ctx.packet_event(from, &mut msg))?;
             if let Some(req) = rcon {
@@ -346,10 +477,19 @@ impl Engine {
                 self.last_time = self.com.frame_time; // possible on the first frame
             }
             let msec = self.com.frame_time - self.last_time;
-            if msec >= 1 {
+            // a client frame waits for com_maxfps
+            let min_msec = match self.com.cvars.variable_integer("com_maxfps") {
+                fps if fps > 0 && self.cl.is_some() && !self.dedicated => (1000 / fps).max(1),
+                _ => 1,
+            };
+            if msec >= min_msec {
                 break msec;
             }
-            std::thread::yield_now();
+            if self.cl.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            } else {
+                std::thread::yield_now();
+            }
         };
         self.cbuf_execute();
         self.last_time = self.com.frame_time;
@@ -358,7 +498,15 @@ impl Engine {
         let msec = self.modify_msec(msec);
 
         let (sv, com) = (&mut self.sv, &mut self.com);
-        sv.with_ctx(com, |ctx| ctx.frame(msec))
+        sv.with_ctx(com, |ctx| ctx.frame(msec))?;
+
+        // the server frame may have queued commands (sv_killserver, ...)
+        self.flush_client_output();
+        if let Some(cl) = &mut self.cl {
+            cl.with_ctx(&mut self.com, |ctx| ctx.frame(msec))?;
+        }
+        self.flush_client_output();
+        Ok(())
     }
 
     /// `Com_ModifyMsec`: applies fixedtime/timescale and clamps long
