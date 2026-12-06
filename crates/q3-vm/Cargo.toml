@@ -1,0 +1,9 @@
+[package]
+name = "q3-vm"
+description = "Quake 3 virtual machine (QVM) bytecode interpreter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-shared.workspace = true

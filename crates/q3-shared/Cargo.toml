@@ -1,0 +1,6 @@
+[package]
+name = "q3-shared"
+description = "Shared definitions, math and string utilities (port of game/q_shared.c, q_math.c)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

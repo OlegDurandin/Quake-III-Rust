@@ -1,0 +1,10 @@
+[package]
+name = "q3-common"
+description = "Engine core: cvars, commands, filesystem, messages, collision (port of code/qcommon)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-shared.workspace = true
+miniz_oxide.workspace = true
