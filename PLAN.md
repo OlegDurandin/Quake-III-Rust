@@ -1,0 +1,57 @@
+# Quake III Arena → Rust
+
+Goal: a 100% Rust rewrite of the Quake III Arena engine **and** game code
+(original C: `../Quake-III-Arena`, GPL). No C in the final build.
+
+Approach: hand-written idiomatic Rust, module by module. Behaviour follows
+the C source; data formats (pk3, bsp, md3, qvm, network protocol 68) stay
+compatible so original assets, servers and clients interoperate.
+
+## Architecture
+
+| Crate        | Replaces (C)                         | Status |
+|--------------|--------------------------------------|--------|
+| `q3-shared`  | game/q_shared.c, q_math.c            | done: strings, parser, info strings, vector math |
+| `q3-common`  | qcommon: cvar, cmd, files, md4, unzip| done: cvar, cmd buffer/tokenizer/registry, pk3 filesystem, MD4 checksums |
+|              | qcommon: msg, huffman, net_chan      | todo |
+|              | qcommon: cm_* (collision)            | todo |
+|              | qcommon: common.c (frame loop, zone) | todo (lives in the engine crate) |
+| `q3-vm`      | vm.c, vm_interpreted.c               | done: loader + interpreter; runs real qagame.qvm |
+| `q3-server`  | server/*                             | todo |
+| `q3-botlib`  | botlib/*                             | todo |
+| `q3-client`  | client/* (incl. sound mixer)         | todo |
+| `q3-renderer`| renderer/*                           | todo (OpenGL via glutin/glow) |
+| `q3-platform`| unix/, sdl/                          | todo (winit, cpal: pure Rust) |
+| `quake3`     | binary                               | todo |
+| `q3-game`, `q3-cgame`, `q3-ui` | game/, cgame/, q3_ui/ | phase 2: native Rust modules |
+
+Conventions:
+- `Com_Error` → `Result<T, ComError>` propagated with `?`.
+- Quake byte strings ↔ `String` via lossless Latin-1 (`q3_shared::latin1`).
+- Engine-wide printing via `com_printf!` / `com_dprintf!`.
+- Cvars are `Rc<Cvar>` handles with interior mutability (like `cvar_t *`).
+- `unsafe` only at real boundaries (GL, OS audio).
+
+## Phases
+
+1. **Foundation** — shared, common (cvar/cmd/fs), VM. ✅
+2. **Network layer** — msg (bit streams, delta compression), huffman, netchan, net (UDP).
+3. **Collision** — cm_load, cm_trace, cm_patch, cm_test, cm_polylib.
+4. **Server** — sv_* with game QVM; dedicated server runs a map with bots.
+5. **Botlib** — AAS, AI, chat, weights, script parser.
+6. **Client** — cl_*, cgame/ui QVM interfaces, input, console.
+7. **Renderer** — tr_* (shaders, bsp, md3, curves, sky, flares, fonts).
+8. **Sound** — snd_* mixer, wav/adpcm, cpal output.
+9. **Platform + binary** — winit window/input, GL context, main loop.
+10. **Game modules in Rust** — game, cgame, ui (replace QVMs; QVM stays for mods).
+
+## Verification
+
+- Unit tests per module; golden values from the C engine (e.g. pak0.pk3
+  checksum 1566731103 matches retail 1.32).
+- Original QVMs (`../Quake-III-Arena/build/baseq3`) exercise each engine
+  subsystem on real game code before the native ports exist.
+- Network compatibility: Rust client ↔ C server and vice versa.
+
+Examples: `cargo run -p q3-common --example fsinfo -- <basepath>`,
+`cargo run -p q3-vm --example qagame_smoke -- <basepath>`.

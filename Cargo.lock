@@ -33,5 +33,6 @@ version = "0.1.0"
 name = "q3-vm"
 version = "0.1.0"
 dependencies = [
+ "q3-common",
  "q3-shared",
 ]
