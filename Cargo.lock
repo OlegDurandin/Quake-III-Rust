@@ -26,6 +26,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "q3-server"
+version = "0.1.0"
+dependencies = [
+ "q3-common",
+ "q3-shared",
+ "q3-vm",
+]
+
+[[package]]
 name = "q3-shared"
 version = "0.1.0"
 
@@ -34,5 +43,14 @@ name = "q3-vm"
 version = "0.1.0"
 dependencies = [
  "q3-common",
+ "q3-shared",
+]
+
+[[package]]
+name = "quake3"
+version = "0.1.0"
+dependencies = [
+ "q3-common",
+ "q3-server",
  "q3-shared",
 ]

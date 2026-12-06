@@ -1,0 +1,15 @@
+[package]
+name = "quake3"
+description = "Quake 3 engine executable (port of qcommon/common.c Com_Init/Com_Frame)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "quake3"
+path = "src/main.rs"
+
+[dependencies]
+q3-shared.workspace = true
+q3-common.workspace = true
+q3-server.workspace = true

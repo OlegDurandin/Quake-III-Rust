@@ -8,6 +8,7 @@
 //! calls into the engine.
 
 mod opcodes;
+pub mod traps;
 
 use q3_common::error::{ComError, Q3Result};
 use q3_shared::{com_dprintf, latin1};
@@ -268,6 +269,11 @@ impl Vm {
                 self.name
             ))),
         }
+    }
+
+    /// The byte range of `len` bytes at `addr` in [`Vm::memory`], checked.
+    pub fn range_of(&self, addr: i32, len: usize) -> Q3Result<std::ops::Range<usize>> {
+        self.range(addr, len)
     }
 
     /// The whole data image.

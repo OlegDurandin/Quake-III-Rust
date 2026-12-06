@@ -22,7 +22,8 @@ Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
 | ✅ | `q3-vm` — QVM loader and interpreter (runs retail `qagame.qvm`) |
 | ✅ | `q3-common` — msg / Huffman (bit-exact with C, protocol 68), net, netchan |
 | ✅ | `q3-common::cm` — collision: BSP clip hulls, traces, curved patches, PVS, area portals (bit-exact with C) |
-| ⏳ | server, botlib, client, renderer, sound, platform, game / cgame / ui |
+| ✅ | `q3-server` + `quake3` — dedicated server running the retail `qagame.qvm`; clients connect and play |
+| ⏳ | botlib, client, renderer, sound, platform, game / cgame / ui |
 
 ## Building
 

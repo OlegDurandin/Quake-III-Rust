@@ -1,0 +1,11 @@
+[package]
+name = "q3-server"
+description = "Quake 3 game server (port of code/server)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-shared.workspace = true
+q3-common.workspace = true
+q3-vm.workspace = true

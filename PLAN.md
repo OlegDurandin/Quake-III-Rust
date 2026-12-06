@@ -15,14 +15,14 @@ compatible so original assets, servers and clients interoperate.
 | `q3-common`  | qcommon: cvar, cmd, files, md4, unzip| done: cvar, cmd buffer/tokenizer/registry, pk3 filesystem, MD4 checksums |
 |              | qcommon: msg, huffman, net_chan, net | done: bit-exact with C (golden tests), UDP + loopback; interop-tested against the C server |
 |              | qcommon: cm_* (collision)            | done: BSP load, PVS, areas, box/capsule traces, patches; bit-exact with C on 3000 golden traces |
-|              | qcommon: common.c (frame loop, zone) | todo (lives in the engine crate) |
+|              | qcommon: common.c (frame loop, zone) | done in `quake3`: Com_Init, Com_Frame, Cmd_ExecuteString, rcon redirect |
 | `q3-vm`      | vm.c, vm_interpreted.c               | done: loader + interpreter; runs real qagame.qvm |
-| `q3-server`  | server/*                             | todo |
+| `q3-server`  | server/*                             | done: runs retail qagame.qvm; clients connect, spawn, play (bots wait for botlib) |
 | `q3-botlib`  | botlib/*                             | todo |
 | `q3-client`  | client/* (incl. sound mixer)         | todo |
 | `q3-renderer`| renderer/*                           | todo (OpenGL via glutin/glow) |
 | `q3-platform`| unix/, sdl/                          | todo (winit, cpal: pure Rust) |
-| `quake3`     | binary                               | todo |
+| `quake3`     | binary                               | dedicated server; `q3probe` test client |
 | `q3-game`, `q3-cgame`, `q3-ui` | game/, cgame/, q3_ui/ | phase 2: native Rust modules |
 
 Conventions:
@@ -37,7 +37,7 @@ Conventions:
 1. **Foundation** — shared, common (cvar/cmd/fs), VM. ✅
 2. **Network layer** — msg, huffman, netchan, net (UDP). ✅
 3. **Collision** — cm_load, cm_trace, cm_patch, cm_test, cm_polylib. ✅
-4. **Server** — sv_* with game QVM; dedicated server runs a map with bots.
+4. **Server** — sv_* with game QVM; dedicated server runs a map. ✅ (bots need phase 5)
 5. **Botlib** — AAS, AI, chat, weights, script parser.
 6. **Client** — cl_*, cgame/ui QVM interfaces, input, console.
 7. **Renderer** — tr_* (shaders, bsp, md3, curves, sky, flares, fonts).
@@ -55,4 +55,5 @@ Conventions:
 
 Examples: `cargo run -p q3-common --example fsinfo -- <basepath>`,
 `cargo run -p q3-vm --example qagame_smoke -- <basepath>`,
-`cargo run -p q3-common --example q3probe -- <host:port>` (connects to a real server).
+`cargo run -p quake3 --bin quake3 -- +set fs_basepath <dir> +set sv_pure 0 +map q3dm17` (dedicated server),
+`cargo run -p quake3 --bin q3probe -- <host:port> [seconds]` (test client: connects, enters the game, chats; works against the C and Rust servers).

@@ -11,6 +11,7 @@ license = "GPL-2.0-or-later"
 q3-shared = { path = "crates/q3-shared" }
 q3-common = { path = "crates/q3-common" }
 q3-vm = { path = "crates/q3-vm" }
+q3-server = { path = "crates/q3-server" }
 miniz_oxide = "0.9"
 
 [profile.dev]

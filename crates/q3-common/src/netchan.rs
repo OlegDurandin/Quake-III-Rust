@@ -89,6 +89,12 @@ impl Netchan {
         }
     }
 
+    /// Bytes of the current message not sent yet
+    /// (`unsentLength - unsentFragmentStart`).
+    pub fn unsent_length(&self) -> usize {
+        if self.unsent_fragments { self.unsent_buffer.len() - self.unsent_fragment_start } else { 0 }
+    }
+
     /// `Netchan_TransmitNextFragment`: sends one fragment of the current
     /// message.
     pub fn transmit_next_fragment(&mut self, net: &mut Net, cfg: &NetchanConfig) {

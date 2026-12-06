@@ -3,6 +3,7 @@
 
 pub mod cm;
 pub mod cmd;
+pub mod common;
 pub mod cvar;
 pub mod error;
 pub mod fs;
