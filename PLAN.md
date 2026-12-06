@@ -13,7 +13,7 @@ compatible so original assets, servers and clients interoperate.
 |--------------|--------------------------------------|--------|
 | `q3-shared`  | game/q_shared.c, q_math.c            | done: strings, parser, info strings, vector math |
 | `q3-common`  | qcommon: cvar, cmd, files, md4, unzip| done: cvar, cmd buffer/tokenizer/registry, pk3 filesystem, MD4 checksums |
-|              | qcommon: msg, huffman, net_chan      | todo |
+|              | qcommon: msg, huffman, net_chan, net | done: bit-exact with C (golden tests), UDP + loopback; interop-tested against the C server |
 |              | qcommon: cm_* (collision)            | todo |
 |              | qcommon: common.c (frame loop, zone) | todo (lives in the engine crate) |
 | `q3-vm`      | vm.c, vm_interpreted.c               | done: loader + interpreter; runs real qagame.qvm |
@@ -35,7 +35,7 @@ Conventions:
 ## Phases
 
 1. **Foundation** — shared, common (cvar/cmd/fs), VM. ✅
-2. **Network layer** — msg (bit streams, delta compression), huffman, netchan, net (UDP).
+2. **Network layer** — msg, huffman, netchan, net (UDP). ✅
 3. **Collision** — cm_load, cm_trace, cm_patch, cm_test, cm_polylib.
 4. **Server** — sv_* with game QVM; dedicated server runs a map with bots.
 5. **Botlib** — AAS, AI, chat, weights, script parser.
@@ -54,4 +54,5 @@ Conventions:
 - Network compatibility: Rust client ↔ C server and vice versa.
 
 Examples: `cargo run -p q3-common --example fsinfo -- <basepath>`,
-`cargo run -p q3-vm --example qagame_smoke -- <basepath>`.
+`cargo run -p q3-vm --example qagame_smoke -- <basepath>`,
+`cargo run -p q3-common --example q3probe -- <host:port>` (connects to a real server).

@@ -8,6 +8,8 @@ pub mod fs;
 pub mod huffman;
 pub mod md4;
 pub mod msg;
+pub mod net;
+pub mod netchan;
 
 pub use error::{ComError, ErrorKind, Q3Result};
 
