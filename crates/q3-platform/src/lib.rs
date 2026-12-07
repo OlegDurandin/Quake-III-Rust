@@ -1,0 +1,88 @@
+//! The platform layer: the window, its OpenGL context, keyboard and mouse.
+//!
+//! Replaces `code/unix` (`linux_glimp.c`, `linux_qgl.c`), `code/macosx`
+//! and the input half of `code/win32`, following ioquake3's
+//! `code/sdl/sdl_glimp.c` and `sdl_input.c`, on top of winit.
+//!
+//! - [`PlatformWindow`] implements the renderer's
+//!   [`GlWindow`](q3_renderer::glimp::GlWindow) (`GLimp_*`).
+//! - [`Input`] turns winit events into the engine's [`SysEvent`]s
+//!   (`Sys_GetEvent`) and grabs the mouse (`IN_Frame`).
+//! - [`run`] hands the main thread to winit and calls the engine frame
+//!   whenever the event loop is idle.
+
+mod active;
+pub mod events;
+mod gl_glutin;
+#[cfg(target_os = "macos")]
+mod gl_macos;
+pub mod input;
+pub mod keymap;
+pub mod window;
+
+pub use active::{active_event_loop, with_active_event_loop};
+pub use events::{EventQueue, SysEvent, SysEventKind};
+pub use input::{Input, InputFrame};
+pub use window::{GlBackend, PlatformWindow, SharedWindow};
+
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::WindowId;
+
+/// What [`run`] drives: the engine.
+pub trait PlatformApp {
+    /// Where window and device events go, if anywhere.
+    fn input(&mut self) -> Option<&mut Input>;
+    /// `Sys_Milliseconds`: the time stamped on queued events.
+    fn milliseconds(&self) -> i32;
+    /// One engine frame (`Com_Frame`), run inside
+    /// [`with_active_event_loop`] so the renderer can create the window.
+    /// Returns false to leave the event loop.
+    fn frame(&mut self) -> bool;
+}
+
+struct Runner<'a, A: PlatformApp> {
+    app: &'a mut A,
+    started: bool,
+}
+
+impl<A: PlatformApp> ApplicationHandler for Runner<'_, A> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop.set_control_flow(ControlFlow::Poll);
+        self.started = true;
+    }
+
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let time = self.app.milliseconds();
+        if let Some(input) = self.app.input() {
+            input.handle_window_event(&event, time);
+        }
+    }
+
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        let time = self.app.milliseconds();
+        if let Some(input) = self.app.input() {
+            input.handle_device_event(&event, time);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.started || event_loop.exiting() {
+            return;
+        }
+        if !with_active_event_loop(event_loop, || self.app.frame()) {
+            event_loop.exit();
+        }
+    }
+}
+
+/// Runs the winit event loop on this (the main) thread until the app's
+/// frame returns false: events are queued as they arrive, and a frame runs
+/// each time the loop runs out of events (`ControlFlow::Poll`).
+pub fn run(app: &mut impl PlatformApp) -> Result<(), String> {
+    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut runner = Runner { app, started: false };
+    event_loop.run_app(&mut runner).map_err(|e| e.to_string())
+}

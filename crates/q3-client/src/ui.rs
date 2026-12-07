@@ -1022,7 +1022,7 @@ pub(crate) mod retail_tests {
     fn ui_qvm_init() {
         let Some(mut com) = retail_common() else { return };
         let mut cl = test_client();
-        cl.cls.glconfig = cl.re.begin_registration();
+        cl.cls.glconfig = cl.re.begin_registration(&mut com).unwrap();
         let mut ctx = ClCtx { cl: &mut cl, com: &mut com };
 
         let image = ctx.com.fs.read_file("vm/ui.qvm").expect("vm/ui.qvm");

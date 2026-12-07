@@ -2,10 +2,14 @@
 //!
 //! Port of the top of `code/qcommon/common.c` (`Com_Init`, `Com_Frame`,
 //! `Cmd_ExecuteString`, `Cbuf_Execute`) and the dedicated console of
-//! `code/unix/unix_main.c`. With `dedicated 0` the client runs too, for now
-//! with the null renderer and sound (phases 7 and 8).
+//! `code/unix/unix_main.c`. With `dedicated 0` the client runs too, in a
+//! window (`q3-platform`): winit owns the main thread and runs a frame
+//! whenever it is idle; for now with the null renderer and sound (phases 7
+//! and 8).
 //!
 //! Usage: `quake3 +set fs_basepath <dir> +set dedicated 1 +map q3dm17`.
+
+mod platform;
 
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -17,7 +21,8 @@ use q3_common::error::{ComError, ErrorKind, Q3Result};
 use q3_common::fs::{FileSystem, FsConfig};
 use q3_common::msg::{MAX_MSGLEN, Msg};
 use q3_common::net::NetSrc;
-use q3_client::Client;
+use q3_client::{Client, ConnState};
+use q3_platform::SysEventKind;
 use q3_server::Server;
 use q3_shared::com_printf;
 
@@ -43,6 +48,8 @@ struct Engine {
     /// Console output not yet handed to the client console
     /// (`CL_ConsolePrint` from `Com_Printf`).
     print_buf: Arc<Mutex<String>>,
+    /// The client's window and input.
+    platform: Option<platform::ClientPlatform>,
 }
 
 /// `Com_ParseCommandLine`: splits the command line into console lines at
@@ -78,6 +85,19 @@ fn startup_variable(cvars: &mut Cvars, lines: &[String], only: Option<&str>) {
             cvars.get(name, "", 0).add_flags(flags::USER_CREATED);
         }
     }
+}
+
+/// Whether the command line sets `dedicated` (`Com_Init` reads it before
+/// the configs, and the cvar is latched).
+fn dedicated_from_command_line(lines: &[String]) -> bool {
+    let mut dedicated = false;
+    for l in lines {
+        let a = q3_common::cmd::CmdArgs::tokenize(l);
+        if a.argv(0) == "set" && a.argv(1).eq_ignore_ascii_case("dedicated") {
+            dedicated = q3_shared::strings::atoi(a.argv(2)) != 0;
+        }
+    }
+    dedicated
 }
 
 /// Reads stdin lines for the dedicated console (`Sys_ConsoleInput`).
@@ -121,6 +141,7 @@ impl Engine {
             dedicated: false,
             cl: None,
             print_buf: Arc::new(Mutex::new(String::new())),
+            platform: None,
         };
 
         // the client exists unless dedicated is set on the command line
@@ -129,10 +150,9 @@ impl Engine {
         engine.dedicated = dedicated;
         if !dedicated {
             engine.start_client_output();
-            let mut cl = Client::new(
-                Box::new(q3_client::refapi::NullRenderer::default()),
-                Box::new(q3_client::sound::NullSound::default()),
-            );
+            let (platform, re) = platform::ClientPlatform::new(&mut engine.com.cvars);
+            engine.platform = Some(platform);
+            let mut cl = Client::new(re, Box::new(q3_client::sound::NullSound::default()));
             // CL_InitKeyCommands, before the configs so their binds work
             cl.with_ctx(&mut engine.com, |ctx| ctx.init_key_commands());
             engine.cl = Some(cl);
@@ -171,6 +191,9 @@ impl Engine {
         if let Some(cl) = &mut engine.cl {
             // CL_Init, then CL_StartHunkUsers at the end of Com_Init
             cl.with_ctx(&mut engine.com, |ctx| ctx.init().and_then(|_| ctx.start_hunk_users()))?;
+        }
+        if let Some(p) = &mut engine.platform {
+            p.open_window(&mut engine.com.cvars);
         }
 
         engine.com.frame_time = engine.com.milliseconds();
@@ -407,8 +430,9 @@ impl Engine {
         }
     }
 
-    /// `Com_EventLoop`: console lines and network packets.
+    /// `Com_EventLoop`: input events, console lines and network packets.
     fn event_loop(&mut self) -> Q3Result<()> {
+        self.input_events()?;
         while let Ok(line) = self.console.try_recv() {
             self.com.cbuf.add_text(&line);
         }
@@ -443,6 +467,41 @@ impl Engine {
             let rcon = sv.with_ctx(com, |ctx| ctx.packet_event(from, &mut msg))?;
             if let Some(req) = rcon {
                 self.run_rcon(req)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `IN_Frame` and the input part of `Com_EventLoop`: grabs or releases
+    /// the mouse, then hands the queued window events to the client.
+    fn input_events(&mut self) -> Q3Result<()> {
+        let (Some(p), Some(cl)) = (&mut self.platform, &mut self.cl) else { return Ok(()) };
+        let state = cl.cls.state;
+        let loading = state != ConnState::Disconnected && state != ConnState::Active;
+        p.input_frame(&self.com.cvars, cl.cls.key_catchers, loading);
+        while let Some(ev) = p.input.get_event() {
+            match ev.kind {
+                SysEventKind::Key { key, down, repeat } => {
+                    // ioq3: auto-repeat only reaches the console, ui, chat
+                    // and cgame, not the binds
+                    if repeat && cl.cls.key_catchers == 0 {
+                        continue;
+                    }
+                    cl.with_ctx(&mut self.com, |ctx| ctx.key_event(key, down, ev.time as u32))?;
+                }
+                SysEventKind::Char(c) => cl.with_ctx(&mut self.com, |ctx| ctx.char_event(c))?,
+                SysEventKind::Mouse { dx, dy } => cl.with_ctx(&mut self.com, |ctx| ctx.mouse_event(dx, dy, ev.time))?,
+                // ioq3: closing the window quits
+                SysEventKind::Quit => self.com.cbuf.add_text("quit\n"),
+                SysEventKind::Focus(focused) => {
+                    self.com.cvars.set("com_unfocused", if focused { "0" } else { "1" });
+                    // VID_AppActivate: no key stays down across a focus change
+                    cl.with_ctx(&mut self.com, |ctx| ctx.key_clear_states())?;
+                }
+                SysEventKind::Minimized(m) => self.com.cvars.set("com_minimized", if m { "1" } else { "0" }),
+                // the renderer reads GlWindow::drawable_size; the window
+                // isn't user-resizable, so modes change through vid_restart
+                SysEventKind::Resize { .. } => {}
             }
         }
         Ok(())
@@ -506,6 +565,9 @@ impl Engine {
             cl.with_ctx(&mut self.com, |ctx| ctx.frame(msec))?;
         }
         self.flush_client_output();
+        if let Some(p) = &mut self.platform {
+            p.end_frame();
+        }
         Ok(())
     }
 
@@ -533,20 +595,70 @@ impl Engine {
     }
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut engine = match Engine::init(&args) {
-        Ok(e) => e,
+/// `Com_Init`, exiting on failure.
+fn init_or_exit(args: &[String]) -> Engine {
+    match Engine::init(args) {
+        Ok(mut e) => {
+            e.cbuf_execute();
+            e
+        }
         Err(e) => {
             com_printf!("Com_Init failed: {}\n", e.message);
             std::process::exit(1);
         }
-    };
-    engine.cbuf_execute();
-    while !engine.quit {
-        if let Err(e) = engine.frame() {
+    }
+}
+
+/// The client: winit runs the main thread; the engine starts in the first
+/// frame (inside the event loop, so the renderer can open the window) and
+/// runs a `Com_Frame` each time the loop is idle.
+struct ClientApp {
+    args: Vec<String>,
+    engine: Option<Engine>,
+    start: std::time::Instant,
+}
+
+impl q3_platform::PlatformApp for ClientApp {
+    fn input(&mut self) -> Option<&mut q3_platform::Input> {
+        self.engine.as_mut()?.platform.as_mut().map(|p| &mut p.input)
+    }
+
+    fn milliseconds(&self) -> i32 {
+        match &self.engine {
+            Some(e) => e.com.milliseconds(),
+            None => self.start.elapsed().as_millis() as i32,
+        }
+    }
+
+    fn frame(&mut self) -> bool {
+        let engine = self.engine.get_or_insert_with(|| init_or_exit(&self.args));
+        if !engine.quit
+            && let Err(e) = engine.frame()
+        {
             engine.handle_error(e);
         }
+        !engine.quit
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if dedicated_from_command_line(&parse_command_line(&args)) {
+        let mut engine = init_or_exit(&args);
+        while !engine.quit {
+            if let Err(e) = engine.frame() {
+                engine.handle_error(e);
+            }
+        }
+        return;
+    }
+    let mut app = ClientApp { args, engine: None, start: std::time::Instant::now() };
+    if let Err(e) = q3_platform::run(&mut app) {
+        com_printf!("Sys_Init: {}\n", e);
+        std::process::exit(1);
+    }
+    if let Some(p) = app.engine.as_mut().and_then(|e| e.platform.as_mut()) {
+        p.shutdown();
     }
 }
 
@@ -558,5 +670,15 @@ mod tests {
     fn command_line_splits_at_plus_outside_quotes() {
         let args: Vec<String> = ["+set", "fs_game", "\"a+b\"", "+map", "q3dm17"].iter().map(|s| s.to_string()).collect();
         assert_eq!(parse_command_line(&args), vec!["set fs_game \"a+b\"", "map q3dm17"]);
+    }
+
+    #[test]
+    fn dedicated_is_read_from_the_command_line() {
+        let lines = |s: &[&str]| parse_command_line(&s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(dedicated_from_command_line(&lines(&["+set", "dedicated", "1", "+map", "q3dm17"])));
+        assert!(dedicated_from_command_line(&lines(&["+set", "dedicated", "2"])));
+        assert!(!dedicated_from_command_line(&lines(&["+set", "dedicated", "0"])));
+        assert!(!dedicated_from_command_line(&lines(&["+set", "dedicated", "1", "+set", "dedicated", "0"])));
+        assert!(!dedicated_from_command_line(&lines(&["+map", "q3dm17"])));
     }
 }

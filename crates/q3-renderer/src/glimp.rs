@@ -1,0 +1,63 @@
+//! The window and OpenGL context the renderer draws into.
+//!
+//! The `GLimp_*` functions of the platform code (`unix/linux_glimp.c`,
+//! `macosx/macosx_glimp.m`) as a trait, implemented by `q3-platform`.
+//! The renderer uses the fixed-function pipeline of OpenGL 1.x, so the
+//! context must be a compatibility (legacy) context: on macOS that is the
+//! 2.1 legacy profile.
+
+use std::ffi::c_void;
+
+/// The video mode the renderer asks for (`r_mode`, `r_fullscreen`, ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoMode {
+    pub width: i32,
+    pub height: i32,
+    pub fullscreen: bool,
+    /// Bits per color (`r_colorbits`, 0 = desktop default).
+    pub color_bits: i32,
+    pub depth_bits: i32,
+    pub stencil_bits: i32,
+}
+
+/// What the platform reports about the context it created.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextInfo {
+    /// The drawable size in pixels (may differ from the requested mode on
+    /// high-dpi displays or when the window manager resizes it).
+    pub width: i32,
+    pub height: i32,
+    pub color_bits: i32,
+    pub depth_bits: i32,
+    pub stencil_bits: i32,
+    pub fullscreen: bool,
+    /// The display refresh rate in Hz, 0 if unknown.
+    pub display_frequency: i32,
+}
+
+/// `GLimp_*`: the platform's window and GL context.
+pub trait GlWindow {
+    /// `GLimp_Init` / mode change: creates (or recreates) the window and a
+    /// current OpenGL compatibility context for `mode`. `None` if it
+    /// failed (the renderer then tries a fallback mode, as `GLimp_Init`
+    /// does with `r_mode 3`).
+    fn set_mode(&mut self, mode: VideoMode) -> Option<ContextInfo>;
+    /// The current drawable size, after window resizes.
+    fn drawable_size(&self) -> (i32, i32);
+    /// `qwglGetProcAddress` / `dlsym`: a GL entry point of the current
+    /// context, null if missing.
+    fn get_proc_address(&self, name: &str) -> *const c_void;
+    /// `GLimp_EndFrame`: presents the back buffer.
+    fn swap_buffers(&mut self);
+    /// `GLimp_SetGamma`: hardware gamma ramps (256 entries each); false if
+    /// not supported (the renderer then brightens the textures instead).
+    fn set_gamma(&mut self, _red: &[u16; 256], _green: &[u16; 256], _blue: &[u16; 256]) -> bool {
+        false
+    }
+    /// `r_swapInterval`: vsync interval (0 = off), applied by `GLimp_Init`
+    /// and whenever the cvar changes.
+    fn set_swap_interval(&mut self, _interval: i32) {}
+    /// `GLimp_Shutdown`: destroys the context (and the window if
+    /// `destroy_window`).
+    fn shutdown(&mut self, destroy_window: bool);
+}

@@ -1,0 +1,243 @@
+//! The renderer's cvars (`r_*`, registered by `R_Register` in tr_init.c).
+//!
+//! Owned by group C (tr_init). Other groups needing a new cvar (e.g. an
+//! ioq3 addition) append a field here and to [`RendererCvars::register`].
+
+use q3_common::cvar::{CvarRef, Cvars, flags};
+
+use crate::{MAX_POLYS, MAX_POLYVERTS};
+
+/// Every `cvar_t *r_*` of tr_init.c.
+#[derive(Debug, Clone)]
+pub struct RendererCvars {
+    pub r_flare_size: CvarRef,
+    pub r_flare_fade: CvarRef,
+    pub r_rail_width: CvarRef,
+    pub r_rail_core_width: CvarRef,
+    pub r_rail_segment_length: CvarRef,
+    pub r_ignore_fast_path: CvarRef,
+    pub r_verbose: CvarRef,
+    pub r_ignore: CvarRef,
+    pub r_display_refresh: CvarRef,
+    pub r_detail_textures: CvarRef,
+    pub r_znear: CvarRef,
+    pub r_smp: CvarRef,
+    pub r_show_smp: CvarRef,
+    pub r_skip_back_end: CvarRef,
+    pub r_ignorehwgamma: CvarRef,
+    pub r_measure_overdraw: CvarRef,
+    pub r_in_game_video: CvarRef,
+    pub r_fastsky: CvarRef,
+    pub r_draw_sun: CvarRef,
+    pub r_dynamiclight: CvarRef,
+    pub r_dlight_backs: CvarRef,
+    pub r_lodbias: CvarRef,
+    pub r_lodscale: CvarRef,
+    pub r_norefresh: CvarRef,
+    pub r_drawentities: CvarRef,
+    pub r_drawworld: CvarRef,
+    pub r_speeds: CvarRef,
+    pub r_fullbright: CvarRef,
+    pub r_novis: CvarRef,
+    pub r_nocull: CvarRef,
+    pub r_face_plane_cull: CvarRef,
+    pub r_showcluster: CvarRef,
+    pub r_nocurves: CvarRef,
+    pub r_allow_extensions: CvarRef,
+    pub r_ext_compressed_textures: CvarRef,
+    pub r_ext_gamma_control: CvarRef,
+    pub r_ext_multitexture: CvarRef,
+    pub r_ext_compiled_vertex_array: CvarRef,
+    pub r_ext_texture_env_add: CvarRef,
+    pub r_ignore_gl_errors: CvarRef,
+    pub r_logfile: CvarRef,
+    pub r_stencilbits: CvarRef,
+    pub r_depthbits: CvarRef,
+    pub r_colorbits: CvarRef,
+    pub r_stereo: CvarRef,
+    pub r_primitives: CvarRef,
+    pub r_texturebits: CvarRef,
+    pub r_draw_buffer: CvarRef,
+    pub r_gl_driver: CvarRef,
+    pub r_lightmap: CvarRef,
+    pub r_vertex_light: CvarRef,
+    pub r_ui_full_screen: CvarRef,
+    pub r_shadows: CvarRef,
+    pub r_flares: CvarRef,
+    pub r_mode: CvarRef,
+    pub r_nobind: CvarRef,
+    pub r_single_shader: CvarRef,
+    pub r_round_images_down: CvarRef,
+    pub r_color_mip_levels: CvarRef,
+    pub r_picmip: CvarRef,
+    pub r_showtris: CvarRef,
+    pub r_showsky: CvarRef,
+    pub r_shownormals: CvarRef,
+    pub r_finish: CvarRef,
+    pub r_clear: CvarRef,
+    pub r_swap_interval: CvarRef,
+    pub r_texture_mode: CvarRef,
+    pub r_offset_factor: CvarRef,
+    pub r_offset_units: CvarRef,
+    pub r_gamma: CvarRef,
+    pub r_intensity: CvarRef,
+    pub r_lockpvs: CvarRef,
+    pub r_noportals: CvarRef,
+    pub r_portal_only: CvarRef,
+    pub r_subdivisions: CvarRef,
+    pub r_lod_curve_error: CvarRef,
+    pub r_fullscreen: CvarRef,
+    pub r_customwidth: CvarRef,
+    pub r_customheight: CvarRef,
+    pub r_customaspect: CvarRef,
+    pub r_over_bright_bits: CvarRef,
+    pub r_map_over_bright_bits: CvarRef,
+    pub r_debug_surface: CvarRef,
+    pub r_simple_mip_maps: CvarRef,
+    pub r_show_images: CvarRef,
+    pub r_ambient_scale: CvarRef,
+    pub r_directed_scale: CvarRef,
+    pub r_debug_light: CvarRef,
+    pub r_debug_sort: CvarRef,
+    pub r_print_shaders: CvarRef,
+    pub r_save_font_data: CvarRef,
+    pub r_maxpolys: CvarRef,
+    pub r_maxpolyverts: CvarRef,
+}
+
+impl RendererCvars {
+    /// The `Cvar_Get` calls of `R_Register` (without its `AssertCvarRange`
+    /// checks and command registration, which `r_register` in tr_init
+    /// does). Getting an existing cvar again returns the same handle, so
+    /// this is called both when the renderer is created and at every
+    /// `R_Init` (which applies latched values, as in C).
+    ///
+    /// Platform defaults follow the non-Linux, non-Mac C build
+    /// (`r_ext_texture_env_add 1`, `r_stencilbits 8`, `r_gamma 1`);
+    /// `r_glDriver` is informational only (there is no driver to load).
+    pub fn register(cv: &mut Cvars) -> RendererCvars {
+        use flags::{ARCHIVE, CHEAT, LATCH, TEMP};
+        let al = ARCHIVE | LATCH;
+        RendererCvars {
+            // latched and archived variables
+            r_gl_driver: cv.get("r_glDriver", "opengl32", al),
+            r_allow_extensions: cv.get("r_allowExtensions", "1", al),
+            r_ext_compressed_textures: cv.get("r_ext_compressed_textures", "0", al),
+            r_ext_gamma_control: cv.get("r_ext_gamma_control", "1", al),
+            r_ext_multitexture: cv.get("r_ext_multitexture", "1", al),
+            r_ext_compiled_vertex_array: cv.get("r_ext_compiled_vertex_array", "1", al),
+            r_ext_texture_env_add: cv.get("r_ext_texture_env_add", "1", al),
+            r_picmip: cv.get("r_picmip", "1", al),
+            r_round_images_down: cv.get("r_roundImagesDown", "1", al),
+            r_color_mip_levels: cv.get("r_colorMipLevels", "0", LATCH),
+            r_detail_textures: cv.get("r_detailtextures", "1", al),
+            r_texturebits: cv.get("r_texturebits", "0", al),
+            r_colorbits: cv.get("r_colorbits", "0", al),
+            r_stereo: cv.get("r_stereo", "0", al),
+            r_stencilbits: cv.get("r_stencilbits", "8", al),
+            r_depthbits: cv.get("r_depthbits", "0", al),
+            r_over_bright_bits: cv.get("r_overBrightBits", "1", al),
+            r_ignorehwgamma: cv.get("r_ignorehwgamma", "0", al),
+            r_mode: cv.get("r_mode", "3", al),
+            r_fullscreen: cv.get("r_fullscreen", "1", al),
+            r_customwidth: cv.get("r_customwidth", "1600", al),
+            r_customheight: cv.get("r_customheight", "1024", al),
+            r_customaspect: cv.get("r_customaspect", "1", al),
+            r_simple_mip_maps: cv.get("r_simpleMipMaps", "1", al),
+            r_vertex_light: cv.get("r_vertexLight", "0", al),
+            r_ui_full_screen: cv.get("r_uifullscreen", "0", 0),
+            r_subdivisions: cv.get("r_subdivisions", "4", al),
+            r_smp: cv.get("r_smp", "0", al),
+            r_ignore_fast_path: cv.get("r_ignoreFastPath", "1", al),
+
+            // temporary latched variables that can only change over a restart
+            r_display_refresh: cv.get("r_displayRefresh", "0", LATCH),
+            r_fullbright: cv.get("r_fullbright", "0", LATCH | CHEAT),
+            r_map_over_bright_bits: cv.get("r_mapOverBrightBits", "2", LATCH),
+            r_intensity: cv.get("r_intensity", "1", LATCH),
+            r_single_shader: cv.get("r_singleShader", "0", CHEAT | LATCH),
+
+            // archived variables that can change at any time
+            r_lod_curve_error: cv.get("r_lodCurveError", "250", ARCHIVE | CHEAT),
+            r_lodbias: cv.get("r_lodbias", "0", ARCHIVE),
+            r_flares: cv.get("r_flares", "0", ARCHIVE),
+            r_znear: cv.get("r_znear", "4", CHEAT),
+            r_ignore_gl_errors: cv.get("r_ignoreGLErrors", "1", ARCHIVE),
+            r_fastsky: cv.get("r_fastsky", "0", ARCHIVE),
+            r_in_game_video: cv.get("r_inGameVideo", "1", ARCHIVE),
+            r_draw_sun: cv.get("r_drawSun", "0", ARCHIVE),
+            r_dynamiclight: cv.get("r_dynamiclight", "1", ARCHIVE),
+            r_dlight_backs: cv.get("r_dlightBacks", "1", ARCHIVE),
+            r_finish: cv.get("r_finish", "0", ARCHIVE),
+            r_texture_mode: cv.get("r_textureMode", "GL_LINEAR_MIPMAP_NEAREST", ARCHIVE),
+            r_swap_interval: cv.get("r_swapInterval", "0", ARCHIVE),
+            r_gamma: cv.get("r_gamma", "1", ARCHIVE),
+            r_face_plane_cull: cv.get("r_facePlaneCull", "1", ARCHIVE),
+            r_rail_width: cv.get("r_railWidth", "16", ARCHIVE),
+            r_rail_core_width: cv.get("r_railCoreWidth", "6", ARCHIVE),
+            r_rail_segment_length: cv.get("r_railSegmentLength", "32", ARCHIVE),
+            r_primitives: cv.get("r_primitives", "0", ARCHIVE),
+            r_ambient_scale: cv.get("r_ambientScale", "0.6", CHEAT),
+            r_directed_scale: cv.get("r_directedScale", "1", CHEAT),
+
+            // temporary variables that can change at any time
+            r_show_images: cv.get("r_showImages", "0", TEMP),
+            r_debug_light: cv.get("r_debuglight", "0", TEMP),
+            r_debug_sort: cv.get("r_debugSort", "0", CHEAT),
+            r_print_shaders: cv.get("r_printShaders", "0", 0),
+            r_save_font_data: cv.get("r_saveFontData", "0", 0),
+            r_nocurves: cv.get("r_nocurves", "0", CHEAT),
+            r_drawworld: cv.get("r_drawworld", "1", CHEAT),
+            r_lightmap: cv.get("r_lightmap", "0", 0),
+            r_portal_only: cv.get("r_portalOnly", "0", CHEAT),
+            r_flare_size: cv.get("r_flareSize", "40", CHEAT),
+            r_flare_fade: cv.get("r_flareFade", "7", CHEAT),
+            r_show_smp: cv.get("r_showSmp", "0", CHEAT),
+            r_skip_back_end: cv.get("r_skipBackEnd", "0", CHEAT),
+            r_measure_overdraw: cv.get("r_measureOverdraw", "0", CHEAT),
+            r_lodscale: cv.get("r_lodscale", "5", CHEAT),
+            r_norefresh: cv.get("r_norefresh", "0", CHEAT),
+            r_drawentities: cv.get("r_drawentities", "1", CHEAT),
+            r_ignore: cv.get("r_ignore", "1", CHEAT),
+            r_nocull: cv.get("r_nocull", "0", CHEAT),
+            r_novis: cv.get("r_novis", "0", CHEAT),
+            r_showcluster: cv.get("r_showcluster", "0", CHEAT),
+            r_speeds: cv.get("r_speeds", "0", CHEAT),
+            r_verbose: cv.get("r_verbose", "0", CHEAT),
+            r_logfile: cv.get("r_logFile", "0", CHEAT),
+            r_debug_surface: cv.get("r_debugSurface", "0", CHEAT),
+            r_nobind: cv.get("r_nobind", "0", CHEAT),
+            r_showtris: cv.get("r_showtris", "0", CHEAT),
+            r_showsky: cv.get("r_showsky", "0", CHEAT),
+            r_shownormals: cv.get("r_shownormals", "0", CHEAT),
+            r_clear: cv.get("r_clear", "0", CHEAT),
+            r_offset_factor: cv.get("r_offsetfactor", "-1", CHEAT),
+            r_offset_units: cv.get("r_offsetunits", "-2", CHEAT),
+            r_draw_buffer: cv.get("r_drawBuffer", "GL_BACK", CHEAT),
+            r_lockpvs: cv.get("r_lockpvs", "0", CHEAT),
+            r_noportals: cv.get("r_noportals", "0", CHEAT),
+            r_shadows: cv.get("cg_shadows", "1", 0),
+            r_maxpolys: cv.get("r_maxpolys", &MAX_POLYS.to_string(), 0),
+            r_maxpolyverts: cv.get("r_maxpolyverts", &MAX_POLYVERTS.to_string(), 0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_is_idempotent() {
+        let mut cv = Cvars::new();
+        let a = RendererCvars::register(&mut cv);
+        let b = RendererCvars::register(&mut cv);
+        assert!(std::rc::Rc::ptr_eq(&a.r_picmip, &b.r_picmip));
+        assert_eq!(
+            a.r_texture_mode.string().as_str(),
+            "GL_LINEAR_MIPMAP_NEAREST"
+        );
+        assert_eq!(a.r_maxpolys.integer(), 600);
+        assert_eq!(a.r_shadows.name(), "cg_shadows");
+    }
+}

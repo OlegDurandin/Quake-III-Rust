@@ -122,7 +122,7 @@ impl ClCtx<'_> {
     /// of a wide screen are cleared whenever the ui covers the screen or no
     /// game view is drawn.
     fn scr_draw_screen_field(&mut self, stereo: StereoFrame) -> Q3Result<()> {
-        self.cl.re.begin_frame(stereo);
+        self.cl.re.begin_frame(self.com, stereo)?;
 
         let ui_loaded = self.cl.uivm.is_some();
         let ui_fullscreen = ui_loaded && self.call_ui(&[UI_IS_FULLSCREEN])? != 0;
@@ -146,7 +146,7 @@ impl ClCtx<'_> {
             // if the menu covers the entire screen nothing under it is drawn
             let realtime = self.cl.cls.realtime;
             match state {
-                ConnState::Cinematic => self.scr_draw_cinematic(),
+                ConnState::Cinematic => self.scr_draw_cinematic()?,
                 ConnState::Disconnected => {
                     // force the menu up
                     self.cl.snd.stop_all_sounds();
@@ -219,7 +219,7 @@ impl ClCtx<'_> {
             return r;
         }
 
-        let (front, back) = self.cl.re.end_frame();
+        let (front, back) = self.cl.re.end_frame(self.com)?;
         let scr = &mut self.cl.con.scr;
         if scr.cvars.as_ref().is_some_and(|c| c.com_speeds.integer() != 0) {
             scr.time_frontend = front;
@@ -296,9 +296,10 @@ impl ClCtx<'_> {
     }
 
     /// `SCR_DrawNamedPic`.
-    pub fn scr_draw_named_pic(&mut self, x: f32, y: f32, width: f32, height: f32, picname: &str) {
-        let shader = self.cl.re.register_shader(picname);
+    pub fn scr_draw_named_pic(&mut self, x: f32, y: f32, width: f32, height: f32, picname: &str) -> Q3Result<()> {
+        let shader = self.cl.re.register_shader(self.com, picname)?;
         self.scr_draw_pic(x, y, width, height, shader);
+        Ok(())
     }
 
     /// `SCR_DrawChar`: a char at the 640x480 virtual screen size.

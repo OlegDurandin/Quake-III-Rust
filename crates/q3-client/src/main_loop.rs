@@ -653,7 +653,7 @@ impl ClCtx<'_> {
     /// `shutdown(true)` tears down its window and context, and the next
     /// `begin_registration` must bring them back.
     pub fn shutdown_ref(&mut self) {
-        self.cl.re.shutdown(true);
+        self.cl.re.shutdown(self.com, true);
     }
 
     /// `CL_InitRef`. The renderer is created by the engine binary and
@@ -667,13 +667,14 @@ impl ClCtx<'_> {
 
     /// `CL_InitRenderer`. (The console field width is the console's own
     /// business, from `cls.glconfig`.)
-    fn init_renderer(&mut self) {
+    fn init_renderer(&mut self) -> Q3Result<()> {
         // this sets up the renderer and calls R_Init
-        self.cl.cls.glconfig = self.cl.re.begin_registration();
+        self.cl.cls.glconfig = self.cl.re.begin_registration(self.com)?;
         // load character sets
-        self.cl.cls.char_set_shader = self.cl.re.register_shader("gfx/2d/bigchars");
-        self.cl.cls.white_shader = self.cl.re.register_shader("white");
-        self.cl.cls.console_shader = self.cl.re.register_shader("console");
+        self.cl.cls.char_set_shader = self.cl.re.register_shader(self.com, "gfx/2d/bigchars")?;
+        self.cl.cls.white_shader = self.cl.re.register_shader(self.com, "white")?;
+        self.cl.cls.console_shader = self.cl.re.register_shader(self.com, "console")?;
+        Ok(())
     }
 
     /// `CL_StartHunkUsers`: starts the renderer, sound, ui (and nothing
@@ -684,7 +685,7 @@ impl ClCtx<'_> {
         }
         if !self.cl.cls.renderer_started {
             self.cl.cls.renderer_started = true;
-            self.init_renderer();
+            self.init_renderer()?;
         }
         if !self.cl.cls.sound_started {
             // S_Init: the sound system is created by the engine binary
@@ -708,7 +709,7 @@ impl ClCtx<'_> {
         self.shutdown_cgame()?;
         self.shutdown_ui()?;
         // shutdown the renderer, but don't destroy the window or context
-        self.cl.re.shutdown(false);
+        self.cl.re.shutdown(self.com, false);
 
         let cls = &mut self.cl.cls;
         cls.ui_started = false;
@@ -965,7 +966,11 @@ impl ClCtx<'_> {
                 if self.execute_input_command(name) || self.execute_key_command(name) {
                     return Ok(true);
                 }
-                return self.execute_console_command(name);
+                if self.execute_console_command(name)? {
+                    return Ok(true);
+                }
+                // the renderer's commands (R_Init adds them as the client's)
+                return self.cl.re.execute_command(self.com, name);
             }
         }
         Ok(true)

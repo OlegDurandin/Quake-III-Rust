@@ -1,0 +1,12 @@
+[package]
+name = "q3-renderer"
+description = "Quake 3 renderer (port of code/renderer)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-shared.workspace = true
+q3-common.workspace = true
+q3-client.workspace = true
+jpeg-decoder.workspace = true

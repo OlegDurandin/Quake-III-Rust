@@ -1,0 +1,321 @@
+//! Keyboard and mouse input (`IN_*`).
+//!
+//! Port of ioq3's `code/sdl/sdl_input.c` (`IN_ProcessEvents`, `IN_Frame`,
+//! `IN_ActivateMouse`, `IN_DeactivateMouse`) on top of winit: window and
+//! device events become [`SysEvent`]s in the queue `Com_EventLoop` reads.
+
+use winit::dpi::PhysicalPosition;
+use winit::event::{DeviceEvent, ElementState, Ime, MouseScrollDelta, WindowEvent};
+use winit::window::{CursorGrabMode, Window};
+
+use q3_client::keys::{K_BACKSPACE, K_MWHEELDOWN, K_MWHEELUP};
+
+use crate::events::{EventQueue, SysEvent, SysEventKind};
+use crate::keymap::{CONSOLE_KEY, ctrl, mouse_button_to_q3, translate_key};
+use crate::window::SharedWindow;
+
+/// Pixel-precise scrolling (trackpads) produces one wheel click per this
+/// many pixels.
+const WHEEL_PIXELS_PER_CLICK: f64 = 32.0;
+
+/// What `IN_Frame` needs to know about the client this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputFrame {
+    /// `in_mouse`: 0 disables the mouse.
+    pub mouse_enabled: bool,
+    /// `in_nograb` (ioq3): don't grab the pointer in a window.
+    pub nograb: bool,
+    /// `r_fullscreen`.
+    pub fullscreen: bool,
+    /// `Key_GetCatcher() & KEYCATCH_CONSOLE`.
+    pub console_down: bool,
+    /// The client is neither disconnected (main menu) nor active (in game).
+    pub loading: bool,
+}
+
+/// The input state: the event queue and the mouse grab.
+pub struct Input {
+    window: SharedWindow,
+    queue: EventQueue,
+    /// Either control key is down (for `CTRL(key)` char events).
+    ctrl_down: bool,
+    /// `lastKeyDown`: the text of the console key is swallowed.
+    last_key_down: Option<i32>,
+    /// `mouseActive`: the pointer is ours and motion becomes mouse events.
+    mouse_active: bool,
+    /// Whether the pointer is currently grabbed and hidden.
+    grabbed: bool,
+    focused: bool,
+    cursor_inside: bool,
+    /// Sub-pixel motion carried to the next event.
+    motion_frac: (f64, f64),
+    wheel_pixels: f64,
+}
+
+impl Input {
+    /// `IN_Init`.
+    pub fn new(window: SharedWindow) -> Self {
+        Input {
+            window,
+            queue: EventQueue::default(),
+            ctrl_down: false,
+            last_key_down: None,
+            mouse_active: false,
+            grabbed: false,
+            focused: true,
+            cursor_inside: false,
+            motion_frac: (0.0, 0.0),
+            wheel_pixels: 0.0,
+        }
+    }
+
+    /// `Sys_GetEvent`: the next queued event.
+    pub fn get_event(&mut self) -> Option<SysEvent> {
+        self.queue.pop()
+    }
+
+    /// Whether the mouse is active (grabbed for the game).
+    pub fn mouse_active(&self) -> bool {
+        self.mouse_active
+    }
+
+    /// `IN_Frame`: activates or releases the mouse for this frame. In a
+    /// window the mouse is released while the console is down, while
+    /// loading, and when the window loses the focus; the ui and cgame read
+    /// relative motion, so they keep it.
+    pub fn frame(&mut self, st: &InputFrame) {
+        let release = (!st.fullscreen && st.console_down) || (!st.fullscreen && st.loading) || !self.focused;
+        if release || !st.mouse_enabled {
+            self.deactivate_mouse(st.fullscreen);
+        } else {
+            self.activate_mouse(st.fullscreen, st.nograb);
+        }
+    }
+
+    /// `IN_Shutdown`: gives the pointer back.
+    pub fn shutdown(&mut self) {
+        self.deactivate_mouse(false);
+    }
+
+    /// `IN_ActivateMouse`.
+    fn activate_mouse(&mut self, fullscreen: bool, nograb: bool) {
+        let Some(window) = self.window.get() else { return };
+        if !self.mouse_active {
+            self.queue.gobble_motion();
+            self.motion_frac = (0.0, 0.0);
+        }
+        // in_nograb makes no sense in fullscreen mode
+        let grab = fullscreen || !nograb;
+        if grab != self.grabbed || !self.mouse_active {
+            set_grab(&window, grab);
+            self.grabbed = grab;
+        }
+        self.mouse_active = true;
+    }
+
+    /// `IN_DeactivateMouse`.
+    fn deactivate_mouse(&mut self, fullscreen: bool) {
+        let Some(window) = self.window.get() else {
+            self.mouse_active = false;
+            return;
+        };
+        if !self.mouse_active {
+            return;
+        }
+        self.queue.gobble_motion();
+        set_grab(&window, false);
+        self.grabbed = false;
+        // always show the cursor when the mouse is released in a window;
+        // don't warp it unless it's inside the window
+        if !fullscreen && self.cursor_inside {
+            let size = window.inner_size();
+            let _ = window.set_cursor_position(PhysicalPosition::new(size.width / 2, size.height / 2));
+        }
+        self.mouse_active = false;
+    }
+
+    /// `IN_ProcessEvents` for a window event.
+    pub fn handle_window_event(&mut self, event: &WindowEvent, time: i32) {
+        match event {
+            WindowEvent::KeyboardInput { event, .. } => {
+                let key = translate_key(event.physical_key, &event.logical_key);
+                let down = event.state == ElementState::Pressed;
+                let text = if down { event.text.as_deref() } else { None };
+                for kind in key_events(key, down, event.repeat, text, self.ctrl_down, &mut self.last_key_down) {
+                    self.queue.push(time, kind);
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                if self.last_key_down != Some(CONSOLE_KEY) {
+                    for c in text_chars(text) {
+                        self.queue.push(time, SysEventKind::Char(c));
+                    }
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => self.ctrl_down = m.state().control_key(),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let down = *state == ElementState::Pressed;
+                self.queue.push(time, SysEventKind::Key { key: mouse_button_to_q3(*button), down, repeat: false });
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let clicks = match *delta {
+                    MouseScrollDelta::LineDelta(_, y) => (y.signum() as i32, 1),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        self.wheel_pixels += p.y;
+                        let n = (self.wheel_pixels / WHEEL_PIXELS_PER_CLICK).trunc();
+                        self.wheel_pixels -= n * WHEEL_PIXELS_PER_CLICK;
+                        (n.signum() as i32, n.abs() as usize)
+                    }
+                };
+                if clicks.0 != 0 {
+                    let key = if clicks.0 > 0 { K_MWHEELUP } else { K_MWHEELDOWN };
+                    for _ in 0..clicks.1 {
+                        self.queue.push(time, SysEventKind::Key { key, down: true, repeat: false });
+                        self.queue.push(time, SysEventKind::Key { key, down: false, repeat: false });
+                    }
+                }
+            }
+            WindowEvent::CloseRequested => self.queue.push(time, SysEventKind::Quit),
+            WindowEvent::Resized(size) => {
+                let (width, height) = (size.width as i32, size.height as i32);
+                self.queue.push(time, SysEventKind::Resize { width, height });
+            }
+            WindowEvent::Focused(f) => {
+                self.focused = *f;
+                if !f {
+                    self.ctrl_down = false;
+                    self.deactivate_mouse(false);
+                }
+                self.queue.push(time, SysEventKind::Focus(*f));
+            }
+            WindowEvent::Occluded(o) => self.queue.push(time, SysEventKind::Minimized(*o)),
+            WindowEvent::CursorEntered { .. } => self.cursor_inside = true,
+            WindowEvent::CursorLeft { .. } => self.cursor_inside = false,
+            _ => {}
+        }
+    }
+
+    /// `IN_ProcessEvents` for a device event: raw mouse motion while the
+    /// mouse is active.
+    pub fn handle_device_event(&mut self, event: &DeviceEvent, time: i32) {
+        if let DeviceEvent::MouseMotion { delta } = event {
+            if !self.mouse_active {
+                return;
+            }
+            let x = self.motion_frac.0 + delta.0;
+            let y = self.motion_frac.1 + delta.1;
+            let (dx, dy) = (x.trunc(), y.trunc());
+            self.motion_frac = (x - dx, y - dy);
+            if dx != 0.0 || dy != 0.0 {
+                self.queue.push(time, SysEventKind::Mouse { dx: dx as i32, dy: dy as i32 });
+            }
+        }
+    }
+}
+
+/// Grabs and hides the pointer, or releases and shows it. Locking is
+/// relative mode (macOS, Wayland); where only confining exists (Windows,
+/// X11) the raw motion still arrives.
+fn set_grab(window: &Window, grab: bool) {
+    if grab {
+        if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
+            let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+        }
+    } else {
+        let _ = window.set_cursor_grab(CursorGrabMode::None);
+    }
+    window.set_cursor_visible(!grab);
+}
+
+/// The events of one keyboard event (`SDL_KEYDOWN`/`SDL_KEYUP` and the
+/// `SDL_TEXTINPUT` that follows): the key, then its characters.
+///
+/// As in ioq3, backspace types `CTRL('h')` and ctrl+letter types the
+/// control character (the console's ctrl-v, ctrl-a, ctrl-e, ...), and the
+/// console key types nothing.
+pub fn key_events(
+    key: Option<i32>,
+    down: bool,
+    repeat: bool,
+    text: Option<&str>,
+    ctrl_down: bool,
+    last_key_down: &mut Option<i32>,
+) -> Vec<SysEventKind> {
+    let mut out = Vec::new();
+    if let Some(key) = key {
+        out.push(SysEventKind::Key { key, down, repeat });
+    }
+    if !down {
+        *last_key_down = None;
+        return out;
+    }
+    *last_key_down = key;
+    match key {
+        Some(K_BACKSPACE) => out.push(SysEventKind::Char(ctrl('h' as i32))),
+        Some(k) if ctrl_down && ('a' as i32..='z' as i32).contains(&k) => out.push(SysEventKind::Char(ctrl(k))),
+        Some(CONSOLE_KEY) => {}
+        _ if ctrl_down => {}
+        _ => out.extend(text_chars(text.unwrap_or("")).map(SysEventKind::Char)),
+    }
+    out
+}
+
+/// The printable Latin-1 characters of typed text.
+fn text_chars(text: &str) -> impl Iterator<Item = i32> + '_ {
+    text.chars().map(|c| c as i32).filter(|&c| (32..=255).contains(&c) && c != 127)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use q3_client::keys::{K_ENTER, K_SHIFT};
+
+    fn ev(key: Option<i32>, down: bool, text: Option<&str>, ctrl_down: bool) -> Vec<SysEventKind> {
+        let mut last = None;
+        key_events(key, down, false, text, ctrl_down, &mut last)
+    }
+
+    fn key(key: i32, down: bool) -> SysEventKind {
+        SysEventKind::Key { key, down, repeat: false }
+    }
+
+    #[test]
+    fn letters_type_their_layout_text() {
+        let a = 'a' as i32;
+        assert_eq!(ev(Some(a), true, Some("A"), false), vec![key(a, true), SysEventKind::Char('A' as i32)]);
+        assert_eq!(ev(Some(a), false, None, false), vec![key(a, false)]);
+        // a key without a number can still type (dead keys, other layouts)
+        assert_eq!(ev(None, true, Some("é"), false), vec![SysEventKind::Char(0xe9)]);
+        // characters outside Latin-1 and control characters are dropped
+        assert_eq!(ev(None, true, Some("\u{3b1}\r\t"), false), vec![]);
+        assert_eq!(ev(Some(K_ENTER), true, Some("\r"), false), vec![key(K_ENTER, true)]);
+        assert_eq!(ev(Some(K_SHIFT), true, None, false), vec![key(K_SHIFT, true)]);
+    }
+
+    #[test]
+    fn ctrl_letters_and_backspace_type_control_characters() {
+        let v = 'v' as i32;
+        assert_eq!(ev(Some(v), true, Some("\u{16}"), true), vec![key(v, true), SysEventKind::Char(22)]);
+        assert_eq!(ev(Some(v), true, Some("v"), true), vec![key(v, true), SysEventKind::Char(22)]);
+        assert_eq!(ev(Some(K_BACKSPACE), true, Some("\u{8}"), false), vec![key(K_BACKSPACE, true), SysEventKind::Char(8)]);
+        // ctrl with other keys types nothing
+        assert_eq!(ev(Some('1' as i32), true, Some("1"), true), vec![key('1' as i32, true)]);
+    }
+
+    #[test]
+    fn the_console_key_types_nothing() {
+        let mut last = None;
+        let out = key_events(Some(CONSOLE_KEY), true, false, Some("^"), false, &mut last);
+        assert_eq!(out, vec![key(CONSOLE_KEY, true)]);
+        assert_eq!(last, Some(CONSOLE_KEY));
+        key_events(Some(CONSOLE_KEY), false, false, None, false, &mut last);
+        assert_eq!(last, None);
+    }
+
+    #[test]
+    fn repeats_are_marked() {
+        let mut last = None;
+        let out = key_events(Some('w' as i32), true, true, Some("w"), false, &mut last);
+        assert_eq!(out[0], SysEventKind::Key { key: 'w' as i32, down: true, repeat: true });
+    }
+}

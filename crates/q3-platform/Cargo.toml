@@ -1,0 +1,23 @@
+[package]
+name = "q3-platform"
+description = "Quake 3 platform layer: window, OpenGL context, input (port of code/unix, code/macosx, ioq3 code/sdl)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-renderer.workspace = true
+q3-client.workspace = true
+q3-shared.workspace = true
+winit.workspace = true
+glutin.workspace = true
+glutin-winit.workspace = true
+raw-window-handle.workspace = true
+
+# macOS: glutin's CGL backend only creates 3.2/4.1 core contexts, but the
+# renderer needs the fixed-function pipeline, so the legacy (2.1) context
+# is created through NSOpenGL directly
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenGL", "NSOpenGLView", "NSView", "NSResponder", "NSWindow"] }

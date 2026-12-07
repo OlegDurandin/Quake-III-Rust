@@ -1,0 +1,146 @@
+//! The client's window and input: `Sys_GetEvent`/`IN_Frame` glue between
+//! `q3-platform` and the engine, and the renderer construction.
+//!
+//! Until `q3-renderer` provides its renderer the client keeps the null
+//! renderer and this module opens the window itself, clearing it each
+//! frame, so the window exists and takes keyboard and mouse input.
+
+use std::ffi::c_void;
+
+use q3_client::refapi::{NullRenderer, Renderer};
+use q3_common::cvar::{Cvars, flags};
+use q3_platform::{Input, InputFrame, PlatformWindow, SharedWindow};
+use q3_renderer::glimp::{GlWindow, VideoMode};
+use q3_shared::com_printf;
+
+/// The client's platform state.
+pub struct ClientPlatform {
+    pub input: Input,
+    /// The window while the engine owns it (the null renderer doesn't
+    /// draw); a real renderer takes it in [`create_renderer`].
+    window: Option<Box<dyn GlWindow>>,
+    present: Option<Presenter>,
+}
+
+/// `glClearColor` / `glClear` for the blank frames of the null renderer.
+struct Presenter {
+    clear_color: unsafe extern "system" fn(f32, f32, f32, f32),
+    clear: unsafe extern "system" fn(u32),
+}
+
+const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+
+/// The renderer for the client, drawing into `window`.
+///
+/// Integration point for `q3-renderer`: once it has its renderer this
+/// becomes `(Box::new(TrRenderer::new(window)), None)`; the renderer then
+/// calls `set_mode` itself from `BeginRegistration` (`GLimp_Init`), which
+/// runs inside the event loop, and `swap_buffers` from `EndFrame`.
+pub fn create_renderer(window: Box<dyn GlWindow>) -> (Box<dyn Renderer>, Option<Box<dyn GlWindow>>) {
+    (Box::new(NullRenderer::default()), Some(window))
+}
+
+/// `R_GetModeInfo`: the size of `r_mode` (-1: `r_customwidth` x
+/// `r_customheight`). Registers `r_mode` with the renderer's default.
+fn mode_size(cvars: &mut Cvars) -> (i32, i32) {
+    const MODES: [(i32, i32); 12] = [
+        (320, 240),
+        (400, 300),
+        (512, 384),
+        (640, 480),
+        (800, 600),
+        (960, 720),
+        (1024, 768),
+        (1152, 864),
+        (1280, 1024),
+        (1600, 1200),
+        (2048, 1536),
+        (856, 480),
+    ];
+    match cvars.get("r_mode", "3", flags::ARCHIVE | flags::LATCH).integer() {
+        -1 => (cvars.variable_integer("r_customwidth"), cvars.variable_integer("r_customheight")),
+        m if (0..MODES.len() as i32).contains(&m) => MODES[m as usize],
+        _ => MODES[3],
+    }
+}
+
+impl ClientPlatform {
+    /// `IN_Init` and the window (not yet opened); registers the input
+    /// cvars. Returns the platform and the renderer for the client.
+    pub fn new(cvars: &mut Cvars) -> (ClientPlatform, Box<dyn Renderer>) {
+        cvars.get("in_mouse", "1", flags::ARCHIVE);
+        cvars.get("in_nograb", "0", flags::ARCHIVE);
+        cvars.get("com_unfocused", "0", flags::ROM);
+        cvars.get("com_minimized", "0", flags::ROM);
+        let shared = SharedWindow::default();
+        let input = Input::new(shared.clone());
+        let (re, window) = create_renderer(Box::new(PlatformWindow::new(shared)));
+        (ClientPlatform { input, window, present: None }, re)
+    }
+
+    /// With the null renderer: opens the window for `r_mode` /
+    /// `r_fullscreen` (at the end of `Com_Init`, where the real renderer
+    /// would have done it in `CL_InitRenderer`).
+    pub fn open_window(&mut self, cvars: &mut Cvars) {
+        let Some(window) = &mut self.window else { return };
+        let (width, height) = mode_size(cvars);
+        let mode = VideoMode {
+            width,
+            height,
+            fullscreen: cvars.variable_integer("r_fullscreen") != 0,
+            color_bits: cvars.variable_integer("r_colorbits"),
+            depth_bits: cvars.variable_integer("r_depthbits"),
+            stencil_bits: cvars.variable_integer("r_stencilbits"),
+        };
+        let Some(info) = window.set_mode(mode) else {
+            com_printf!("WARNING: could not open the window\n");
+            return;
+        };
+        com_printf!("window: {} x {} (drawable), {} hz\n", info.width, info.height, info.display_frequency);
+        let load = |name: &str| -> *const c_void { window.get_proc_address(name) };
+        let (cc, c) = (load("glClearColor"), load("glClear"));
+        if !cc.is_null() && !c.is_null() {
+            // SAFETY: the entry points of the current context, with their
+            // OpenGL 1.0 signatures
+            self.present = Some(unsafe {
+                Presenter {
+                    clear_color: std::mem::transmute::<*const c_void, unsafe extern "system" fn(f32, f32, f32, f32)>(
+                        cc,
+                    ),
+                    clear: std::mem::transmute::<*const c_void, unsafe extern "system" fn(u32)>(c),
+                }
+            });
+        }
+    }
+
+    /// With the null renderer: a blank frame (`GLimp_EndFrame`).
+    pub fn end_frame(&mut self) {
+        let (Some(window), Some(p)) = (&mut self.window, &self.present) else { return };
+        // SAFETY: the context of `window` is current on this thread
+        unsafe {
+            (p.clear_color)(0.0, 0.0, 0.0, 1.0);
+            (p.clear)(GL_COLOR_BUFFER_BIT);
+        }
+        window.swap_buffers();
+    }
+
+    /// `IN_Frame`: grabs or releases the mouse for the client's state.
+    pub fn input_frame(&mut self, cvars: &Cvars, key_catchers: i32, loading: bool) {
+        self.input.frame(&InputFrame {
+            mouse_enabled: cvars.variable_integer("in_mouse") != 0,
+            nograb: cvars.variable_integer("in_nograb") != 0,
+            fullscreen: cvars.variable_integer("r_fullscreen") != 0,
+            console_down: key_catchers & q3_client::KEYCATCH_CONSOLE != 0,
+            loading,
+        });
+    }
+
+    /// `IN_Shutdown`, `GLimp_Shutdown`.
+    pub fn shutdown(&mut self) {
+        self.input.shutdown();
+        self.present = None;
+        if let Some(w) = &mut self.window {
+            w.shutdown(true);
+        }
+    }
+}

@@ -466,12 +466,12 @@ impl ClCtx<'_> {
                 self.with_vm_parked(call.kind(), vm, |ctx| ctx.scr_update_screen())?;
                 0
             }
-            CommonCall::RRegisterModel => self.cl.re.register_model(&str_arg(vm, i(1))?),
-            CommonCall::RRegisterSkin => self.cl.re.register_skin(&str_arg(vm, i(1))?),
-            CommonCall::RRegisterShaderNoMip => self.cl.re.register_shader_no_mip(&str_arg(vm, i(1))?),
+            CommonCall::RRegisterModel => self.cl.re.register_model(self.com, &str_arg(vm, i(1))?)?,
+            CommonCall::RRegisterSkin => self.cl.re.register_skin(self.com, &str_arg(vm, i(1))?)?,
+            CommonCall::RRegisterShaderNoMip => self.cl.re.register_shader_no_mip(self.com, &str_arg(vm, i(1))?)?,
             CommonCall::RRegisterFont => {
                 let name = str_arg(vm, i(1))?;
-                let font: FontInfo = self.cl.re.register_font(&name, i(2));
+                let font: FontInfo = self.cl.re.register_font(self.com, &name, i(2))?;
                 vm.write_pod(i(3), &font)?;
                 0
             }
@@ -481,7 +481,7 @@ impl ClCtx<'_> {
             }
             CommonCall::RAddRefEntityToScene => {
                 let ent: RefEntity = vm.read_pod(i(1))?;
-                self.cl.re.add_ref_entity_to_scene(&ent);
+                self.cl.re.add_ref_entity_to_scene(&ent)?;
                 0
             }
             CommonCall::RAddPolyToScene | CommonCall::RAddPolysToScene => {
@@ -491,7 +491,7 @@ impl ClCtx<'_> {
                 let verts = (0..total)
                     .map(|k| vm.read_pod::<PolyVert>(i(3) + size * k as i32))
                     .collect::<Q3Result<Vec<_>>>()?;
-                self.cl.re.add_poly_to_scene(i(1), &verts, num);
+                self.cl.re.add_poly_to_scene(i(1), &verts, num)?;
                 0
             }
             CommonCall::RAddLightToScene => {
@@ -501,7 +501,7 @@ impl ClCtx<'_> {
             }
             CommonCall::RRenderScene => {
                 let fd: RefDef = vm.read_pod(i(1))?;
-                self.cl.re.render_scene(&fd);
+                self.cl.re.render_scene(self.com, &fd)?;
                 0
             }
             CommonCall::RSetColor => {
@@ -533,7 +533,7 @@ impl ClCtx<'_> {
             }
             CommonCall::RRemapShader => {
                 let (a1, a2, a3) = (str_arg(vm, i(1))?, str_arg(vm, i(2))?, str_arg(vm, i(3))?);
-                self.cl.re.remap_shader(&a1, &a2, &a3);
+                self.cl.re.remap_shader(self.com, &a1, &a2, &a3)?;
                 0
             }
             CommonCall::SRegisterSound => self.cl.snd.register_sound(&str_arg(vm, i(1))?, i(2) != 0),
@@ -581,7 +581,7 @@ impl ClCtx<'_> {
             CommonCall::CinStopCinematic => self.cin_stop_cinematic(i(1)) as i32,
             CommonCall::CinRunCinematic => self.cin_run_cinematic(i(1))? as i32,
             CommonCall::CinDrawCinematic => {
-                self.cin_draw_cinematic(i(1));
+                self.cin_draw_cinematic(i(1))?;
                 0
             }
             CommonCall::CinSetExtents => {
@@ -814,10 +814,10 @@ impl ClCtx<'_> {
             }
             CG_R_LOADWORLDMAP => {
                 let name = str_arg(vm, i(1))?;
-                self.cl.re.load_world(&name);
+                self.cl.re.load_world(self.com, &name)?;
                 0
             }
-            CG_R_REGISTERSHADER => self.cl.re.register_shader(&str_arg(vm, i(1))?),
+            CG_R_REGISTERSHADER => self.cl.re.register_shader(self.com, &str_arg(vm, i(1))?)?,
             CG_R_LIGHTFORPOINT => {
                 let p = vec_arg(vm, i(1))?;
                 match self.cl.re.light_for_point(p) {
@@ -1080,7 +1080,7 @@ impl ClCtx<'_> {
 
         // have the renderer touch all its images, so they are present on
         // the card even if the driver does deferred loading
-        self.cl.re.end_registration();
+        self.cl.re.end_registration(self.com)?;
 
         // clear anything that got printed
         self.cl.con.clear_notify();

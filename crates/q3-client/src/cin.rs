@@ -1230,14 +1230,14 @@ impl ClCtx<'_> {
     }
 
     /// `CIN_DrawCinematic`.
-    pub fn cin_draw_cinematic(&mut self, handle: i32) {
+    pub fn cin_draw_cinematic(&mut self, handle: i32) -> Q3Result<()> {
         if !valid(handle) || self.cl.cin.table[handle as usize].status == CinStatus::Stop {
-            return;
+            return Ok(());
         }
         let hu = handle as usize;
         let c = &self.cl.cin.table[hu];
         if c.buf.is_none() {
-            return;
+            return Ok(());
         }
         let (x, y, w, h) = self.scr_adjust_from_640(c.xpos as f32, c.ypos as f32, c.width as f32, c.height as f32);
         let (x, y, w, h) = (x as i32, y as i32, w as i32, h as i32);
@@ -1246,14 +1246,15 @@ impl ClCtx<'_> {
         let c = &cin.table[hu];
         if c.dirty && (c.cin_width != c.draw_x || c.cin_height != c.draw_y) {
             let buf2 = cin.resample(hu);
-            self.cl.re.draw_stretch_raw(x, y, w, h, 256, 256, &buf2, handle, true);
+            self.cl.re.draw_stretch_raw(self.com, x, y, w, h, 256, 256, &buf2, handle, true)?;
             cin.table[hu].dirty = false;
-            return;
+            return Ok(());
         }
 
         let (cols, rows, dirty) = (c.draw_x, c.draw_y, c.dirty);
-        self.cl.re.draw_stretch_raw(x, y, w, h, cols, rows, cin.frame(hu, cols, rows), handle, dirty);
+        self.cl.re.draw_stretch_raw(self.com, x, y, w, h, cols, rows, cin.frame(hu, cols, rows), handle, dirty)?;
         cin.table[hu].dirty = false;
+        Ok(())
     }
 
     /// `CIN_SetExtents`.
@@ -1330,11 +1331,12 @@ impl ClCtx<'_> {
     }
 
     /// `SCR_DrawCinematic`.
-    pub fn scr_draw_cinematic(&mut self) {
+    pub fn scr_draw_cinematic(&mut self) -> Q3Result<()> {
         let h = self.cl.cin.cl_handle;
         if valid(h) {
-            self.cin_draw_cinematic(h);
+            self.cin_draw_cinematic(h)?;
         }
+        Ok(())
     }
 
     /// `SCR_RunCinematic`.
@@ -1485,43 +1487,65 @@ mod tests {
     struct RecRenderer(NullRenderer, Rc<RefCell<Log>>);
 
     impl Renderer for RecRenderer {
-        fn shutdown(&mut self, d: bool) {
-            self.0.shutdown(d)
+        fn shutdown(&mut self, c: &mut Common, d: bool) {
+            self.0.shutdown(c, d)
         }
-        fn begin_registration(&mut self) -> GlConfig {
-            self.0.begin_registration()
+        fn begin_registration(&mut self, c: &mut Common) -> Q3Result<GlConfig> {
+            self.0.begin_registration(c)
         }
-        fn register_model(&mut self, n: &str) -> i32 {
-            self.0.register_model(n)
+        fn register_model(&mut self, c: &mut Common, n: &str) -> Q3Result<i32> {
+            self.0.register_model(c, n)
         }
-        fn register_skin(&mut self, n: &str) -> i32 {
-            self.0.register_skin(n)
+        fn register_skin(&mut self, c: &mut Common, n: &str) -> Q3Result<i32> {
+            self.0.register_skin(c, n)
         }
-        fn register_shader(&mut self, n: &str) -> i32 {
-            self.0.register_shader(n)
+        fn register_shader(&mut self, c: &mut Common, n: &str) -> Q3Result<i32> {
+            self.0.register_shader(c, n)
         }
-        fn register_shader_no_mip(&mut self, n: &str) -> i32 {
-            self.0.register_shader_no_mip(n)
+        fn register_shader_no_mip(&mut self, c: &mut Common, n: &str) -> Q3Result<i32> {
+            self.0.register_shader_no_mip(c, n)
         }
-        fn load_world(&mut self, n: &str) {
-            self.0.load_world(n)
+        fn load_world(&mut self, c: &mut Common, n: &str) -> Q3Result<()> {
+            self.0.load_world(c, n)
         }
         fn set_world_vis_data(&mut self, v: &[u8]) {
             self.0.set_world_vis_data(v)
         }
-        fn end_registration(&mut self) {}
+        fn end_registration(&mut self, _: &mut Common) -> Q3Result<()> {
+            Ok(())
+        }
         fn clear_scene(&mut self) {}
-        fn add_ref_entity_to_scene(&mut self, _: &RefEntity) {}
-        fn add_poly_to_scene(&mut self, _: i32, _: &[PolyVert], _: i32) {}
+        fn add_ref_entity_to_scene(&mut self, _: &RefEntity) -> Q3Result<()> {
+            Ok(())
+        }
+        fn add_poly_to_scene(&mut self, _: i32, _: &[PolyVert], _: i32) -> Q3Result<()> {
+            Ok(())
+        }
         fn light_for_point(&mut self, _: Vec3) -> Option<(Vec3, Vec3, Vec3)> {
             None
         }
         fn add_light_to_scene(&mut self, _: Vec3, _: f32, _: f32, _: f32, _: f32) {}
         fn add_additive_light_to_scene(&mut self, _: Vec3, _: f32, _: f32, _: f32, _: f32) {}
-        fn render_scene(&mut self, _: &RefDef) {}
+        fn render_scene(&mut self, _: &mut Common, _: &RefDef) -> Q3Result<()> {
+            Ok(())
+        }
         fn set_color(&mut self, _: Option<[f32; 4]>) {}
         fn draw_stretch_pic(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32, _: i32) {}
-        fn draw_stretch_raw(&mut self, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: &[u8], _: i32, _: bool) {}
+        fn draw_stretch_raw(
+            &mut self,
+            _: &mut Common,
+            _: i32,
+            _: i32,
+            _: i32,
+            _: i32,
+            _: i32,
+            _: i32,
+            _: &[u8],
+            _: i32,
+            _: bool,
+        ) -> Q3Result<()> {
+            Ok(())
+        }
         fn upload_cinematic(&mut self, w: i32, h: i32, cols: i32, rows: i32, data: &[u8], _: i32, dirty: bool) {
             assert!(data.len() >= (cols * rows * 4) as usize);
             let mut log = self.1.borrow_mut();
@@ -1531,9 +1555,11 @@ mod tests {
                 log.bright += 1;
             }
         }
-        fn begin_frame(&mut self, _: StereoFrame) {}
-        fn end_frame(&mut self) -> (i32, i32) {
-            (0, 0)
+        fn begin_frame(&mut self, _: &mut Common, _: StereoFrame) -> Q3Result<()> {
+            Ok(())
+        }
+        fn end_frame(&mut self, _: &mut Common) -> Q3Result<(i32, i32)> {
+            Ok((0, 0))
         }
         fn mark_fragments(&mut self, _: &[Vec3], _: Vec3, _: &mut [Vec3], _: &mut [MarkFragment]) -> i32 {
             0
@@ -1544,10 +1570,12 @@ mod tests {
         fn model_bounds(&mut self, _: i32) -> (Vec3, Vec3) {
             (Vec3::ZERO, Vec3::ZERO)
         }
-        fn register_font(&mut self, _: &str, _: i32) -> FontInfo {
-            FontInfo::default()
+        fn register_font(&mut self, _: &mut Common, _: &str, _: i32) -> Q3Result<FontInfo> {
+            Ok(FontInfo::default())
         }
-        fn remap_shader(&mut self, _: &str, _: &str, _: &str) {}
+        fn remap_shader(&mut self, _: &mut Common, _: &str, _: &str, _: &str) -> Q3Result<()> {
+            Ok(())
+        }
         fn get_entity_token(&mut self) -> Option<String> {
             None
         }

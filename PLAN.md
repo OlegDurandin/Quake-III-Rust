@@ -21,8 +21,8 @@ compatible so original assets, servers and clients interoperate.
 | `q3-botlib`  | botlib/*                             | done: AAS (load incl. stripped 1.32 files, routing, reachability, movement prediction), AI (chat, goals, movement, weapons, weights, characters, EA), script parser; retail bots play on q3dm17 |
 | `q3-client`  | client/* (incl. sound mixer)         | done (headless): cl_main, parse, netchan, input, keys, console, scrn, cgame + ui VM interfaces, RoQ cinematics; `dedicated 0` connects to a local server over loopback and runs the retail cgame/ui QVMs with the null renderer/sound |
 | `q3-renderer`| renderer/*                           | todo (OpenGL via glutin/glow) |
-| `q3-platform`| unix/, sdl/                          | todo (winit, cpal: pure Rust) |
-| `quake3`     | binary                               | dedicated server, or client + local server (`dedicated 0`, headless until the renderer); `q3probe` test client |
+| `q3-platform`| unix/, macosx/, sdl/ (ioq3)          | window + GL context (`GlWindow`: NSOpenGL legacy 2.1 on macOS, glutin compatibility elsewhere), winit input → key/char/mouse events, mouse grab (`IN_Frame`), winit event loop runner; `glwindow` smoke bin. Sound output (cpal) todo |
+| `quake3`     | binary                               | dedicated server, or client + local server (`dedicated 0`: winit owns the main thread, window + input via q3-platform, null renderer until phase 7); `q3probe` test client |
 | `q3-game`, `q3-cgame`, `q3-ui` | game/, cgame/, q3_ui/ | phase 2: native Rust modules |
 
 Conventions:
@@ -56,4 +56,5 @@ Conventions:
 Examples: `cargo run -p q3-common --example fsinfo -- <basepath>`,
 `cargo run -p q3-vm --example qagame_smoke -- <basepath>`,
 `cargo run -p quake3 --bin quake3 -- +set fs_basepath <dir> +set sv_pure 0 +map q3dm17` (dedicated server),
+`cargo run -p q3-platform --bin glwindow -- [seconds] [--glutin]` (opens the window, prints the GL strings, echoes input events),
 `cargo run -p quake3 --bin q3probe -- <host:port> [seconds]` (test client: connects, enters the game, chats; works against the C and Rust servers).

@@ -14,3 +14,5 @@ q3-shared.workspace = true
 q3-common.workspace = true
 q3-server.workspace = true
 q3-client.workspace = true
+q3-platform.workspace = true
+q3-renderer.workspace = true
