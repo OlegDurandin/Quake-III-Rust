@@ -1643,6 +1643,8 @@ mod tests {
             pings: Default::default(),
             cgvm: None,
             uivm: None,
+            native_cgame: None,
+            native_ui: None,
             re: Box::new(RecRenderer(NullRenderer::default(), log.clone())),
             snd: Box::new(RecSound(log.clone())),
         }

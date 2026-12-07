@@ -19,12 +19,16 @@ compatible so original assets, servers and clients interoperate.
 | `q3-vm`      | vm.c, vm_interpreted.c               | done: loader + interpreter; runs real qagame.qvm |
 | `q3-server`  | server/*                             | done: runs retail qagame.qvm; clients connect, spawn, play; bots via q3-botlib |
 | `q3-botlib`  | botlib/*                             | done: AAS (load incl. stripped 1.32 files, routing, reachability, movement prediction), AI (chat, goals, movement, weapons, weights, characters, EA), script parser; retail bots play on q3dm17 |
-| `q3-client`  | client/* (sound in q3-sound)         | done (headless): cl_main, parse, netchan, input, keys, console, scrn, cgame + ui VM interfaces, RoQ cinematics; `dedicated 0` connects to a local server over loopback and runs the retail cgame/ui QVMs with the null renderer/sound |
+| `q3-client`  | client/* (sound in q3-sound)         | done (headless): cl_main, parse, netchan, input, keys, console, scrn, cgame + ui module interfaces (QVM or native, `modules.rs`), RoQ cinematics; `dedicated 0` connects to a local server over loopback and runs the retail cgame/ui QVMs with the null renderer/sound |
 | `q3-sound`   | client/snd_* (dma, mix, mem, adpcm, wavelet) | done: 96 channels with the 1.32 override rules, looping sounds (merging, doppler), spatialization, raw samples (cinematics, WAV music streaming), integer mixer into the `SoundDevice` ring buffer (`SNDDMA_*` contract), WAV loading/resampling with the chunk budget and LRU paging, ADPCM/wavelet/mu-law codecs, play/music/s_list/s_info/s_stop; ioq3 fixes |
 | `q3-renderer`| renderer/*                           | done: OpenGL 1.x fixed-function (own qgl bindings), shaders, images (tga/jpg/bmp/pcx), BSP world + PVS, patches, md3/md4 models, sky, flares, fonts, marks, shadows; the retail cgame draws q3dm17 in a window |
 | `q3-platform`| unix/, macosx/, sdl/ (ioq3)          | window + GL context (`GlWindow`: NSOpenGL legacy 2.1 on macOS, glutin compatibility elsewhere), winit input → key/char/mouse events, mouse grab (`IN_Frame`), winit event loop runner; `glwindow` smoke bin. Sound output: `CpalDevice` (`SNDDMA_*`, ioq3 sdl_snd.c ring buffer + callback) and `beep` smoke bin |
 | `quake3`     | binary                               | dedicated server, or client + local server (`dedicated 0`: winit owns the main thread, window + input via q3-platform, renderer q3-renderer, sound q3-sound through cpal); `q3probe` test client |
-| `q3-game`, `q3-cgame`, `q3-ui` | game/, cgame/, q3_ui/ | phase 2: native Rust modules |
+| `q3-bg`      | game/bg_public.h, bg_misc.c, bg_pmove.c, bg_slidemove.c | done: bg_public.h constants (retail baseq3, no MISSIONPACK), `BG_ITEMLIST` (36 items, C order), item lookup, trajectories, events, `PlayerState`→`EntityState`; `pmove(&mut Pmove, &mut impl PmoveEnv)` with QVM (f32) float semantics; ioq3 fixes; tested on a synthetic floor and q3dm17 via cm |
+| `q3-cgame` | cgame/cg_*.c | Native baseq3 client game (`vm_cgame 0`). Snapshot transitions, prediction, player and weapon animation, camera, entity effects, decals, audio, HUD, team overlay, scoreboard and commands run against the retail game QVM. Regression coverage includes FFA with and without dropped loopback packets, a CTF capture, entry on all 30 original DM/tourney/CTF maps and QVM/native timedemo playback of four.dm_68, q3dm6 TDM and q3ctf2 CTF. Exact visual and audio parity across all assets remains unverified. |
+| `q3-ui`     | ui/ui_public.h, q3_ui/ui_syscalls.c  | interface only: `UiImport` / `UiExport`, `UiClientState`; native when `vm_ui 0` (`Client::register_native_ui`); q3_ui logic not ported yet |
+| `q3-game` | game/g_*.c, game/ai_*.c | Native baseq3 server game (`vm_game 0`). Server tests exercise frags and obituaries with all nine baseq3 weapons on q3dm6, respawn, fraglimit, grenade bounces and fuse, trigger and button driven doors on q3dm7, and riding a bobbing platform on q3dm19. The retail QVM client follows a native timelimit match from q3dm6 intermission into q3dm7. The retail QVM client captures on q3ctf1. Two-slot server tests cover flag recovery and capturelimit, TDM fraglimit, votes, team sessions across map changes, spectator follow and duel admission. Tests cover paired doors on q3dm2, rotation on q3dm11, pendulums on q3dm15 and a train on a two-corner test route. Native bots use retail character and weight files and AAS navigation. Sarge and Xaero play to fraglimit on q3tourney3, and a lone Sarge captures on q3ctf1. Remaining parity work includes the original bot decision states, chat and orders, single-player awards and podium, and broader comparisons of match rules against the retail QVM. |
+| `q3-cgame`, `q3-ui` | cgame/, q3_ui/                 | phase 2: native Rust modules |
 
 Conventions:
 - `Com_Error` → `Result<T, ComError>` propagated with `?`.
@@ -47,6 +51,19 @@ Conventions:
 10. **Game modules in Rust** — game, cgame, ui (replace QVMs; QVM stays for mods).
 
 ## Verification
+
+For baseq3 client parity, the two `retail_four` tests replay the same retail demo through the QVM and Rust modules. They check snapshot progression, listener position and orientation, loop and announcer events, and one-shot events by sample, owner, channel and frame. The audio comparison groups numbered footstep, machinegun and ricochet variants by sound family and excludes random tracer and fragment bounce events. Raw traces retain each sample name. The stereo test runs the real mixer on a clocked memory device and checks that two QVM runs yield identical PCM. Set `Q3_DEMO_TRACE_DIR` to an absolute directory to save both event traces, listener poses and stereo WAV files. The tests use the PK3 installation in the adjacent `Quake-III-Arena/build` tree.
+
+```sh
+Q3_DEMO_TRACE_DIR="$PWD/target/cgame-parity" cargo test --offline -p quake3 --bin quake3 retail_four
+cargo build --offline -p quake3 --bin quake3
+python3 scripts/compare-cgame-demo.py ../Quake-III-Arena/build
+```
+
+The `team_demos_on_both_clients` test records q3dm6 TDM and q3ctf2 CTF on the retail game QVM. It checks all nine baseq3 weapons and two-player team overlay updates, then compares snapshots and camera position and orientation during first-person, third-person and orbit playback. Set `Q3_DEMO_TRACE_DIR` to retain the protocol 68 recordings. The graphics script accepts an external recording through `--demo`, capture times through `--frames` (timedemo frames), and cvar overrides such as `--set cg_drawTeamOverlay 2`.
+
+The graphics comparison needs a window and FFmpeg. It saves six full-resolution TGA pairs, a second QVM capture and per-frame SSIM. The control reports pixel differences inside the lagometer separately because initial ping samples depend on launch timing. The native SSIM always covers the entire image. Known differences on this demo include random footstep and machinegun variants, tracer and fragment audio, and the rendering of transient effects.
+
 
 - Unit tests per module; golden values from the C engine (e.g. pak0.pk3
   checksum 1566731103 matches retail 1.32).

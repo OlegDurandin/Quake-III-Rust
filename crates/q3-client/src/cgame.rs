@@ -1,10 +1,14 @@
 //! The interface to the cgame VM.
 //!
-//! Port of `code/client/cl_cgame.c`. The VM runs taken out of
+//! Port of `code/client/cl_cgame.c`. The module (a QVM or a native
+//! [`q3_cgame::CgameExport`], see [`crate::modules`]) runs taken out of
 //! [`Client::cgvm`](crate::Client::cgvm); its system calls run on a
-//! [`ClCtx`] built from the client and the engine core. The machinery shared
-//! with the ui VM ([`VmKind`], the system call handler, parking the running
-//! VM for nested calls, the botlib precompiler traps) lives here too.
+//! [`ClCtx`] built from the client and the engine core. The QVM system
+//! calls here decode their arguments from VM memory and call the same
+//! functions as the native imports ([`crate::modules::CgameImports`]). The
+//! machinery shared with the ui VM ([`VmKind`], the system call handler,
+//! parking the running VM for nested calls, the botlib precompiler traps,
+//! `vmCvar_t` handling) lives here too.
 
 use std::cell::RefCell;
 
@@ -12,13 +16,19 @@ use q3_common::common::{Common, real_time};
 use q3_common::error::{ComError, ErrorKind, Q3Result};
 use q3_common::fs::{FsMode, FsOrigin};
 use q3_common::protocol::{CMD_BACKUP, CMD_MASK, MAX_RELIABLE_COMMANDS, PACKET_BACKUP, PACKET_MASK, SNAPFLAG_NOT_ACTIVE};
+use q3_botlib::precomp::PcToken;
+use q3_common::cvar::Cvars;
 use q3_shared::game::VmTrace;
 use q3_shared::math::Vec3;
-use q3_shared::state::{EntityState, PlayerState, Pod};
-use q3_shared::{BIG_INFO_STRING, CS_SERVERINFO, CS_SYSTEMINFO, MAX_CONFIGSTRINGS, MAX_GAMESTATE_CHARS, MAX_MAP_AREA_BYTES};
+use q3_shared::modules::VmCvar;
+use q3_shared::state::EntityState;
+use q3_shared::{BIG_INFO_STRING, CS_SERVERINFO, CS_SYSTEMINFO, MAX_CONFIGSTRINGS, MAX_CVAR_VALUE_STRING, MAX_GAMESTATE_CHARS};
 use q3_shared::{com_dprintf, com_printf};
 use q3_vm::{SyscallArgs, SystemCalls, Vm, traps};
 
+pub use q3_cgame::{CGAME_IMPORT_API_VERSION, MAX_ENTITIES_IN_SNAPSHOT, Snapshot};
+
+use crate::modules::{CgameKind, Module, ModuleKind, UiKind};
 use crate::refapi::{FontInfo, MarkFragment, Orientation, PolyVert, RefDef, RefEntity, StereoFrame};
 use crate::{ClCtx, Client, ConnState, KEYCATCH_CGAME, KEYCATCH_CONSOLE, MAX_PARSE_ENTITIES};
 
@@ -149,62 +159,17 @@ pub mod cg_exports {
     pub const CG_EVENT_HANDLING: i32 = 8;
 }
 
-/// `CGAME_IMPORT_API_VERSION`.
-pub const CGAME_IMPORT_API_VERSION: i32 = 4;
-/// `MAX_ENTITIES_IN_SNAPSHOT`.
-pub const MAX_ENTITIES_IN_SNAPSHOT: usize = 256;
 /// `RESET_TIME`: a server time delta further off than this is reset.
 const RESET_TIME: i32 = 500;
 /// What `Hunk_MemoryRemaining` reports: there is no hunk, memory is not
 /// the limit it was (the default `com_hunkMegs` minus a typical level).
 pub const MEMORY_REMAINING: i32 = 32 * 1024 * 1024;
 
-/// `snapshot_t` as the cgame sees it.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Snapshot {
-    /// `SNAPFLAG_RATE_DELAYED`, etc.
-    pub snap_flags: i32,
-    pub ping: i32,
-    /// Server time the message is valid for (in msec).
-    pub server_time: i32,
-    /// Portal area visibility bits.
-    pub areamask: [u8; MAX_MAP_AREA_BYTES],
-    /// Complete information about the current player at this time.
-    pub ps: PlayerState,
-    /// All of the entities that need to be presented.
-    pub num_entities: i32,
-    /// At the time of this snapshot.
-    pub entities: [EntityState; MAX_ENTITIES_IN_SNAPSHOT],
-    /// Text based server commands to execute when this snapshot becomes
-    /// current.
-    pub num_server_commands: i32,
-    pub server_command_sequence: i32,
-}
-
-impl Default for Snapshot {
-    fn default() -> Self {
-        // SAFETY: all-zero is a valid Snapshot (Pod)
-        unsafe { std::mem::zeroed() }
-    }
-}
-// SAFETY: repr(C), 4-byte fields, a 32-byte array and Pod structs; no padding.
-unsafe impl Pod for Snapshot {}
-
 /// Which VM a system call or `VM_Call` is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VmKind {
     Cgame,
     Ui,
-}
-
-impl VmKind {
-    fn slot(self, cl: &mut Client) -> &mut Option<Vm> {
-        match self {
-            VmKind::Cgame => &mut cl.cgvm,
-            VmKind::Ui => &mut cl.uivm,
-        }
-    }
 }
 
 /// The name of the stand-in VM left in the interpreter while the real one
@@ -320,21 +285,27 @@ fn color_arg(vm: &Vm, addr: i32) -> Q3Result<Option<[f32; 4]>> {
 }
 
 impl ClCtx<'_> {
-    /// `VM_Call` on the cgame or ui VM; 0 when it isn't loaded. The VM is
-    /// taken out of the client while it runs.
+    /// `VM_Call` on the cgame or ui module; 0 when it isn't loaded. The
+    /// module is taken out of the client while it runs.
     pub(crate) fn call_vm(&mut self, kind: VmKind, args: &[i32]) -> Q3Result<i32> {
-        let Some(mut vm) = kind.slot(self.cl).take() else {
-            return Ok(0);
-        };
+        match kind {
+            VmKind::Cgame => self.call_module::<CgameKind>(args),
+            VmKind::Ui => self.call_module::<UiKind>(args),
+        }
+    }
+
+    /// `VM_Call` on the QVM `vm`, taken out of slot `K`; puts it back
+    /// unless the slot was refilled meanwhile.
+    pub(crate) fn call_qvm<K: ModuleKind>(&mut self, mut vm: Vm, args: &[i32]) -> Q3Result<i32> {
         let r = {
-            let mut handler = ClientSyscalls { cl: &mut *self.cl, com: &mut *self.com, kind };
+            let mut handler = ClientSyscalls { cl: &mut *self.cl, com: &mut *self.com, kind: K::KIND };
             vm.call(&mut handler, args)
         };
         // a VM freed while parked leaves the placeholder behind
         if vm.name() != PLACEHOLDER_NAME {
-            let slot = kind.slot(self.cl);
+            let slot = K::slot(self.cl);
             if slot.is_none() {
-                *slot = Some(vm);
+                *slot = Some(Module::Qvm(vm));
             }
         }
         r
@@ -345,47 +316,81 @@ impl ClCtx<'_> {
     /// the cgame draws the loading screen with `CG_DRAW_ACTIVE_FRAME`,
     /// `Key_ClearStates` sends key events to the ui, ...). The interpreter
     /// keeps a stand-in meanwhile; the VM goes back before it continues.
+    /// The native counterpart is
+    /// [`with_native_parked`](Self::with_native_parked).
     pub(crate) fn with_vm_parked<R>(
         &mut self,
         kind: VmKind,
         vm: &mut Vm,
         f: impl FnOnce(&mut Self) -> Q3Result<R>,
     ) -> Q3Result<R> {
+        match kind {
+            VmKind::Cgame => self.with_qvm_parked::<CgameKind, R>(vm, f),
+            VmKind::Ui => self.with_qvm_parked::<UiKind, R>(vm, f),
+        }
+    }
+
+    fn with_qvm_parked<K: ModuleKind, R>(&mut self, vm: &mut Vm, f: impl FnOnce(&mut Self) -> Q3Result<R>) -> Q3Result<R> {
         let real = std::mem::replace(vm, placeholder_vm());
-        *kind.slot(self.cl) = Some(real);
+        *K::slot(self.cl) = Some(Module::Qvm(real));
         let r = f(self);
-        match kind.slot(self.cl).take() {
-            Some(real) => {
+        let slot = K::slot(self.cl);
+        match slot.take() {
+            Some(Module::Qvm(real)) => {
                 let stand_in = std::mem::replace(vm, real);
                 SPARE_VM.with(|s| *s.borrow_mut() = Some(stand_in));
                 r
             }
-            None => {
+            other => {
+                *slot = other;
                 r?;
-                Err(ComError::drop(format!("{:?} VM freed during a system call", kind)))
+                Err(ComError::drop(format!("{:?} VM freed during a system call", K::KIND)))
             }
         }
+    }
+
+    /// `PC_AddGlobalDefine`.
+    pub(crate) fn pc_add_global_define(define: &str) -> bool {
+        q3_botlib::precomp::add_global_define(define)
+    }
+
+    /// `PC_LoadSourceHandle`: a handle, 0 on failure.
+    pub(crate) fn pc_load_source(&mut self, filename: &str) -> i32 {
+        let mut imp = PcImport { com: &mut *self.com };
+        PC_SOURCES.with(|s| s.borrow_mut().load_source(&mut imp, filename))
+    }
+
+    /// `PC_FreeSourceHandle`.
+    pub(crate) fn pc_free_source(handle: i32) -> bool {
+        PC_SOURCES.with(|s| s.borrow_mut().free_source(handle))
+    }
+
+    /// `PC_ReadTokenHandle`: `None` at the end of the source.
+    pub(crate) fn pc_read_token(&mut self, handle: i32) -> Option<PcToken> {
+        let mut imp = PcImport { com: &mut *self.com };
+        PC_SOURCES.with(|s| s.borrow_mut().read_token_handle(&mut imp, handle))
+    }
+
+    /// `PC_SourceFileAndLine`.
+    pub(crate) fn pc_source_file_and_line(handle: i32) -> Option<(String, i32)> {
+        PC_SOURCES.with(|s| s.borrow().source_file_and_line(handle))
     }
 
     /// The precompiler traps (`PC_*`) shared by the cgame and ui: the
     /// botlib's `PC_LoadSourceHandle` etc.
     pub(crate) fn pc_syscall(&mut self, vm: &mut Vm, which: PcCall, a: &SyscallArgs) -> Q3Result<i32> {
         let i = |n: usize| a.int(n);
-        let mut imp = PcImport { com: &mut *self.com };
         Ok(match which {
-            PcCall::AddGlobalDefine => q3_botlib::precomp::add_global_define(&str_arg(vm, i(1))?) as i32,
-            PcCall::LoadSource => {
-                let name = str_arg(vm, i(1))?;
-                PC_SOURCES.with(|s| s.borrow_mut().load_source(&mut imp, &name))
-            }
-            PcCall::FreeSource => PC_SOURCES.with(|s| s.borrow_mut().free_source(i(1))) as i32,
+            PcCall::AddGlobalDefine => Self::pc_add_global_define(&str_arg(vm, i(1))?) as i32,
+            PcCall::LoadSource => self.pc_load_source(&str_arg(vm, i(1))?),
+            PcCall::FreeSource => Self::pc_free_source(i(1)) as i32,
             PcCall::ReadToken => {
-                let token = PC_SOURCES.with(|s| s.borrow_mut().read_token_handle(&mut imp, i(1)));
+                let token = self.pc_read_token(i(1));
                 let ok = token.is_some();
                 vm.write_pod(i(2), &token.unwrap_or_default())?;
                 ok as i32
             }
-            PcCall::SourceFileAndLine => match PC_SOURCES.with(|s| s.borrow().source_file_and_line(i(1))) {
+            PcCall::SourceFileAndLine => match Self::pc_source_file_and_line(i(1)) {
                 Some((file, line)) => {
                     vm.write_cstr(i(2), &file, q3_shared::MAX_QPATH)?;
                     vm.write_i32(i(3), line)?;
@@ -394,6 +399,13 @@ impl ClCtx<'_> {
                 None => 0,
             },
         })
+    }
+
+    /// `Key_SetCatcher` for a module: ioq3 fix, a module can't close the
+    /// console.
+    pub(crate) fn module_set_catcher(&mut self, catcher: i32) {
+        let catcher = catcher | (self.key_get_catcher() & KEYCATCH_CONSOLE);
+        self.key_set_catcher(catcher);
     }
 
     /// The system calls the cgame and ui number differently but implement
@@ -410,11 +422,21 @@ impl ClCtx<'_> {
             CommonCall::Error => return Err(ComError::drop(str_arg(vm, i(1))?)),
             CommonCall::Milliseconds => self.com.milliseconds(),
             CommonCall::CvarRegister => {
-                traps::cvar_register(vm, &mut self.com.cvars, i(1), i(2), i(3), i(4))?;
+                let (name, default) = (str_arg(vm, i(2))?, str_arg(vm, i(3))?);
+                if i(1) == 0 {
+                    vm_cvar_register(&mut self.com.cvars, None, &name, &default, i(4))?;
+                } else {
+                    let mut v = VmCvar::default();
+                    vm_cvar_register(&mut self.com.cvars, Some(&mut v), &name, &default, i(4))?;
+                    write_vm_cvar(vm, i(1), &v)?;
+                }
                 0
             }
             CommonCall::CvarUpdate => {
-                traps::cvar_update(vm, &self.com.cvars, i(1))?;
+                let mut v = VmCvar { handle: vm.read_i32(i(1))?, modification_count: vm.read_i32(i(1) + 4)?, ..Default::default() };
+                if vm_cvar_update(&self.com.cvars, &mut v)? {
+                    write_vm_cvar(vm, i(1), &v)?;
+                }
                 0
             }
             CommonCall::CvarSet => {
@@ -524,10 +546,7 @@ impl ClCtx<'_> {
                 let tag = self.cl.re.lerp_tag(i(2), i(3), i(4), f(5), &name);
                 // R_LerpTag clears the tag to the identity when not found
                 let found = tag.is_some();
-                let tag = tag.unwrap_or(Orientation {
-                    origin: Vec3::ZERO,
-                    axis: [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)],
-                });
+                let tag = tag.unwrap_or(Orientation::IDENTITY);
                 vm.write_pod(i(1), &tag)?;
                 found as i32
             }
@@ -553,9 +572,7 @@ impl ClCtx<'_> {
             CommonCall::KeyIsDown => self.cl.keys.is_down(i(1)) as i32,
             CommonCall::KeyGetCatcher => self.key_get_catcher(),
             CommonCall::KeySetCatcher => {
-                // ioq3 fix: don't allow the module to close the console
-                let catcher = i(1) | (self.key_get_catcher() & KEYCATCH_CONSOLE);
-                self.key_set_catcher(catcher);
+                self.module_set_catcher(i(1));
                 0
             }
             CommonCall::GetGlconfig => {
@@ -703,16 +720,8 @@ impl ClCtx<'_> {
                 0
             }
             CG_REMOVECOMMAND => {
-                // ioq3 fix (Cmd_RemoveCommandSafe): the cgame may only remove
-                // its own commands
                 let name = str_arg(vm, i(1))?;
-                match self.com.cmds.lookup(&name) {
-                    q3_common::cmd::Lookup::Handler(_) => {
-                        q3_common::drop_error!("Restricted source tried to remove system command \"{name}\"")
-                    }
-                    q3_common::cmd::Lookup::Forward => self.com.cmds.remove(&name),
-                    q3_common::cmd::Lookup::NotFound => {}
-                }
+                self.remove_cgame_command(&name)?;
                 0
             }
             CG_SENDCLIENTCOMMAND => {
@@ -791,8 +800,7 @@ impl ClCtx<'_> {
             CG_S_ADDLOOPINGSOUND | CG_S_ADDREALLOOPINGSOUND => {
                 let (origin, velocity) = (vec_arg(vm, i(2))?, vec_arg(vm, i(3))?);
                 if a.num() == CG_S_ADDLOOPINGSOUND {
-                    let framecount = self.cl.cls.framecount;
-                    self.cl.snd.add_looping_sound(self.com, i(1), origin, velocity, i(4), framecount)?;
+                    self.s_add_looping_sound(i(1), origin, velocity, i(4))?;
                 } else {
                     self.cl.snd.add_real_looping_sound(self.com, i(1), origin, velocity, i(4))?;
                 }
@@ -843,18 +851,20 @@ impl ClCtx<'_> {
                 0
             }
             CG_GETCURRENTSNAPSHOTNUMBER => {
-                // CL_GetCurrentSnapshotNumber
-                vm.write_i32(i(1), self.cl.cl.snap.message_num)?;
-                vm.write_i32(i(2), self.cl.cl.snap.server_time)?;
+                let (number, server_time) = self.cl.get_current_snapshot_number();
+                vm.write_i32(i(1), number)?;
+                vm.write_i32(i(2), server_time)?;
                 0
             }
-            CG_GETSNAPSHOT => match self.cl.get_snapshot(i(1))? {
-                Some(snap) => {
+            CG_GETSNAPSHOT => {
+                let mut snap = Box::<Snapshot>::default();
+                if self.cl.get_snapshot(i(1), &mut snap)? {
                     vm.write_pod(i(2), &*snap)?;
                     1
+                } else {
+                    0
                 }
-                None => 0,
-            },
+            }
             CG_GETSERVERCOMMAND => self.get_server_command(i(1))? as i32,
             CG_GETCURRENTCMDNUMBER => self.cl.cl.cmd_number,
             CG_GETUSERCMD => match self.cl.get_user_cmd(i(1))? {
@@ -865,9 +875,7 @@ impl ClCtx<'_> {
                 None => 0,
             },
             CG_SETUSERCMDVALUE => {
-                // CL_SetUserCmdValue
-                self.cl.cl.cgame_user_cmd_value = i(1);
-                self.cl.cl.cgame_sensitivity = f(2);
+                self.cl.set_user_cmd_value(i(1), f(2));
                 0
             }
             CG_KEY_GETKEY => {
@@ -896,13 +904,32 @@ impl ClCtx<'_> {
 
     /// `CL_AddCgameCommand`: a command the cgame handles, known to the
     /// console for completion and forwarded to `CG_CONSOLE_COMMAND`.
-    fn add_cgame_command(&mut self, name: &str) {
+    pub(crate) fn add_cgame_command(&mut self, name: &str) {
         self.com.cmds.add(name, None);
+    }
+
+    /// `Cmd_RemoveCommand` for the cgame. ioq3 fix (`Cmd_RemoveCommandSafe`):
+    /// the cgame may only remove its own commands.
+    pub(crate) fn remove_cgame_command(&mut self, name: &str) -> Q3Result<()> {
+        match self.com.cmds.lookup(name) {
+            q3_common::cmd::Lookup::Handler(_) => {
+                q3_common::drop_error!("Restricted source tried to remove system command \"{name}\"")
+            }
+            q3_common::cmd::Lookup::Forward => self.com.cmds.remove(name),
+            q3_common::cmd::Lookup::NotFound => {}
+        }
+        Ok(())
+    }
+
+    /// `S_AddLoopingSound` with the client's frame count.
+    pub(crate) fn s_add_looping_sound(&mut self, entity_num: i32, origin: Vec3, velocity: Vec3, sfx: i32) -> Q3Result<()> {
+        let framecount = self.cl.cls.framecount;
+        self.cl.snd.add_looping_sound(self.com, entity_num, origin, velocity, sfx, framecount)
     }
 
     /// `CL_CM_LoadMap`: adds default parameters that the cgame doesn't need
     /// to know about.
-    fn cm_load_map(&mut self, mapname: &str) -> Q3Result<()> {
+    pub(crate) fn cm_load_map(&mut self, mapname: &str) -> Q3Result<()> {
         let fs = &mut self.com.fs;
         self.com.cm.load_map(mapname, true, |name| fs.read_file(name))?;
         Ok(())
@@ -945,7 +972,7 @@ impl ClCtx<'_> {
 
     /// `CL_GetServerCommand`: sets up argc/argv for the given command;
     /// false if the cgame should ignore it.
-    fn get_server_command(&mut self, server_command_number: i32) -> Q3Result<bool> {
+    pub(crate) fn get_server_command(&mut self, server_command_number: i32) -> Q3Result<bool> {
         let clc = &mut self.cl.clc;
         // if we have irretrievably lost a reliable command, drop the
         // connection
@@ -1044,7 +1071,8 @@ impl ClCtx<'_> {
         }
     }
 
-    /// `CL_InitCGame`: loads `vm/cgame.qvm` and calls `CG_INIT`.
+    /// `CL_InitCGame`: loads the cgame (native or `vm/cgame.qvm`, see
+    /// [`crate::modules`]) and calls `CG_INIT`.
     pub fn init_cgame(&mut self) -> Q3Result<()> {
         let t1 = self.com.milliseconds();
 
@@ -1056,13 +1084,12 @@ impl ClCtx<'_> {
         let mapname = q3_shared::info::value_for_key(info, "mapname");
         self.cl.cl.mapname = format!("maps/{mapname}.bsp");
 
-        // load the bytecode (there are no native modules, so sv_pure's
-        // "qvms only" holds anyway)
-        let Some(image) = self.com.fs.read_file("vm/cgame.qvm") else {
+        // load the module; ioq3 forces a QVM on a pure server, but a native
+        // module is part of the engine, not a file a client could replace
+        let Some(module) = self.create_module::<CgameKind>()? else {
             q3_common::drop_error!("VM_Create on cgame failed");
         };
-        let vm = Vm::load("cgame", &image)?;
-        self.cl.cgvm = Some(vm);
+        self.cl.cgvm = Some(module);
         self.cl.cls.state = ConnState::Loading;
 
         // init for this gamestate; use the lastExecutedServerCommand instead
@@ -1354,9 +1381,21 @@ impl Client {
         Ok(Some(self.cl.parse_entities[parse_entity_number as usize & (MAX_PARSE_ENTITIES - 1)]))
     }
 
-    /// `CL_GetSnapshot`: the cgame's view of snapshot `snapshot_number`,
-    /// `None` if it is gone or invalid.
-    pub fn get_snapshot(&self, snapshot_number: i32) -> Q3Result<Option<Box<Snapshot>>> {
+    /// `CL_GetCurrentSnapshotNumber`: `(snapshotNumber, serverTime)` of the
+    /// latest snapshot.
+    pub fn get_current_snapshot_number(&self) -> (i32, i32) {
+        (self.cl.snap.message_num, self.cl.snap.server_time)
+    }
+
+    /// `CL_SetUserCmdValue`: the cgame's weapon and sensitivity scale.
+    pub fn set_user_cmd_value(&mut self, user_cmd_value: i32, sensitivity_scale: f32) {
+        self.cl.cgame_user_cmd_value = user_cmd_value;
+        self.cl.cgame_sensitivity = sensitivity_scale;
+    }
+
+    /// `CL_GetSnapshot`: fills `snap` with the cgame's view of snapshot
+    /// `snapshot_number`; false if it is gone or invalid.
+    pub fn get_snapshot(&self, snapshot_number: i32, snap: &mut Snapshot) -> Q3Result<bool> {
         let cl = &self.cl;
         if snapshot_number > cl.snap.message_num {
             q3_common::drop_error!("CL_GetSnapshot: snapshotNumber > cl.snapshot.messageNum");
@@ -1364,20 +1403,20 @@ impl Client {
         // if the frame has fallen out of the circular buffer, we can't
         // return it
         if cl.snap.message_num - snapshot_number >= PACKET_BACKUP as i32 {
-            return Ok(None);
+            return Ok(false);
         }
         // if the frame is not valid, we can't return it
         let cl_snap = &cl.snapshots[(snapshot_number & PACKET_MASK) as usize];
         if !cl_snap.valid {
-            return Ok(None);
+            return Ok(false);
         }
         // if the entities in the frame have fallen out of their circular
         // buffer, we can't return it
         if cl.parse_entities_num - cl_snap.parse_entities_num >= MAX_PARSE_ENTITIES as i32 {
-            return Ok(None);
+            return Ok(false);
         }
 
-        let mut snap = Box::<Snapshot>::default();
+        snap.num_server_commands = 0;
         snap.snap_flags = cl_snap.snap_flags;
         snap.server_command_sequence = cl_snap.server_command_num;
         snap.ping = cl_snap.ping;
@@ -1394,8 +1433,51 @@ impl Client {
             *e = cl.parse_entities[(cl_snap.parse_entities_num as usize + k) & (MAX_PARSE_ENTITIES - 1)];
         }
         // FIXME: configstring changes and server commands!!!
-        Ok(Some(snap))
+        Ok(true)
     }
+}
+
+/// `Cvar_Register` for a module: creates the cvar and, if given, binds
+/// `vm_cvar` to it and fills it.
+pub(crate) fn vm_cvar_register(
+    cvars: &mut Cvars,
+    vm_cvar: Option<&mut VmCvar>,
+    name: &str,
+    default: &str,
+    flags: i32,
+) -> Q3Result<()> {
+    let cv = cvars.get(name, default, flags as u32);
+    let Some(v) = vm_cvar else { return Ok(()) };
+    v.handle = cvars.handle_of(&cv) as i32;
+    v.modification_count = -1;
+    vm_cvar_update(cvars, v)?;
+    Ok(())
+}
+
+/// `Cvar_Update`: refreshes `v` if its cvar changed; true if it did.
+pub(crate) fn vm_cvar_update(cvars: &Cvars, v: &mut VmCvar) -> Q3Result<bool> {
+    let cv = cvars.by_handle(v.handle)?;
+    if v.modification_count == cv.modification_count() {
+        return Ok(false); // variable might have been cleared by a cvar_restart
+    }
+    let s = cv.string();
+    if s.len() + 1 > MAX_CVAR_VALUE_STRING {
+        com_dprintf!("Cvar_Update: src {} length {} exceeds MAX_CVAR_VALUE_STRING\n", s, s.len());
+    }
+    v.modification_count = cv.modification_count();
+    v.value = cv.value();
+    v.integer = cv.integer();
+    v.string = q3_shared::strings::truncate(&s, VmCvar::MAX_STRING).to_owned();
+    Ok(true)
+}
+
+/// Writes `v` as a C `vmCvar_t` at `addr`.
+fn write_vm_cvar(vm: &mut Vm, addr: i32, v: &VmCvar) -> Q3Result<()> {
+    vm.write_i32(addr, v.handle)?;
+    vm.write_i32(addr + 4, v.modification_count)?;
+    vm.write_f32(addr + 8, v.value)?;
+    vm.write_i32(addr + 12, v.integer)?;
+    vm.write_cstr(addr + 16, &v.string, MAX_CVAR_VALUE_STRING)
 }
 
 /// The system calls the cgame and ui both make (under different numbers).
@@ -1483,10 +1565,22 @@ mod tests {
 
     #[test]
     fn c_sizes() {
-        assert_eq!(size_of::<PlayerState>(), 468);
+        assert_eq!(size_of::<q3_shared::state::PlayerState>(), 468);
         assert_eq!(size_of::<EntityState>(), 208);
-        assert_eq!(size_of::<Snapshot>(), 3 * 4 + 32 + 468 + 4 + 256 * 208 + 2 * 4);
-        assert_eq!(std::mem::offset_of!(Snapshot, entities), 3 * 4 + 32 + 468 + 4);
+    }
+
+    #[test]
+    fn vm_cvars() {
+        let mut cvars = Cvars::new();
+        let mut v = VmCvar::default();
+        vm_cvar_register(&mut cvars, Some(&mut v), "test_cv", "12.5", 0).unwrap();
+        assert_eq!((v.value, v.integer, v.string.as_str()), (12.5, 12, "12.5"));
+        assert!(!vm_cvar_update(&cvars, &mut v).unwrap());
+        cvars.set("test_cv", &"x".repeat(300));
+        assert!(vm_cvar_update(&cvars, &mut v).unwrap());
+        assert_eq!(v.string.len(), VmCvar::MAX_STRING);
+        vm_cvar_register(&mut cvars, None, "test_cv2", "1", 0).unwrap();
+        assert_eq!(cvars.variable_integer("test_cv2"), 1);
     }
 
     #[test]
@@ -1513,7 +1607,7 @@ mod retail_tests {
         let mut cl = test_client();
         let mut ctx = ClCtx { cl: &mut cl, com: &mut com };
         let image = ctx.com.fs.read_file("vm/cgame.qvm").expect("vm/cgame.qvm");
-        ctx.cl.cgvm = Some(Vm::load("cgame", &image).unwrap());
+        ctx.cl.cgvm = Some(Module::Qvm(Vm::load("cgame", &image).unwrap()));
 
         // CG_ConsoleCommand reads the command through CG_ARGV
         ctx.com.tokenize("no_such_cgame_command");
@@ -1554,11 +1648,12 @@ mod retail_tests {
         cl.cl.snapshots[10].parse_entities_num = 5;
         cl.cl.parse_entities[6].number = 42;
         cl.cl.parse_entities_num = 7;
-        let snap = cl.get_snapshot(10).unwrap().unwrap();
+        let mut snap = Box::<Snapshot>::default();
+        assert!(cl.get_snapshot(10, &mut snap).unwrap());
         assert_eq!(snap.num_entities, 2);
         assert_eq!(snap.entities[1].number, 42);
-        assert!(cl.get_snapshot(9).unwrap().is_none());
-        assert!(cl.get_snapshot(11).is_err());
+        assert!(!cl.get_snapshot(9, &mut snap).unwrap());
+        assert!(cl.get_snapshot(11, &mut snap).is_err());
         assert_eq!(cl.get_parse_entity_state(6).unwrap().unwrap().number, 42);
         assert!(cl.get_parse_entity_state(7).is_err());
         cl.cl.cmd_number = 100;

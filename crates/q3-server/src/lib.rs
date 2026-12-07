@@ -9,6 +9,17 @@
 //! `trap_DropClient` calls `GAME_CLIENT_DISCONNECT` again), so the game VM is
 //! not borrowed through the server while it runs: server code that may call
 //! the game takes a [`Ctx`], which carries the VM separately.
+//!
+//! The game module is either the QVM (`vm/qagame.qvm`, run by `q3-vm`) or a
+//! native Rust module implementing [`q3_game::GameExport`], registered with
+//! [`Server::register_native_game`] and chosen with `vm_game 0` (ioq3
+//! semantics: 0 = native, falling back to the QVM when none is registered;
+//! 1 or 2 = QVM, the default). Both backends share one implementation of the
+//! system calls: [`q3_game::GameImport`] on the server (`game_import.rs`);
+//! the QVM syscall handler only marshals VM memory to and from it. A native
+//! module's shared entities and player states live in the server
+//! ([`NativeGameData`]); see the `q3-game` crate docs for the design and for
+//! how calls that would re-enter a running native module are deferred.
 
 mod bot;
 mod botlib_aas;
@@ -16,6 +27,7 @@ mod botlib_ai;
 mod ccmds;
 mod client;
 mod game;
+mod game_import;
 mod init;
 mod main_loop;
 mod netchan;
@@ -29,6 +41,8 @@ use q3_common::net::{NetAdr, NetSrc};
 use q3_common::netchan::{Netchan, NetchanConfig};
 use q3_shared::state::{EntityState, PlayerState, UserCmd};
 use q3_shared::{MAX_CONFIGSTRINGS, MAX_GENTITIES, MAX_MAP_AREA_BYTES};
+use q3_game::GameExport;
+use q3_shared::game::SharedEntity;
 use q3_vm::Vm;
 
 pub use ccmds::OPERATOR_COMMANDS;
@@ -129,8 +143,8 @@ impl Default for Level {
 }
 
 /// The game data registered with `trap_LocateGameData`: addresses in VM
-/// memory.
-#[derive(Debug, Clone, Copy, Default)]
+/// memory for the QVM, or the server-owned arrays of a native game.
+#[derive(Debug, Clone, Default)]
 pub struct GameData {
     pub gentities: i32,
     /// Size of the game's `gentity_t` (larger than `sharedEntity_t`).
@@ -140,6 +154,31 @@ pub struct GameData {
     pub game_clients: i32,
     /// Will be > sizeof(playerState_t) due to game private data.
     pub game_client_size: i32,
+    /// A native game's shared data; `None` for the QVM.
+    pub native: Option<Box<NativeGameData>>,
+}
+
+/// The shared heads of a native game's entities and clients
+/// (`sharedEntity_t` of `g_entities`, `playerState_t` of `level.clients`),
+/// owned by the server and lent to the game through
+/// [`q3_game::GameImport`].
+#[derive(Debug, Clone)]
+pub struct NativeGameData {
+    /// `MAX_GENTITIES` entities.
+    pub entities: Vec<SharedEntity>,
+    /// One per client slot.
+    pub clients: Vec<PlayerState>,
+}
+
+impl NativeGameData {
+    /// Cleared arrays for `maxclients` client slots (like a freshly loaded
+    /// VM data segment).
+    pub fn new(maxclients: usize) -> Self {
+        NativeGameData {
+            entities: vec![SharedEntity::default(); MAX_GENTITIES],
+            clients: vec![PlayerState::default(); maxclients],
+        }
+    }
 }
 
 /// `clientSnapshot_t`.
@@ -356,6 +395,8 @@ pub struct ServerCvars {
     pub netchan: NetchanConfig,
 }
 
+type NativeGameFactory = Box<dyn Fn(&str) -> Option<Box<dyn GameExport>>>;
+
 /// The server: `svs` (persistent across maps), `sv` (the current level) and
 /// the game VM.
 pub struct Server {
@@ -382,7 +423,12 @@ pub struct Server {
     /// `sv`: the current level.
     pub sv: Level,
     /// `gvm`: the game module, when not running.
-    pub(crate) game_vm: Option<Vm>,
+    pub(crate) game_vm: Option<GameModule>,
+    /// Creates the native game module (`vm_game 0`).
+    pub(crate) native_game_factory: Option<NativeGameFactory>,
+    /// Game calls that would have re-entered a running native module, run
+    /// when its export returns (see the `q3-game` crate docs).
+    pub(crate) deferred_game_calls: std::collections::VecDeque<game::DeferredCall>,
     /// `botlib_export`: the bot library, taken out while a botlib call
     /// runs ([`Ctx::with_botlib`]).
     pub(crate) botlib: Option<Box<q3_botlib::Botlib>>,
@@ -391,20 +437,49 @@ pub struct Server {
     pub cvars: ServerCvars,
 }
 
-/// Where the game VM is while server code runs.
+/// A loaded game module.
+pub enum GameModule {
+    /// `qagame.qvm` in the interpreter.
+    Qvm(Vm),
+    /// A native Rust module.
+    Native(Box<dyn GameExport>),
+}
+
+/// Where the game module is while server code runs.
 pub enum VmSlot<'a> {
-    /// At the top level: the VM can be created, replaced or freed.
-    Top(&'a mut Option<Vm>),
-    /// Inside a game system call: the running VM.
+    /// At the top level: the module can be created, replaced or freed.
+    Top(&'a mut Option<GameModule>),
+    /// Inside a QVM system call: the running VM.
     Nested(&'a mut Vm),
+    /// Inside a native game's import call: the module is borrowed by the
+    /// running export and can't be called (calls are deferred).
+    NativeRunning,
 }
 
 impl VmSlot<'_> {
+    /// The QVM, if the game module is one and is loaded.
     pub fn get(&mut self) -> Option<&mut Vm> {
         match self {
-            VmSlot::Top(v) => v.as_mut(),
+            VmSlot::Top(v) => match v.as_mut() {
+                Some(GameModule::Qvm(vm)) => Some(vm),
+                _ => None,
+            },
             VmSlot::Nested(v) => Some(v),
+            VmSlot::NativeRunning => None,
         }
+    }
+
+    /// True if a game module (QVM or native) is loaded.
+    pub fn loaded(&self) -> bool {
+        match self {
+            VmSlot::Top(v) => v.is_some(),
+            VmSlot::Nested(_) | VmSlot::NativeRunning => true,
+        }
+    }
+
+    /// True inside a running native game's import call.
+    pub fn native_running(&self) -> bool {
+        matches!(self, VmSlot::NativeRunning)
     }
 }
 
@@ -436,6 +511,8 @@ impl Server {
             authorize_address: NetAdr::default(),
             sv: Level::default(),
             game_vm: None,
+            native_game_factory: None,
+            deferred_game_calls: Default::default(),
             // SV_BotInitBotLib
             botlib: Some(Box::default()),
             bot_enable: false,
@@ -492,6 +569,8 @@ impl Server {
         let strict_auth = cv.get("sv_strictAuth", "1", ARCHIVE);
         let sv_running = cv.get("sv_running", "0", ROM);
         let dedicated = cv.get("dedicated", "0", LATCH);
+        // ioq3 VM_Init: 0 = native module, 1/2 = QVM
+        cv.get("vm_game", "2", ARCHIVE);
 
         // initialize bot cvars so they are listed and can be set before
         // loading the botlib (SV_BotInitCvars)
@@ -568,6 +647,36 @@ impl Server {
         }
     }
 
+    /// Registers the native game module, used when `vm_game` is 0 (the
+    /// replacement for ioq3's `qagame` shared library). `factory` is called
+    /// at every map load (`SV_InitGameProgs`).
+    pub fn register_native_game(&mut self, factory: impl Fn() -> Box<dyn GameExport> + 'static) {
+        self.native_game_factory = Some(Box::new(move |_| Some(factory())));
+    }
+
+    /// Register the built-in baseq3 game. Mods supply their own qagame.qvm.
+    pub fn register_baseq3_game(&mut self) {
+        self.native_game_factory = Some(Box::new(|dir| {
+            dir.eq_ignore_ascii_case("baseq3").then(|| Box::new(q3_game::Game::new()) as Box<dyn GameExport>)
+        }));
+    }
+
+    /// The shared entity `n` of a native game (`None` for the QVM or out of
+    /// range).
+    pub fn native_entity(&self, n: usize) -> Option<&SharedEntity> {
+        self.sv.game_data.native.as_ref()?.entities.get(n)
+    }
+
+    /// The player state of client `n` of a native game.
+    pub fn native_player_state(&self, n: usize) -> Option<&PlayerState> {
+        self.sv.game_data.native.as_ref()?.clients.get(n)
+    }
+
+    /// True if the loaded game module is native.
+    pub fn game_is_native(&self) -> bool {
+        matches!(self.game_vm, Some(GameModule::Native(_)))
+    }
+
     /// The maxclients the client array was allocated for.
     pub fn maxclients(&self) -> usize {
         self.clients.len()
@@ -591,3 +700,6 @@ impl Ctx<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod ffa_test;

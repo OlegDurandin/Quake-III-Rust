@@ -7,11 +7,13 @@
 //! chains either at the final leafs, or at the first node that splits them,
 //! which prevents having to deal with multiple fragments of a single entity.
 //!
-//! The game's entities live in VM memory; like the C code (which takes
-//! `sharedEntity_t *`), these functions take the entity's VM address.
+//! The game's entities live in VM memory (QVM) or in the server's
+//! [`NativeGameData`](crate::NativeGameData) (native game). These functions
+//! take the entity's index in the game's entity array where C takes a
+//! `sharedEntity_t *`; as in C the server entity is found from `s.number`.
 
 use q3_common::cm::ClipHandle;
-use q3_common::error::Q3Result;
+use q3_common::error::{ComError, Q3Result};
 use q3_shared::game::{SOLID_BMODEL, SVF_CAPSULE, SharedEntity};
 use q3_shared::math::{Vec3, radius_from_bounds};
 use q3_shared::state::Trace;
@@ -106,20 +108,75 @@ struct MoveClip {
 }
 
 impl Ctx<'_> {
-    /// Reads the entity at VM address `addr`.
-    pub(crate) fn read_entity(&mut self, addr: i32) -> Q3Result<SharedEntity> {
+    /// Reads entity `num` (`SV_GentityNum`): from VM memory or the native
+    /// game's array.
+    pub(crate) fn gentity(&mut self, num: i32) -> Q3Result<SharedEntity> {
+        if let Some(native) = &self.sv.sv.game_data.native {
+            return usize::try_from(num)
+                .ok()
+                .and_then(|n| native.entities.get(n).copied())
+                .ok_or_else(|| ComError::drop(format!("SV_GentityNum: bad entity {num}")));
+        }
+        let addr = self.sv.sv.game_data.entity_addr(num);
         self.vm()?.read_pod(addr)
     }
 
-    /// Writes the entity at VM address `addr`.
-    pub(crate) fn write_entity(&mut self, addr: i32, ent: &SharedEntity) -> Q3Result<()> {
+    /// Writes entity `num` back.
+    pub(crate) fn set_gentity(&mut self, num: i32, ent: &SharedEntity) -> Q3Result<()> {
+        if let Some(native) = &mut self.sv.sv.game_data.native {
+            let slot = usize::try_from(num)
+                .ok()
+                .and_then(|n| native.entities.get_mut(n))
+                .ok_or_else(|| ComError::drop(format!("SV_GentityNum: bad entity {num}")))?;
+            *slot = *ent;
+            return Ok(());
+        }
+        let addr = self.sv.sv.game_data.entity_addr(num);
         self.vm()?.write_pod(addr, ent)
     }
 
-    /// Reads entity `num` (`SV_GentityNum`).
-    pub(crate) fn gentity(&mut self, num: i32) -> Q3Result<SharedEntity> {
-        let addr = self.sv.sv.game_data.entity_addr(num);
-        self.read_entity(addr)
+    /// Changes entity `num` in place.
+    pub(crate) fn update_gentity(&mut self, num: i32, f: impl FnOnce(&mut SharedEntity)) -> Q3Result<()> {
+        let mut ent = self.gentity(num)?;
+        f(&mut ent);
+        self.set_gentity(num, &ent)
+    }
+
+    /// The player state of game client `ci` (`SV_GameClientNum`).
+    pub(crate) fn game_client(&mut self, ci: usize) -> Q3Result<q3_shared::state::PlayerState> {
+        if let Some(native) = &self.sv.sv.game_data.native {
+            return native
+                .clients
+                .get(ci)
+                .copied()
+                .ok_or_else(|| ComError::drop(format!("SV_GameClientNum: bad client {ci}")));
+        }
+        let addr = self.sv.sv.game_data.client_addr(ci as i32);
+        self.vm()?.read_pod(addr)
+    }
+
+    /// Sets `ping` in the player state of game client `ci` (`SV_CalcPings`).
+    pub(crate) fn set_game_client_ping(&mut self, ci: usize, ping: i32) -> Q3Result<()> {
+        if let Some(native) = &mut self.sv.sv.game_data.native {
+            if let Some(ps) = native.clients.get_mut(ci) {
+                ps.ping = ping;
+            }
+            return Ok(());
+        }
+        let addr = self.sv.sv.game_data.client_addr(ci as i32)
+            + std::mem::offset_of!(q3_shared::state::PlayerState, ping) as i32;
+        self.vm()?.write_pod(addr, &ping)
+    }
+
+    /// The entity index of the QVM entity pointer `addr` (C passes
+    /// `sharedEntity_t *`; the address must be inside `g_entities`).
+    pub(crate) fn vm_entity_index(&self, addr: i32) -> Q3Result<i32> {
+        let gd = &self.sv.sv.game_data;
+        let off = addr.wrapping_sub(gd.gentities);
+        if gd.gentity_size <= 0 || off < 0 || off % gd.gentity_size != 0 || off / gd.gentity_size >= MAX_GENTITIES as i32 {
+            q3_common::drop_error!("SV_SvEntityForGentity: bad gEnt");
+        }
+        Ok(off / gd.gentity_size)
     }
 
     /// `SV_SvEntityForGentity`: the server entity index for a game entity.
@@ -156,11 +213,11 @@ impl Ctx<'_> {
 
     /// `SV_UnlinkEntity`: call before removing an entity, and before trying
     /// to move one, so it doesn't clip against itself.
-    pub(crate) fn unlink_entity(&mut self, addr: i32) -> Q3Result<()> {
-        let mut gent = self.read_entity(addr)?;
+    pub(crate) fn unlink_entity(&mut self, idx: i32) -> Q3Result<()> {
+        let mut gent = self.gentity(idx)?;
         let e = Self::sv_entity_for(&gent)?;
         gent.r.linked = 0;
-        self.write_entity(addr, &gent)?;
+        self.set_gentity(idx, &gent)?;
         self.unlink_sv_entity(e);
         Ok(())
     }
@@ -192,8 +249,8 @@ impl Ctx<'_> {
     /// origin, mins, maxs, or solid. Automatically unlinks if needed. Sets
     /// absmin and absmax, and the clusters for pvs determination even if the
     /// entity is not solid.
-    pub(crate) fn link_entity(&mut self, addr: i32) -> Q3Result<()> {
-        let mut gent = self.read_entity(addr)?;
+    pub(crate) fn link_entity(&mut self, idx: i32) -> Q3Result<()> {
+        let mut gent = self.gentity(idx)?;
         let e = Self::sv_entity_for(&gent)?;
         if self.sv.sv.sv_entities[e].world_sector.is_some() {
             gent.r.linked = 0; // SV_UnlinkEntity: unlink from old position
@@ -251,7 +308,7 @@ impl Ctx<'_> {
         // if none of the leafs were inside the map, the entity is outside
         // the world and can be considered unlinked
         if leafs.is_empty() {
-            return self.write_entity(addr, &gent);
+            return self.set_gentity(idx, &gent);
         }
 
         // set areas, even from clusters that don't fit in the entity array
@@ -329,7 +386,7 @@ impl Ctx<'_> {
         level.sv_entities[e].next_in_sector = level.world.sectors[node].entities;
         level.world.sectors[node].entities = Some(e);
         gent.r.linked = 1;
-        self.write_entity(addr, &gent)
+        self.set_gentity(idx, &gent)
     }
 
     /// `SV_AreaEntities`: the entity numbers whose absmin / absmax
@@ -501,7 +558,7 @@ impl Ctx<'_> {
         // clip to world
         let mut trace = self.com.cm.box_trace(start, end, mins, maxs, 0, contentmask, capsule)?;
         trace.entity_num = if trace.fraction != 1.0 { ENTITYNUM_WORLD } else { ENTITYNUM_NONE };
-        if trace.fraction == 0.0 || self.vm.get().is_none() {
+        if trace.fraction == 0.0 || !self.vm.loaded() {
             return Ok(trace); // blocked immediately by the world
         }
 
@@ -513,7 +570,7 @@ impl Ctx<'_> {
             start,
             end,
             trace,
-            pass_entity_num,
+            pass_entity_num: if pass_entity_num == -1 { ENTITYNUM_NONE } else { pass_entity_num },
             contentmask,
             capsule,
         };
@@ -539,7 +596,7 @@ impl Ctx<'_> {
     pub fn point_contents(&mut self, p: Vec3, pass_entity_num: i32) -> Q3Result<i32> {
         // get base contents from world
         let mut contents = self.com.cm.point_contents(p, 0)?;
-        if self.vm.get().is_none() {
+        if !self.vm.loaded() {
             return Ok(contents);
         }
 

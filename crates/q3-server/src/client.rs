@@ -11,7 +11,6 @@ use q3_common::fs::{FileSystem, filename_eq};
 use q3_common::msg::{MAX_MSGLEN, Msg};
 use q3_common::net::{NetAdr, NetAdrType, NetSrc};
 use q3_common::netchan::Netchan;
-use q3_shared::game::exports;
 use q3_shared::state::{EntityState, UserCmd};
 use q3_shared::strings::{S_COLOR_WHITE, atoi, eq_nocase};
 use q3_shared::{
@@ -546,9 +545,7 @@ impl Ctx<'_> {
         };
 
         // the game may reject the connection or change the userinfo
-        let denied = self.call_game(&[exports::GAME_CLIENT_CONNECT, slot as i32, 1, 0])?;
-        if denied != 0 {
-            let reason = self.vm()?.read_cstr(denied)?;
+        if let Some(reason) = self.game_client_connect(slot, true, false)? {
             self.com.net.out_of_band_print(NetSrc::Server, &from, &format!("print\n{reason}\n"));
             com_dprintf!("Game rejected a connection: {}.\n", reason);
             return Ok(());
@@ -576,20 +573,6 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// `SV_BotFreeClient` (the copy in `game.rs` is private to that module).
-    fn free_bot_client(&mut self, ci: usize) -> Q3Result<()> {
-        let cl = &mut self.sv.clients[ci];
-        cl.state = ClientState::Free;
-        cl.name.clear();
-        if let Some(g) = cl.gentity {
-            let addr = self.sv.sv.game_data.entity_addr(g);
-            let mut ent = self.read_entity(addr)?;
-            ent.r.sv_flags &= !q3_shared::game::SVF_BOT;
-            self.write_entity(addr, &ent)?;
-        }
-        Ok(())
-    }
-
     /// `SV_DropClient`: the player leaves the server, willingly or not. Not
     /// used when the whole server goes down (`SV_FinalMessage` does that).
     ///
@@ -599,7 +582,15 @@ impl Ctx<'_> {
     /// overflow into a recursive drop; bots go straight to `Free` (they
     /// have no connection to wind down); queued netchan messages are freed
     /// (`SV_FreeClient`).
+    ///
+    /// Inside a running native game (`trap_DropClient`, a bot's
+    /// `disconnect` command) the whole drop is deferred until the game's
+    /// export returns (see the `q3-game` crate docs).
     pub(crate) fn drop_client(&mut self, ci: usize, reason: &str) -> Q3Result<()> {
+        if self.vm.native_running() {
+            self.sv.deferred_game_calls.push_back(crate::game::DeferredCall::DropClient(ci, reason.to_owned()));
+            return Ok(());
+        }
         if self.sv.clients[ci].state == ClientState::Zombie {
             return Ok(()); // already dropped
         }
@@ -625,13 +616,13 @@ impl Ctx<'_> {
         self.sv.send_server_command(None, &format!("print \"{name}{S_COLOR_WHITE} {reason}\n\""));
 
         // let the game remove the body, among other things
-        self.call_game(&[exports::GAME_CLIENT_DISCONNECT, ci as i32])?;
+        self.game_client_disconnect(ci)?;
 
         // add the disconnect command
         self.sv.send_server_command(Some(ci), &format!("disconnect \"{reason}\""));
 
         if is_bot {
-            self.free_bot_client(ci)?;
+            self.bot_free_client(ci as i32)?;
             self.sv.clients[ci].state = ClientState::Free;
         } else {
             com_dprintf!("Going to CS_ZOMBIE for {}\n", name);
@@ -708,10 +699,7 @@ impl Ctx<'_> {
         self.sv.clients[ci].state = ClientState::Active;
 
         // set up the entity for the client
-        let addr = self.sv.sv.game_data.entity_addr(ci as i32);
-        let mut ent = self.read_entity(addr)?;
-        ent.s.number = ci as i32;
-        self.write_entity(addr, &ent)?;
+        self.update_gentity(ci as i32, |e| e.s.number = ci as i32)?;
 
         let time = self.sv.time;
         let cl = &mut self.sv.clients[ci];
@@ -720,7 +708,7 @@ impl Ctx<'_> {
         cl.next_snapshot_time = time; // a snapshot right away
         cl.last_usercmd = cmd.copied().unwrap_or_default();
 
-        self.call_game(&[exports::GAME_CLIENT_BEGIN, ci as i32])?;
+        self.game_client_begin(ci)?;
         Ok(())
     }
 
@@ -1077,7 +1065,7 @@ impl Ctx<'_> {
     fn update_userinfo_f(&mut self, ci: usize) -> Q3Result<()> {
         self.sv.clients[ci].userinfo = truncate(self.com.args.argv(1), MAX_INFO_STRING);
         self.user_info_changed(ci);
-        self.call_game(&[exports::GAME_CLIENT_USERINFO_CHANGED, ci as i32])?;
+        self.game_client_userinfo_changed(ci)?;
         Ok(())
     }
 
@@ -1135,7 +1123,7 @@ impl Ctx<'_> {
             {
                 let clean = sanitized_args(self.com.args.as_slice());
                 self.com.tokenize(&clean);
-                self.call_game(&[exports::GAME_CLIENT_COMMAND, ci as i32])?;
+                self.game_client_command(ci)?;
             }
         } else if !processed {
             com_dprintf!("client text ignored for {}: {}\n", self.sv.clients[ci].name, cmd);
@@ -1189,7 +1177,7 @@ impl Ctx<'_> {
         if self.sv.clients[ci].state != ClientState::Active {
             return Ok(()); // may have been kicked during the last usercmd
         }
-        self.call_game(&[exports::GAME_CLIENT_THINK, ci as i32])?;
+        self.game_client_think(ci)?;
         Ok(())
     }
 

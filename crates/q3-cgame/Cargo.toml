@@ -1,0 +1,14 @@
+[package]
+name = "q3-cgame"
+description = "Native Quake III Arena baseq3 client game and its engine interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# src/main.rs is cg_main.c, not a binary
+autobins = false
+
+[dependencies]
+q3-shared.workspace = true
+q3-common.workspace = true
+q3-botlib.workspace = true
+q3-bg.workspace = true

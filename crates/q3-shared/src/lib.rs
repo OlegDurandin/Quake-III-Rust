@@ -6,11 +6,13 @@ pub mod game;
 pub mod info;
 pub mod latin1;
 pub mod math;
+pub mod modules;
 pub mod parse;
 pub mod state;
 pub mod print;
 pub mod strings;
 pub mod surfaceflags;
+pub mod tr_types;
 
 /// Maximum length of a game-relative path name.
 pub const MAX_QPATH: usize = 64;

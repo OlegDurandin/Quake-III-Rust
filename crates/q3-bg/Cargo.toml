@@ -1,0 +1,10 @@
+[package]
+name = "q3-bg"
+description = "Code shared by the game and cgame modules: items, trajectories, player movement (port of code/game/bg_*.c)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-shared.workspace = true
+q3-common.workspace = true

@@ -144,6 +144,8 @@ impl Engine {
             platform: None,
         };
 
+        engine.sv.register_baseq3_game();
+
         // the client exists unless dedicated is set on the command line
         // (the cvar is latched: the config can't change it for this run)
         let dedicated = engine.com.cvars.get("dedicated", "0", flags::LATCH).integer() != 0;
@@ -153,6 +155,7 @@ impl Engine {
             let (platform, re) = platform::ClientPlatform::new(&mut engine.com.cvars);
             engine.platform = Some(platform);
             let mut cl = Client::new(re, platform::create_sound(&mut engine.com.cvars));
+            cl.register_native_cgame(|| Box::new(q3_cgame::Cg::new()));
             // CL_InitKeyCommands, before the configs so their binds work
             cl.with_ctx(&mut engine.com, |ctx| ctx.init_key_commands());
             engine.cl = Some(cl);
@@ -682,3 +685,6 @@ mod tests {
         assert!(!dedicated_from_command_line(&lines(&["+map", "q3dm17"])));
     }
 }
+
+#[cfg(test)]
+mod native_match_test;

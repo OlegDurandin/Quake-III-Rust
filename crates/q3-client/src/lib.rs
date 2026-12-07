@@ -13,7 +13,9 @@
 //! - [`input`] (`cl_input.c`): buttons, usercmds, `CL_WritePacket`
 //! - [`keys`] (`cl_keys.c`), [`console`] (`cl_console.c`),
 //!   [`scrn`] (`cl_scrn.c`)
-//! - [`cgame`] (`cl_cgame.c`), [`ui`] (`cl_ui.c`): the VM interfaces
+//! - [`cgame`] (`cl_cgame.c`), [`ui`] (`cl_ui.c`): the module interfaces
+//! - [`modules`]: the cgame and ui as QVMs or native Rust modules
+//!   (`q3_cgame::CgameExport`, `q3_ui::UiExport`)
 //! - [`cin`] (`cl_cin.c`): RoQ cinematics
 //! - [`refapi`] (`tr_public.h`), [`sound`] (`snd_public.h`): the renderer
 //!   and sound interfaces
@@ -24,6 +26,7 @@ pub mod console;
 pub mod input;
 pub mod keys;
 pub mod main_loop;
+pub mod modules;
 pub mod net_chan;
 pub mod parse;
 pub mod refapi;
@@ -37,8 +40,9 @@ use q3_common::netchan::Netchan;
 use q3_common::protocol::{CMD_BACKUP, MAX_RELIABLE_COMMANDS, PACKET_BACKUP};
 use q3_shared::math::Vec3;
 use q3_shared::state::{EntityState, PlayerState, UserCmd};
-use q3_shared::{MAX_CONFIGSTRINGS, MAX_GENTITIES, MAX_MAP_AREA_BYTES};
-use q3_vm::Vm;
+use q3_shared::{MAX_GENTITIES, MAX_MAP_AREA_BYTES};
+
+pub use q3_shared::modules::{ConnState, GameState};
 
 /// Time between connection packet retransmits (`RETRANSMIT_TIMEOUT`).
 pub const RETRANSMIT_TIMEOUT: i32 = 3000;
@@ -60,83 +64,6 @@ pub const KEYCATCH_CONSOLE: i32 = 0x0001;
 pub const KEYCATCH_UI: i32 = 0x0002;
 pub const KEYCATCH_MESSAGE: i32 = 0x0004;
 pub const KEYCATCH_CGAME: i32 = 0x0008;
-
-/// `connstate_t`. The numeric values cross the VM interfaces.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(i32)]
-pub enum ConnState {
-    #[default]
-    Uninitialized = 0,
-    /// Not talking to a server.
-    Disconnected,
-    /// Not used any more, was checking the cd key.
-    Authorizing,
-    /// Sending request packets to the server.
-    Connecting,
-    /// Sending challenge packets to the server.
-    Challenging,
-    /// netchan established, getting the gamestate.
-    Connected,
-    /// Only during cgame initialization, never during the main loop.
-    Loading,
-    /// Got the gamestate, waiting for the first frame.
-    Primed,
-    /// Game views should be displayed.
-    Active,
-    /// Playing a cinematic or a static pic, not connected to a server.
-    Cinematic,
-}
-
-/// `gameState_t`: the configstrings. Kept as strings; the cgame's
-/// `trap_GetGameState` gets the C layout built from them
-/// ([`GameState::to_c_layout`]).
-#[derive(Debug, Clone, PartialEq)]
-pub struct GameState {
-    pub strings: Vec<String>,
-}
-
-impl Default for GameState {
-    fn default() -> Self {
-        GameState { strings: vec![String::new(); MAX_CONFIGSTRINGS] }
-    }
-}
-
-impl GameState {
-    /// Configstring `index`, "" when out of range.
-    pub fn get(&self, index: usize) -> &str {
-        self.strings.get(index).map_or("", |s| s.as_str())
-    }
-
-    /// The C `gameState_t`: `int stringOffsets[MAX_CONFIGSTRINGS]`,
-    /// `char stringData[MAX_GAMESTATE_CHARS]`, `int dataCount`. Offset 0 is
-    /// the shared empty string, as `CL_ParseGamestate` /
-    /// `CL_ConfigstringModified` build it.
-    pub fn to_c_layout(&self) -> Vec<u8> {
-        use q3_shared::MAX_GAMESTATE_CHARS;
-        let mut offsets = vec![0i32; MAX_CONFIGSTRINGS];
-        let mut data = vec![0u8; MAX_GAMESTATE_CHARS];
-        let mut count = 1usize; // leave a 0 at the start for empty strings
-        for (i, s) in self.strings.iter().enumerate().take(MAX_CONFIGSTRINGS) {
-            if s.is_empty() {
-                continue;
-            }
-            let bytes = q3_shared::latin1::encode(s);
-            if count + bytes.len() + 1 > MAX_GAMESTATE_CHARS {
-                break;
-            }
-            offsets[i] = count as i32;
-            data[count..count + bytes.len()].copy_from_slice(&bytes);
-            count += bytes.len() + 1;
-        }
-        let mut out = Vec::with_capacity(MAX_CONFIGSTRINGS * 4 + MAX_GAMESTATE_CHARS + 4);
-        for o in offsets {
-            out.extend_from_slice(&o.to_le_bytes());
-        }
-        out.extend_from_slice(&data);
-        out.extend_from_slice(&(count as i32).to_le_bytes());
-        out
-    }
-}
 
 /// `clSnapshot_t`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -536,10 +463,16 @@ pub struct Client {
     pub cvars: main_loop::ClientCvars,
     /// Pings and server status requests ([`main_loop`]).
     pub pings: main_loop::PingState,
-    /// `cgvm`, taken out while it runs.
-    pub cgvm: Option<Vm>,
-    /// `uivm`, taken out while it runs.
-    pub uivm: Option<Vm>,
+    /// `cgvm`: the cgame module, taken out while it runs.
+    pub cgvm: Option<modules::CgameModule>,
+    /// `uivm`: the ui module, taken out while it runs.
+    pub uivm: Option<modules::UiModule>,
+    /// The native cgame, used when `vm_cgame` is 0
+    /// ([`Client::register_native_cgame`]).
+    pub native_cgame: Option<modules::CgameFactory>,
+    /// The native ui, used when `vm_ui` is 0
+    /// ([`Client::register_native_ui`]).
+    pub native_ui: Option<modules::UiFactory>,
     /// `re`.
     pub re: Box<dyn refapi::Renderer>,
     /// The sound system (`S_*`).
@@ -568,6 +501,8 @@ impl Client {
             pings: main_loop::PingState::default(),
             cgvm: None,
             uivm: None,
+            native_cgame: None,
+            native_ui: None,
             re,
             snd,
         }

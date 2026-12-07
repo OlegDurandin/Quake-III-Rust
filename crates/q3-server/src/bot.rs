@@ -191,10 +191,10 @@ impl Ctx<'_> {
 
     /// `SV_BotFrame`: lets the game run its bots.
     pub(crate) fn bot_frame(&mut self, time: i32) -> q3_common::error::Q3Result<()> {
-        if !self.sv.bot_enable || self.vm.get().is_none() {
+        if !self.sv.bot_enable || !self.game_loaded() {
             return Ok(());
         }
-        self.call_game(&[q3_shared::game::exports::BOTAI_START_FRAME, time])?;
+        self.game_bot_start_frame(time)?;
         Ok(())
     }
 }

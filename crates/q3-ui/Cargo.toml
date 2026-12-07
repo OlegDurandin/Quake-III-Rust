@@ -1,0 +1,13 @@
+[package]
+name = "q3-ui"
+description = "The user interface module interface (port of code/ui/ui_public.h as used by code/q3_ui): native ui import/export traits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# src/main.rs contains ui_main.c module code.
+autobins = false
+
+[dependencies]
+q3-shared.workspace = true
+q3-common.workspace = true
+q3-botlib.workspace = true

@@ -235,6 +235,11 @@ impl ClientCvars {
         // cgame might not be initialized before menu is used
         cv.get("cg_viewsize", "100", ARCHIVE);
 
+        // VM_Init (ioq3): 0 runs the native module when one is registered,
+        // anything else the QVM
+        cv.get("vm_cgame", "2", ARCHIVE);
+        cv.get("vm_ui", "2", ARCHIVE);
+
         // download progress for the ui (set by name by the parser)
         cv.get("cl_downloadName", "", TEMP);
         cv.get("cl_downloadSize", "0", TEMP);
@@ -2676,6 +2681,8 @@ mod tests {
             pings: Default::default(),
             cgvm: None,
             uivm: None,
+            native_cgame: None,
+            native_ui: None,
             re: Box::new(crate::refapi::NullRenderer::default()),
             snd: Box::new(crate::sound::NullSound::default()),
         };

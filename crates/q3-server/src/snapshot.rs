@@ -195,8 +195,7 @@ impl Ctx<'_> {
         let visible = |l: i32| l >= 0 && pvs.get((l >> 3) as usize).is_some_and(|b| b & (1 << (l & 7)) != 0);
 
         for e in 0..self.sv.sv.game_data.num_entities {
-            let addr = self.sv.sv.game_data.entity_addr(e);
-            let mut ent = self.read_entity(addr)?;
+            let mut ent = self.gentity(e)?;
 
             // entities that aren't linked in are never sent
             if ent.r.linked == 0 {
@@ -205,7 +204,7 @@ impl Ctx<'_> {
             if ent.s.number != e {
                 com_dprintf!("FIXING ENT->S.NUMBER!!!\n");
                 ent.s.number = e;
-                self.write_entity(addr, &ent)?;
+                self.set_gentity(e, &ent)?;
             }
 
             // flags that limit who sees the entity
@@ -306,8 +305,7 @@ impl Ctx<'_> {
         }
 
         // grab the current playerState_t
-        let ps_addr = self.sv.sv.game_data.client_addr(ci as i32);
-        let ps: PlayerState = self.vm()?.read_pod(ps_addr)?;
+        let ps: PlayerState = self.game_client(ci)?;
         frame.ps = ps;
 
         // never send the client's own entity: it is predicted from the

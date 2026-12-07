@@ -1,7 +1,10 @@
 //! The interface to the ui VM, including the server browser data.
 //!
-//! Port of `code/client/cl_ui.c`. The system call plumbing shared with the
-//! cgame is in [`crate::cgame`].
+//! Port of `code/client/cl_ui.c`. The module is a QVM or a native
+//! [`q3_ui::UiExport`] (see [`crate::modules`]); the QVM system calls here
+//! call the same functions as the native imports
+//! ([`crate::modules::UiImports`]). The system call plumbing shared with
+//! the cgame is in [`crate::cgame`].
 
 use std::cell::RefCell;
 
@@ -12,7 +15,11 @@ use q3_shared::state::Pod;
 use q3_shared::{ExecWhen, MAX_CONFIGSTRINGS, MAX_INFO_STRING, MAX_NAME_LENGTH, MAX_STRING_CHARS, com_dprintf};
 use q3_vm::{SyscallArgs, Vm, traps};
 
+pub use q3_ui::{AS_FAVORITES, AS_GLOBAL, AS_LOCAL, AS_MPLAYER, UiClientState, ui_menu};
+pub use q3_ui::{SORT_CLIENTS, SORT_GAME, SORT_HOST, SORT_MAP, SORT_PING, SORT_PUNKBUSTER, UI_API_VERSION, UI_OLD_API_VERSION};
+
 use crate::cgame::{CommonCall, PcCall, VmKind, str_arg};
+use crate::modules::UiKind;
 use crate::{ClCtx, ClientStatic, ConnState, KEYCATCH_UI, MAX_GLOBAL_SERVERS, MAX_OTHER_SERVERS, ServerInfo};
 
 /// `uiImport_t` (ui_public.h): the ui system call numbers.
@@ -141,40 +148,11 @@ pub mod ui_exports {
     pub const UI_HASUNIQUECDKEY: i32 = 10;
 }
 
-/// `uiMenuCommand_t`.
-pub mod ui_menu {
-    pub const UIMENU_NONE: i32 = 0;
-    pub const UIMENU_MAIN: i32 = 1;
-    pub const UIMENU_INGAME: i32 = 2;
-    pub const UIMENU_NEED_CD: i32 = 3;
-    pub const UIMENU_BAD_CD_KEY: i32 = 4;
-    pub const UIMENU_TEAM: i32 = 5;
-    pub const UIMENU_POSTGAME: i32 = 6;
-}
-
-/// `UI_API_VERSION`.
-pub const UI_API_VERSION: i32 = 6;
-/// `UI_OLD_API_VERSION`: still accepted.
-const UI_OLD_API_VERSION: i32 = 4;
-
-// server list sources (`AS_*`, q_shared.h); AS_MPLAYER is no longer used
-pub const AS_LOCAL: i32 = 0;
-pub const AS_MPLAYER: i32 = 1;
-pub const AS_GLOBAL: i32 = 2;
-pub const AS_FAVORITES: i32 = 3;
-
-// sort keys of LAN_CompareServers (`SORT_*`, ui_public.h)
-pub const SORT_HOST: i32 = 0;
-pub const SORT_MAP: i32 = 1;
-pub const SORT_CLIENTS: i32 = 2;
-pub const SORT_GAME: i32 = 3;
-pub const SORT_PING: i32 = 4;
-pub const SORT_PUNKBUSTER: i32 = 5;
-
-/// `uiClientState_t`.
+/// `uiClientState_t` in the C layout, for the QVM ([`UiClientState`] is
+/// the native one).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct UiClientState {
+pub struct VmUiClientState {
     /// `connstate_t`.
     pub conn_state: i32,
     pub connect_packet_count: i32,
@@ -184,14 +162,29 @@ pub struct UiClientState {
     pub message_string: [u8; MAX_STRING_CHARS],
 }
 
-impl Default for UiClientState {
+impl Default for VmUiClientState {
     fn default() -> Self {
-        // SAFETY: all-zero is a valid UiClientState (Pod)
+        // SAFETY: all-zero is a valid VmUiClientState (Pod)
         unsafe { std::mem::zeroed() }
     }
 }
 // SAFETY: repr(C), three i32 then byte arrays, no padding.
-unsafe impl Pod for UiClientState {}
+unsafe impl Pod for VmUiClientState {}
+
+impl From<&UiClientState> for VmUiClientState {
+    fn from(s: &UiClientState) -> Self {
+        let mut vs = VmUiClientState {
+            conn_state: s.conn_state as i32,
+            connect_packet_count: s.connect_packet_count,
+            client_num: s.client_num,
+            ..Default::default()
+        };
+        copy_cstr(&mut vs.servername, &s.servername);
+        copy_cstr(&mut vs.update_info_string, &s.update_info_string);
+        copy_cstr(&mut vs.message_string, &s.message_string);
+        vs
+    }
+}
 
 /// `Q_strncpyz` into a fixed buffer.
 fn copy_cstr(dst: &mut [u8], s: &str) {
@@ -213,6 +206,18 @@ pub fn cd_key() -> [u8; 34] {
 /// Replaces the cd key buffer (`cl_cdkey`).
 pub fn set_cd_key(key: [u8; 34]) {
     CL_CDKEY.with(|k| *k.borrow_mut() = key);
+}
+
+/// The 16 cd key characters at `offset` (0: the base game, 16: the mod).
+pub(crate) fn cd_key_part(offset: usize) -> String {
+    let key = cd_key();
+    q3_shared::latin1::decode_cstr(&key[offset..offset + 16])
+}
+
+/// `GetClipboardData`: there is no system clipboard yet
+/// (`Sys_GetClipboardData`), so it is always empty.
+pub(crate) fn clipboard_data() -> String {
+    String::new()
 }
 
 /// Size of a `serverInfo_t` in `servercache.dat`.
@@ -523,30 +528,67 @@ impl ClCtx<'_> {
     }
 
     /// `GetClientState`.
-    fn ui_client_state(&self) -> UiClientState {
-        let mut state = UiClientState {
-            conn_state: self.cl.cls.state as i32,
+    pub(crate) fn ui_client_state(&self) -> UiClientState {
+        UiClientState {
+            conn_state: self.cl.cls.state,
             connect_packet_count: self.cl.clc.connect_packet_count,
             client_num: self.cl.cl.snap.ps.client_num,
-            ..Default::default()
-        };
-        copy_cstr(&mut state.servername, &self.cl.cls.servername);
-        copy_cstr(&mut state.update_info_string, &self.cl.cls.update_info_string);
-        copy_cstr(&mut state.message_string, &self.cl.clc.server_message);
-        state
+            servername: self.cl.cls.servername.clone(),
+            update_info_string: self.cl.cls.update_info_string.clone(),
+            message_string: self.cl.clc.server_message.clone(),
+        }
     }
 
-    /// Whether the cd key is the mod's own (second) half: the ui says it
-    /// uses a unique key and a mod is running.
-    fn cd_key_offset(&mut self, uivm: &mut Vm) -> Q3Result<usize> {
+    /// `GetConfigString`: `None` for a bad index or an empty configstring.
+    pub(crate) fn ui_config_string(&self, index: i32) -> Option<String> {
+        let index = usize::try_from(index).ok().filter(|&i| i < MAX_CONFIGSTRINGS)?;
+        let s = self.cl.cl.game_state.get(index);
+        (!s.is_empty()).then(|| s.to_owned())
+    }
+
+    /// `Cbuf_ExecuteText` for the ui.
+    ///
+    /// The ui runs from inside the client frame, where executing
+    /// immediately could restart or free the running module (ioq3 turns
+    /// `EXEC_NOW` of `vid_restart`, `snd_restart` and `quit` into
+    /// `EXEC_INSERT` for this reason); here every `EXEC_NOW` runs next, like
+    /// `EXEC_INSERT`.
+    pub(crate) fn ui_cmd_execute_text(&mut self, when: ExecWhen, text: &str) {
+        match when {
+            ExecWhen::Now | ExecWhen::Insert => self.com.cbuf.insert_text(text),
+            ExecWhen::Append => self.com.cbuf.add_text(text),
+        }
+    }
+
+    /// The offset of the cd key half in use: 16 (the mod's own) if a mod
+    /// is running and `has_unique_key` (`UI_usesUniqueCDKey`, which
+    /// re-enters the running ui) says it has its own key, else 0.
+    pub(crate) fn cd_key_offset_with(&mut self, has_unique_key: impl FnOnce(&mut Self) -> Q3Result<bool>) -> Q3Result<usize> {
         // ioq3: fs_game read with Cvar_VariableString
         if self.com.cvars.variable_string("fs_game").is_empty() {
             return Ok(0);
         }
-        // UI_usesUniqueCDKey, re-entering the running ui
-        let mut handler = UiReentry { ctx: self };
-        let unique = uivm.call(&mut handler, &[ui_exports::UI_HASUNIQUECDKEY])? == 1;
-        Ok(if unique { 16 } else { 0 })
+        Ok(if has_unique_key(self)? { 16 } else { 0 })
+    }
+
+    /// `CLUI_SetCDKey`: replaces the 16 key characters at `offset`.
+    pub(crate) fn set_cd_key_part(&mut self, offset: usize, new: &[u8]) {
+        let mut key = cd_key();
+        key[offset..offset + 16].copy_from_slice(&new[..16]);
+        if offset == 16 {
+            key[32] = 0;
+        }
+        set_cd_key(key);
+        // set the flag so the file will be written at the next opportunity
+        self.com.cvars.modified_flags |= flags::ARCHIVE;
+    }
+
+    /// The cd key offset for a QVM ui, re-entering it directly.
+    fn cd_key_offset(&mut self, uivm: &mut Vm) -> Q3Result<usize> {
+        self.cd_key_offset_with(|ctx| {
+            let mut handler = UiReentry { ctx };
+            Ok(uivm.call(&mut handler, &[ui_exports::UI_HASUNIQUECDKEY])? == 1)
+        })
     }
 
     /// `CL_UISystemCalls`: the ui module is making a system call.
@@ -655,17 +697,10 @@ impl ClCtx<'_> {
             }
             UI_CMD_EXECUTETEXT => {
                 let text = str_arg(vm, i(2))?;
-                match ExecWhen::from_i32(i(1)) {
-                    // the ui runs from inside the client frame, where
-                    // executing immediately could restart or free the
-                    // running VM (ioq3 turns EXEC_NOW of vid_restart,
-                    // snd_restart and quit into EXEC_INSERT for this
-                    // reason); here every EXEC_NOW runs next, like
-                    // EXEC_INSERT
-                    Some(ExecWhen::Now) | Some(ExecWhen::Insert) => self.com.cbuf.insert_text(&text),
-                    Some(ExecWhen::Append) => self.com.cbuf.add_text(&text),
-                    None => q3_common::drop_error!("Cbuf_ExecuteText: bad exec_when"),
-                }
+                let Some(when) = ExecWhen::from_i32(i(1)) else {
+                    q3_common::drop_error!("Cbuf_ExecuteText: bad exec_when");
+                };
+                self.ui_cmd_execute_text(when, &text);
                 0
             }
             UI_FS_GETFILELIST => {
@@ -705,32 +740,31 @@ impl ClCtx<'_> {
                 0
             }
             UI_GETCLIPBOARDDATA => {
-                // GetClipboardData: there is no system clipboard yet
-                // (Sys_GetClipboardData), so it is always empty
-                vm.write_cstr(i(1), "", i(2).max(0) as usize)?;
+                vm.write_cstr(i(1), &clipboard_data(), i(2).max(0) as usize)?;
                 0
             }
             UI_GETCLIENTSTATE => {
-                let state = self.ui_client_state();
+                let state = VmUiClientState::from(&self.ui_client_state());
                 vm.write_pod(i(1), &state)?;
                 0
             }
             UI_GETCONFIGSTRING => {
-                // GetConfigString
                 let (index, buf, size) = (i(1), i(2), i(3));
                 if index < 0 || index as usize >= MAX_CONFIGSTRINGS {
                     return Ok(0);
                 }
-                let s = self.cl.cl.game_state.get(index as usize);
-                if s.is_empty() {
-                    if size > 0 {
-                        vm.write_cstr(buf, "", 1)?;
+                match self.ui_config_string(index) {
+                    Some(s) => {
+                        vm.write_cstr(buf, &s, size.max(0) as usize)?;
+                        1
                     }
-                    return Ok(0);
+                    None => {
+                        if size > 0 {
+                            vm.write_cstr(buf, "", 1)?;
+                        }
+                        0
+                    }
                 }
-                let s = s.to_owned();
-                vm.write_cstr(buf, &s, size.max(0) as usize)?;
-                1
             }
             UI_LAN_LOADCACHEDSERVERS => {
                 self.lan_load_cached_servers()?;
@@ -804,9 +838,8 @@ impl ClCtx<'_> {
             UI_GET_CDKEY => {
                 // CLUI_GetCDKey
                 let offset = self.cd_key_offset(vm)?;
-                let key = cd_key();
                 let mut buf = [0u8; 17];
-                buf[..16].copy_from_slice(&key[offset..offset + 16]);
+                buf[..16].copy_from_slice(&cd_key()[offset..offset + 16]);
                 let size = (i(2).max(0) as usize).min(buf.len());
                 vm.write_bytes(i(1), &buf[..size])?;
                 0
@@ -815,15 +848,7 @@ impl ClCtx<'_> {
                 // CLUI_SetCDKey
                 let offset = self.cd_key_offset(vm)?;
                 let new = vm.slice(i(1), 16)?.to_vec();
-                let mut key = cd_key();
-                key[offset..offset + 16].copy_from_slice(&new);
-                if offset == 16 {
-                    key[32] = 0;
-                }
-                set_cd_key(key);
-                // set the flag so the file will be written at the next
-                // opportunity
-                self.com.cvars.modified_flags |= flags::ARCHIVE;
+                self.set_cd_key_part(offset, &new);
                 0
             }
             UI_SET_PBCLSTATUS => 0,
@@ -850,14 +875,15 @@ impl ClCtx<'_> {
         r.map(|_| ())
     }
 
-    /// `CL_InitUI`: loads `vm/ui.qvm` and calls `UI_INIT`.
+    /// `CL_InitUI`: loads the ui (native or `vm/ui.qvm`, see
+    /// [`crate::modules`]) and calls `UI_INIT`.
     pub fn init_ui(&mut self) -> Q3Result<()> {
-        // load the bytecode (there are no native modules, so sv_pure's
-        // "qvms only" holds anyway)
-        let Some(image) = self.com.fs.read_file("vm/ui.qvm") else {
+        // load the module; ioq3 forces a QVM on a pure server, but a native
+        // module is part of the engine, not a file a client could replace
+        let Some(module) = self.create_module::<UiKind>()? else {
             q3_common::fatal_error!("VM_Create on UI failed");
         };
-        self.cl.uivm = Some(Vm::load("ui", &image)?);
+        self.cl.uivm = Some(module);
 
         // sanity check
         let v = self.call_ui(&[ui_exports::UI_GETAPIVERSION])?;
@@ -915,7 +941,7 @@ mod tests {
 
     #[test]
     fn c_sizes() {
-        assert_eq!(size_of::<UiClientState>(), 12 + 3 * 1024);
+        assert_eq!(size_of::<VmUiClientState>(), 12 + 3 * 1024);
         let mut out = Vec::new();
         write_server_info(&mut out, &ServerInfo::default());
         assert_eq!(out.len(), SERVER_INFO_SIZE);
@@ -1013,6 +1039,8 @@ pub(crate) mod retail_tests {
             pings: Default::default(),
             cgvm: None,
             uivm: None,
+            native_cgame: None,
+            native_ui: None,
             re: Box::new(crate::refapi::NullRenderer::default()),
             snd: Box::new(crate::sound::NullSound::default()),
         }
@@ -1026,7 +1054,7 @@ pub(crate) mod retail_tests {
         let mut ctx = ClCtx { cl: &mut cl, com: &mut com };
 
         let image = ctx.com.fs.read_file("vm/ui.qvm").expect("vm/ui.qvm");
-        ctx.cl.uivm = Some(Vm::load("ui", &image).unwrap());
+        ctx.cl.uivm = Some(crate::modules::Module::Qvm(Vm::load("ui", &image).unwrap()));
         // the baseq3 ui (q3_ui) reports the old API version 4, which
         // CL_InitUI accepts; the missionpack ui reports UI_API_VERSION
         assert_eq!(ctx.call_ui(&[ui_exports::UI_GETAPIVERSION]).unwrap(), UI_OLD_API_VERSION);

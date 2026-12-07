@@ -24,6 +24,8 @@ pub trait SoundDevice {
     /// `SNDDMA_Init`: opens the device; `khz` is `s_khz` (11, 22 or 44).
     /// `None` if there is no sound.
     fn init(&mut self, khz: i32) -> Option<DmaInfo>;
+    /// An offline device may drive mixer timing from the same clock as its sample cursor.
+    fn mixer_milliseconds(&self) -> Option<i32> { None }
     /// `SNDDMA_GetDMAPos`: the play position in the ring buffer, in mono
     /// samples (0..samples).
     fn get_dma_pos(&mut self) -> i32;

@@ -1,0 +1,14 @@
+[package]
+name = "q3-game"
+description = "Native Quake III Arena server game and engine interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+autobins = false
+
+[dependencies]
+q3-bg.workspace = true
+q3-shared.workspace = true
+q3-common.workspace = true
+q3-botlib.workspace = true

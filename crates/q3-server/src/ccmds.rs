@@ -14,8 +14,6 @@ use q3_common::common::CmdOwner;
 use q3_common::cvar::flags;
 use q3_common::error::Q3Result;
 use q3_common::net::{NetAdr, NetAdrType, NetSrc, PORT_AUTHORIZE};
-use q3_shared::game::exports;
-use q3_shared::state::PlayerState;
 use q3_shared::strings::{atoi, clean_str, eq_nocase, eq_nocase_n, print_strlen};
 use q3_shared::{MAX_QPATH, MAX_STRING_CHARS, com_printf};
 
@@ -266,7 +264,7 @@ impl Ctx<'_> {
         // let the game settle for a few frames
         for _ in 0..3 {
             let t = self.sv.time;
-            self.call_game(&[exports::GAME_RUN_FRAME, t])?;
+            self.game_run_frame(t)?;
             self.sv.time += 100;
         }
 
@@ -283,10 +281,8 @@ impl Ctx<'_> {
             self.sv.add_server_command(i, "map_restart\n");
 
             // connect again, this time not for the first time
-            let denied = self.call_game(&[exports::GAME_CLIENT_CONNECT, i as i32, 0, is_bot as i32])?;
-            if denied != 0 {
+            if let Some(reason) = self.game_client_connect(i, false, is_bot)? {
                 // unusual: the client was accepted before the restart
-                let reason = self.vm()?.read_cstr(denied)?;
                 self.drop_client(i, &reason)?;
                 com_printf!("SV_MapRestart_f({}): dropped client {} - denied!\n", delay, i);
                 continue;
@@ -302,7 +298,7 @@ impl Ctx<'_> {
 
         // one more frame so the game sees all the players
         let t = self.sv.time;
-        self.call_game(&[exports::GAME_RUN_FRAME, t])?;
+        self.game_run_frame(t)?;
         self.sv.time += 100;
         Ok(())
     }
@@ -457,12 +453,7 @@ impl Ctx<'_> {
                 continue;
             }
             // SV_GameClientNum
-            let addr = self.sv.sv.game_data.client_addr(i as i32);
-            let score = self
-                .vm()
-                .and_then(|vm| vm.read_pod::<PlayerState>(addr))
-                .map(|ps| ps.persistant[PERS_SCORE])
-                .unwrap_or(0);
+            let score = self.game_client(i).map(|ps| ps.persistant[PERS_SCORE]).unwrap_or(0);
             let cl = &self.sv.clients[i];
             let row = StatusRow {
                 num: i,

@@ -270,7 +270,7 @@ impl Sound {
 
     /// `Com_Milliseconds` (the sound system only compares its own times).
     pub(crate) fn milliseconds(&self) -> i32 {
-        self.fake_time.unwrap_or_else(|| self.clock.elapsed().as_millis() as i32)
+        self.fake_time.or_else(|| self.device.mixer_milliseconds()).unwrap_or_else(|| self.clock.elapsed().as_millis() as i32)
     }
 
     fn cv(&self) -> &SoundCvars {

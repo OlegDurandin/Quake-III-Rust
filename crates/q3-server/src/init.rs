@@ -7,7 +7,7 @@
 use q3_common::cvar::flags;
 use q3_common::error::Q3Result;
 use q3_common::net::NetAdrType;
-use q3_shared::game::{SVF_NOSERVERINFO, exports};
+use q3_shared::game::SVF_NOSERVERINFO;
 use q3_shared::state::EntityState;
 use q3_shared::{CS_SERVERINFO, CS_SYSTEMINFO, MAX_CLIENTS, MAX_CONFIGSTRINGS, MAX_INFO_STRING, MAX_NAME_LENGTH, MAX_STRING_CHARS, com_printf, info};
 
@@ -81,13 +81,12 @@ impl Ctx<'_> {
     /// baseline are transmitted.
     fn create_baseline(&mut self) -> Q3Result<()> {
         for entnum in 1..self.sv.sv.game_data.num_entities {
-            let addr = self.sv.sv.game_data.entity_addr(entnum);
-            let mut ent = self.read_entity(addr)?;
+            let mut ent = self.gentity(entnum)?;
             if ent.r.linked == 0 {
                 continue;
             }
             ent.s.number = entnum;
-            self.write_entity(addr, &ent)?;
+            self.set_gentity(entnum, &ent)?;
             // take current state as baseline
             self.sv.sv.sv_entities[entnum as usize].baseline = ent.s;
         }
@@ -251,7 +250,7 @@ impl Ctx<'_> {
         // run a few frames to allow everything to settle
         for _ in 0..3 {
             let t = self.sv.time;
-            self.call_game(&[exports::GAME_RUN_FRAME, t])?;
+            self.game_run_frame(t)?;
             self.bot_frame(t)?;
             self.sv.time += 100;
         }
@@ -271,34 +270,29 @@ impl Ctx<'_> {
             }
 
             // connect the client again (firstTime = qfalse)
-            let denied = self.call_game(&[exports::GAME_CLIENT_CONNECT, i as i32, 0, is_bot as i32])?;
-            if denied != 0 {
+            if let Some(reason) = self.game_client_connect(i, false, is_bot)? {
                 // this generally shouldn't happen, because the client was
                 // connected before the level change
-                let reason = self.vm()?.read_cstr(denied)?;
                 self.drop_client(i, &reason)?;
             } else if !is_bot {
                 // when we get the next packet from a connected client, the
                 // new gamestate will be sent
                 self.sv.clients[i].state = ClientState::Connected;
             } else {
-                let addr = self.sv.sv.game_data.entity_addr(i as i32);
-                let mut ent = self.read_entity(addr)?;
-                ent.s.number = i as i32;
-                self.write_entity(addr, &ent)?;
+                self.update_gentity(i as i32, |e| e.s.number = i as i32)?;
                 let time = self.sv.time;
                 let cl = &mut self.sv.clients[i];
                 cl.state = ClientState::Active;
                 cl.gentity = Some(i as i32);
                 cl.delta_message = -1;
                 cl.next_snapshot_time = time; // generate a snapshot immediately
-                self.call_game(&[exports::GAME_CLIENT_BEGIN, i as i32])?;
+                self.game_client_begin(i)?;
             }
         }
 
         // run another frame to allow things to look at all the players
         let t = self.sv.time;
-        self.call_game(&[exports::GAME_RUN_FRAME, t])?;
+        self.game_run_frame(t)?;
         self.bot_frame(t)?;
         self.sv.time += 100;
 

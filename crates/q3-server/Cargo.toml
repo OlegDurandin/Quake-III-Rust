@@ -10,3 +10,7 @@ q3-shared.workspace = true
 q3-common.workspace = true
 q3-vm.workspace = true
 q3-botlib.workspace = true
+q3-game.workspace = true
+
+[dev-dependencies]
+q3-bg.workspace = true

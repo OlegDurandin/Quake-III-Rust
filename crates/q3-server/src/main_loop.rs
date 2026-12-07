@@ -13,7 +13,6 @@
 //! `SV_FlushRedirect` / `Com_EndRedirect`).
 
 use std::collections::HashMap;
-use std::mem::offset_of;
 use std::sync::Mutex;
 
 use q3_common::cmd::CmdArgs;
@@ -21,8 +20,7 @@ use q3_common::cvar::flags;
 use q3_common::error::Q3Result;
 use q3_common::msg::{MAX_MSGLEN, Msg};
 use q3_common::net::{NetAdr, NetAdrType, NetSrc, PORT_MASTER};
-use q3_shared::game::{SVF_BOT, exports};
-use q3_shared::state::PlayerState;
+use q3_shared::game::SVF_BOT;
 use q3_shared::{BIG_INFO_STRING, CS_SERVERINFO, CS_SYSTEMINFO, MAX_STRING_CHARS, com_dprintf, com_printf, info};
 
 use crate::init::truncate;
@@ -381,12 +379,10 @@ impl Ctx<'_> {
     /// The score of game client `i` (`SV_GameClientNum(i)->persistant
     /// [PERS_SCORE]`); 0 if the game memory cannot be read.
     fn client_score(&mut self, i: usize) -> i32 {
-        let addr = self.sv.sv.game_data.client_addr(i as i32)
-            + (offset_of!(PlayerState, persistant) + PERS_SCORE * 4) as i32;
-        match self.vm.get() {
-            Some(vm) => vm.read_pod::<i32>(addr).unwrap_or(0),
-            None => 0,
+        if !self.game_loaded() {
+            return 0;
         }
+        self.game_client(i).map_or(0, |ps| ps.persistant[PERS_SCORE])
     }
 
     /// True in single player, where info and status queries are ignored.
@@ -666,8 +662,7 @@ impl Ctx<'_> {
             }
             cl.ping = if count == 0 { 999 } else { (total / count).min(999) };
             let ping = cl.ping;
-            let addr = self.sv.sv.game_data.client_addr(i as i32) + offset_of!(PlayerState, ping) as i32;
-            self.vm()?.write_pod(addr, &ping)?;
+            self.set_game_client_ping(i, ping)?;
         }
         Ok(())
     }
@@ -833,7 +828,7 @@ impl Ctx<'_> {
             self.sv.sv.time_residual -= frame_msec;
             self.sv.time += frame_msec;
             let t = self.sv.time;
-            self.call_game(&[exports::GAME_RUN_FRAME, t])?;
+            self.game_run_frame(t)?;
         }
 
         self.process_pending_drops()?;

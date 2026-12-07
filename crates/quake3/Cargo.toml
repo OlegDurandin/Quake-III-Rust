@@ -10,6 +10,7 @@ name = "quake3"
 path = "src/main.rs"
 
 [dependencies]
+q3-cgame.workspace = true
 q3-shared.workspace = true
 q3-common.workspace = true
 q3-server.workspace = true
@@ -17,3 +18,6 @@ q3-client.workspace = true
 q3-platform.workspace = true
 q3-renderer.workspace = true
 q3-sound.workspace = true
+
+[dev-dependencies]
+q3-bg.workspace = true
