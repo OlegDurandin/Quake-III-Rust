@@ -639,7 +639,7 @@ impl ClCtx<'_> {
 
     fn shutdown_inner(&mut self) -> Q3Result<()> {
         self.disconnect(true)?;
-        self.cl.snd.shutdown();
+        self.cl.snd.shutdown(self.com);
         self.shutdown_ref();
         self.shutdown_ui()?;
         for name in CLIENT_COMMANDS {
@@ -688,12 +688,13 @@ impl ClCtx<'_> {
             self.init_renderer()?;
         }
         if !self.cl.cls.sound_started {
-            // S_Init: the sound system is created by the engine binary
+            // the sound system object is created by the engine binary
             self.cl.cls.sound_started = true;
+            self.cl.snd.init(self.com);
         }
         if !self.cl.cls.sound_registered {
             self.cl.cls.sound_registered = true;
-            self.cl.snd.begin_registration();
+            self.cl.snd.begin_registration(self.com)?;
         }
         if !self.cl.cls.ui_started {
             self.cl.cls.ui_started = true;
@@ -970,7 +971,11 @@ impl ClCtx<'_> {
                     return Ok(true);
                 }
                 // the renderer's commands (R_Init adds them as the client's)
-                return self.cl.re.execute_command(self.com, name);
+                if self.cl.re.execute_command(self.com, name)? {
+                    return Ok(true);
+                }
+                // the sound system's (S_Init adds them as the client's)
+                return self.cl.snd.execute_command(self.com, name);
             }
         }
         Ok(true)
@@ -1179,8 +1184,9 @@ impl ClCtx<'_> {
     /// `CL_Snd_Restart_f`: restarts the sound subsystem. The cgame and game
     /// must restart too because the sound handles are invalid.
     fn snd_restart_cmd(&mut self) -> Q3Result<()> {
-        self.cl.snd.shutdown();
+        self.cl.snd.shutdown(self.com);
         // S_Init: the sound system object is the engine's and stays
+        self.cl.snd.init(self.com);
         self.vid_restart_cmd()
     }
 

@@ -26,7 +26,8 @@ Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
 | ✅ | `q3-botlib` — bot library: AAS navigation and bot AI; retail bots play on the Rust server |
 | ✅ | `q3-client` — client: connection, snapshots, input, console, cgame / ui VM interfaces, RoQ cinematics (headless until the renderer) |
 | ✅ | `q3-renderer` + `q3-platform` — OpenGL renderer and window/input: the game runs in a window |
-| ⏳ | sound, game / cgame / ui in Rust |
+| ✅ | `q3-sound` — sound mixer (spatialized channels, looping sounds, music) with cpal output |
+| ⏳ | game / cgame / ui in Rust |
 
 ## Building
 

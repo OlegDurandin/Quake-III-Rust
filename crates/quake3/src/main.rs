@@ -152,7 +152,7 @@ impl Engine {
             engine.start_client_output();
             let (platform, re) = platform::ClientPlatform::new(&mut engine.com.cvars);
             engine.platform = Some(platform);
-            let mut cl = Client::new(re, Box::new(q3_client::sound::NullSound::default()));
+            let mut cl = Client::new(re, platform::create_sound(&mut engine.com.cvars));
             // CL_InitKeyCommands, before the configs so their binds work
             cl.with_ctx(&mut engine.com, |ctx| ctx.init_key_commands());
             engine.cl = Some(cl);

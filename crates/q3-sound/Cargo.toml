@@ -1,0 +1,11 @@
+[package]
+name = "q3-sound"
+description = "Quake 3 sound system (port of code/client/snd_*)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-shared.workspace = true
+q3-common.workspace = true
+q3-client.workspace = true

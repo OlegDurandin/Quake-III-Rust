@@ -8,10 +8,13 @@
 //!   [`GlWindow`](q3_renderer::glimp::GlWindow) (`GLimp_*`).
 //! - [`Input`] turns winit events into the engine's [`SysEvent`]s
 //!   (`Sys_GetEvent`) and grabs the mouse (`IN_Frame`).
+//! - [`CpalDevice`] is the sound output device (`SNDDMA_*`, ioq3's
+//!   `sdl_snd.c`) on cpal.
 //! - [`run`] hands the main thread to winit and calls the engine frame
 //!   whenever the event loop is idle.
 
 mod active;
+pub mod audio;
 pub mod events;
 mod gl_glutin;
 #[cfg(target_os = "macos")]
@@ -21,6 +24,7 @@ pub mod keymap;
 pub mod window;
 
 pub use active::{active_event_loop, with_active_event_loop};
+pub use audio::CpalDevice;
 pub use events::{EventQueue, SysEvent, SysEventKind};
 pub use input::{Input, InputFrame};
 pub use window::{GlBackend, PlatformWindow, SharedWindow};

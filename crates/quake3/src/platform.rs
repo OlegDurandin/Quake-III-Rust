@@ -8,6 +8,7 @@
 use std::ffi::c_void;
 
 use q3_client::refapi::Renderer;
+use q3_client::sound::{NullSound, SoundSystem};
 use q3_common::cvar::{Cvars, flags};
 use q3_platform::{Input, InputFrame, PlatformWindow, SharedWindow};
 use q3_renderer::glimp::{GlWindow, VideoMode};
@@ -38,6 +39,18 @@ const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 /// runs inside the event loop, and `swap_buffers` from `EndFrame`.
 pub fn create_renderer(window: Box<dyn GlWindow>) -> (Box<dyn Renderer>, Option<Box<dyn GlWindow>>) {
     (Box::new(q3_renderer::TrRenderer::new(window)), None)
+}
+
+/// The client's sound system (`S_Init`'s choice of `SNDDMA_*` backend):
+/// the mixer playing through the cpal output device (ioq3's
+/// `sdl_snd.c`), or the null sound with `+set s_nosound 1`. The device
+/// is opened by `S_Init` (`SoundSystem::init`, from `CL_StartHunkUsers`)
+/// with `s_khz`; if it can't be, the mixer runs silent.
+pub fn create_sound(cvars: &mut Cvars) -> Box<dyn SoundSystem> {
+    if cvars.get("s_nosound", "0", 0).integer() != 0 {
+        return Box::new(NullSound::default());
+    }
+    Box::new(q3_sound::Sound::new(Box::new(q3_platform::CpalDevice::new())))
 }
 
 /// `R_GetModeInfo`: the size of `r_mode` (-1: `r_customwidth` x

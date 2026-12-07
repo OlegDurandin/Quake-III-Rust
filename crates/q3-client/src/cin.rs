@@ -603,9 +603,9 @@ impl Cinematics {
                 ZA_SOUND_STEREO => {
                     if !self.cur().silent {
                         if self.cur().num_quads == -1 {
-                            // C also sets s_rawend = s_soundtime, which the
-                            // sound interface does not expose
                             env.snd.update();
+                            // s_rawend = s_soundtime
+                            env.snd.reset_raw_end();
                         }
                         let (n, flags) = (self.cur().roq_frame_size as usize, self.cur().roq_flags as u16);
                         let from = self.chunk_bytes(framedata, n);
@@ -1122,8 +1122,10 @@ impl ClCtx<'_> {
                 self.cl.cls.state = ConnState::Cinematic;
             }
             self.con_close();
-            // C also sets s_rawend = s_soundtime (ioq3: only when not
-            // silent), which the sound interface does not expose
+            // s_rawend = s_soundtime (ioq3 fix: only when not silent)
+            if !self.cl.cin.table[handle as usize].silent {
+                self.cl.snd.reset_raw_end();
+            }
             return Ok(handle);
         }
         com_dprintf!("trFMV::play(), invalid RoQ ID\n");
@@ -1587,9 +1589,13 @@ mod tests {
     struct RecSound(Rc<RefCell<Log>>);
 
     impl SoundSystem for RecSound {
-        fn start_sound(&mut self, _: Option<Vec3>, _: i32, _: i32, _: i32) {}
-        fn start_local_sound(&mut self, _: i32, _: i32) {}
-        fn start_background_track(&mut self, _: &str, _: &str) {}
+        fn start_sound(&mut self, _: &mut Common, _: Option<Vec3>, _: i32, _: i32, _: i32) -> Q3Result<()> {
+            Ok(())
+        }
+        fn start_local_sound(&mut self, _: &mut Common, _: i32, _: i32) -> Q3Result<()> {
+            Ok(())
+        }
+        fn start_background_track(&mut self, _: &mut Common, _: &str, _: &str) {}
         fn stop_background_track(&mut self) {}
         fn raw_samples(&mut self, samples: i32, rate: i32, width: i32, channels: i32, data: &[u8], _: f32) {
             assert_eq!(data.len(), (samples * width * channels) as usize);
@@ -1599,19 +1605,27 @@ mod tests {
             self.0.borrow_mut().stop_all += 1;
         }
         fn clear_looping_sounds(&mut self, _: bool) {}
-        fn add_looping_sound(&mut self, _: i32, _: Vec3, _: Vec3, _: i32) {}
-        fn add_real_looping_sound(&mut self, _: i32, _: Vec3, _: Vec3, _: i32) {}
+        fn add_looping_sound(&mut self, _: &mut Common, _: i32, _: Vec3, _: Vec3, _: i32, _: i32) -> Q3Result<()> {
+            Ok(())
+        }
+        fn add_real_looping_sound(&mut self, _: &mut Common, _: i32, _: Vec3, _: Vec3, _: i32) -> Q3Result<()> {
+            Ok(())
+        }
         fn stop_looping_sound(&mut self, _: i32) {}
         fn respatialize(&mut self, _: i32, _: Vec3, _: [Vec3; 3], _: i32) {}
-        fn update_entity_position(&mut self, _: i32, _: Vec3) {}
+        fn update_entity_position(&mut self, _: i32, _: Vec3) -> Q3Result<()> {
+            Ok(())
+        }
         fn update(&mut self) {}
         fn disable_sounds(&mut self) {}
-        fn begin_registration(&mut self) {}
-        fn register_sound(&mut self, _: &str, _: bool) -> i32 {
-            0
+        fn begin_registration(&mut self, _: &mut Common) -> Q3Result<()> {
+            Ok(())
+        }
+        fn register_sound(&mut self, _: &mut Common, _: &str, _: bool) -> Q3Result<i32> {
+            Ok(0)
         }
         fn clear_sound_buffer(&mut self) {}
-        fn shutdown(&mut self) {}
+        fn shutdown(&mut self, _: &mut Common) {}
     }
 
     fn client(log: &Rc<RefCell<Log>>) -> Client {

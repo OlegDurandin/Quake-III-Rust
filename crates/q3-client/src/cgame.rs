@@ -536,14 +536,14 @@ impl ClCtx<'_> {
                 self.cl.re.remap_shader(self.com, &a1, &a2, &a3)?;
                 0
             }
-            CommonCall::SRegisterSound => self.cl.snd.register_sound(&str_arg(vm, i(1))?, i(2) != 0),
+            CommonCall::SRegisterSound => self.cl.snd.register_sound(self.com, &str_arg(vm, i(1))?, i(2) != 0)?,
             CommonCall::SStartLocalSound => {
-                self.cl.snd.start_local_sound(i(1), i(2));
+                self.cl.snd.start_local_sound(self.com, i(1), i(2))?;
                 0
             }
             CommonCall::SStartBackgroundTrack => {
                 let (intro, looped) = (str_arg(vm, i(1))?, str_arg(vm, i(2))?);
-                self.cl.snd.start_background_track(&intro, &looped);
+                self.cl.snd.start_background_track(self.com, &intro, &looped);
                 0
             }
             CommonCall::SStopBackgroundTrack => {
@@ -781,7 +781,7 @@ impl ClCtx<'_> {
             }
             CG_S_STARTSOUND => {
                 let origin = if i(1) == 0 { None } else { Some(vm.read_vec3(i(1))?) };
-                self.cl.snd.start_sound(origin, i(2), i(3), i(4));
+                self.cl.snd.start_sound(self.com, origin, i(2), i(3), i(4))?;
                 0
             }
             CG_S_CLEARLOOPINGSOUNDS => {
@@ -791,9 +791,10 @@ impl ClCtx<'_> {
             CG_S_ADDLOOPINGSOUND | CG_S_ADDREALLOOPINGSOUND => {
                 let (origin, velocity) = (vec_arg(vm, i(2))?, vec_arg(vm, i(3))?);
                 if a.num() == CG_S_ADDLOOPINGSOUND {
-                    self.cl.snd.add_looping_sound(i(1), origin, velocity, i(4));
+                    let framecount = self.cl.cls.framecount;
+                    self.cl.snd.add_looping_sound(self.com, i(1), origin, velocity, i(4), framecount)?;
                 } else {
-                    self.cl.snd.add_real_looping_sound(i(1), origin, velocity, i(4));
+                    self.cl.snd.add_real_looping_sound(self.com, i(1), origin, velocity, i(4))?;
                 }
                 0
             }
@@ -803,7 +804,7 @@ impl ClCtx<'_> {
             }
             CG_S_UPDATEENTITYPOSITION => {
                 let origin = vec_arg(vm, i(2))?;
-                self.cl.snd.update_entity_position(i(1), origin);
+                self.cl.snd.update_entity_position(i(1), origin)?;
                 0
             }
             CG_S_RESPATIALIZE => {
