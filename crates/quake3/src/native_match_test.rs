@@ -26,6 +26,150 @@ fn native_player_recovers_from_dropped_packets() -> Q3Result<()> {
     run_match(true, false, true)
 }
 
+#[test]
+fn pure_loopback_accepts_native_and_qvm_modules() -> Q3Result<()> {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Quake-III-Arena/build");
+    if !base.join("baseq3/pak0.pk3").exists() {
+        return Ok(());
+    }
+    for game in ["0", "2"] {
+        for (cgame, ui) in [("2", "2"), ("0", "0"), ("0", "2"), ("2", "0")] {
+            let home = std::env::temp_dir().join(format!("q3-pure-{game}-{cgame}-{ui}-{}", std::process::id()));
+            std::fs::create_dir_all(&home).unwrap();
+            let mut engine = configured_engine(&base, &home, [game, cgame, ui], false, true,
+                Box::new(q3_client::sound::NullSound::default()))?;
+            engine.execute_string("map q3dm17")?;
+            assert_eq!(engine.sv.game_is_native(), game == "0");
+            for _ in 0..200 {
+                engine.com.frame_time += 50;
+                engine.event_loop()?;
+                engine.cbuf_execute();
+                engine.sv.with_ctx(&mut engine.com, |ctx| ctx.frame(50))?;
+                let cl = engine.cl.as_mut().unwrap();
+                cl.with_ctx(&mut engine.com, |ctx| ctx.frame(50))?;
+                if cl.cls.state == ConnState::Active && engine.sv.clients[0].pure_authentic == 1 {
+                    break;
+                }
+            }
+            let cl = engine.cl.as_ref().unwrap();
+            assert_eq!(cl.cgvm.as_ref().unwrap().is_native(), cgame == "0");
+            assert_eq!(cl.uivm.as_ref().unwrap().is_native(), ui == "0");
+            assert!(engine.sv.clients[0].got_cp);
+            assert_eq!(engine.sv.clients[0].pure_authentic, 1);
+            assert_eq!(cl.cls.state, ConnState::Active);
+            drop(engine);
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn udp_pure_server_selects_retail_modules() -> Q3Result<()> {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Quake-III-Arena/build");
+    if !base.join("baseq3/pak0.pk3").exists() {
+        return Ok(());
+    }
+    for (game, pure) in [("0", true), ("2", true), ("0", false)] {
+        let home = std::env::temp_dir().join(format!("q3-udp-pure-{game}-{pure}-{}", std::process::id()));
+        let make_engine = |role: &str| -> Q3Result<Engine> {
+            let path = home.join(role);
+            std::fs::create_dir_all(&path).unwrap();
+            let mut engine = configured_engine(
+                &base, &path, [game, "0", "0"], false, pure,
+                Box::new(q3_client::sound::NullSound::default()),
+            )?;
+            engine.com.cvars.set("net_ip", "127.0.0.1");
+            engine.com.cvars.set("net_port", "0");
+            engine.com.net.open_ip(&mut engine.com.cvars)?;
+            Ok(engine)
+        };
+        let mut client = make_engine("client")?;
+        let mut server = make_engine("server")?;
+        server.cl = None;
+        server.dedicated = true;
+        server.com.cvars.set("dedicated", "1");
+        server.com.cvars.set("sv_master1", "");
+        server.execute_string("map q3dm17")?;
+        assert_eq!(server.sv.game_is_native(), game == "0");
+        if pure {
+            let downloads = server.com.cvars.variable_string("sv_referencedPakNames");
+            assert!(downloads.split_whitespace().any(|name| name == "baseq3/pak8"));
+        }
+        let port = server.com.cvars.variable_integer("net_port");
+        client.com.cvars.set("cl_motd", "0");
+        client.execute_string(&format!("connect 127.0.0.1:{port}"))?;
+        for _ in 0..600 {
+            server.com.frame_time += 50;
+            client.com.frame_time += 50;
+            server.event_loop()?;
+            server.cbuf_execute();
+            server.sv.with_ctx(&mut server.com, |ctx| ctx.frame(50))?;
+            client.event_loop()?;
+            client.cbuf_execute();
+            let cl = client.cl.as_mut().unwrap();
+            cl.with_ctx(&mut client.com, |ctx| ctx.frame(50))?;
+            if cl.cls.state == ConnState::Active && (!pure || server.sv.clients[0].pure_authentic == 1) {
+                break;
+            }
+        }
+        let cl = client.cl.as_ref().unwrap();
+        assert_eq!(cl.cls.state, ConnState::Active);
+        assert_eq!(cl.cgvm.as_ref().unwrap().is_native(), !pure);
+        assert_eq!(cl.uivm.as_ref().unwrap().is_native(), !pure);
+        assert!(!server.sv.clients[0].netchan.remote_address.is_local());
+        if pure {
+            assert!(server.sv.clients[0].got_cp);
+            assert_eq!(server.sv.clients[0].pure_authentic, 1);
+        }
+        client.client_drop();
+        let cl = client.cl.as_ref().unwrap();
+        assert_eq!(cl.cls.state, ConnState::Disconnected);
+        assert!(cl.uivm.as_ref().unwrap().is_native());
+        drop((server, client));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+    Ok(())
+}
+
+#[test]
+fn mod_pk3_overrides_all_three_builtins() -> Q3Result<()> {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Quake-III-Arena/build");
+    let pak = base.join("baseq3/pak8.pk3");
+    if !pak.exists() {
+        return Ok(());
+    }
+    let home = std::env::temp_dir().join(format!("q3-mod-pak-{}", std::process::id()));
+    std::fs::create_dir_all(home.join("testmod")).unwrap();
+    std::fs::copy(pak, home.join("testmod/mod.pk3")).unwrap();
+    let mut engine = configured_engine(
+        &base, &home, ["0"; 3], false, false,
+        Box::new(q3_client::sound::NullSound::default()),
+    )?;
+    engine.com.cvars.set("fs_game", "testmod");
+    engine.com.fs.restart(&mut engine.com.cvars, 0)?;
+    engine.execute_string("map q3dm17")?;
+    assert!(!engine.sv.game_is_native());
+    for _ in 0..200 {
+        engine.com.frame_time += 50;
+        engine.event_loop()?;
+        engine.cbuf_execute();
+        engine.sv.with_ctx(&mut engine.com, |ctx| ctx.frame(50))?;
+        let cl = engine.cl.as_mut().unwrap();
+        cl.with_ctx(&mut engine.com, |ctx| ctx.frame(50))?;
+        if cl.cls.state == ConnState::Active {
+            break;
+        }
+    }
+    let cl = engine.cl.as_ref().unwrap();
+    assert_eq!(cl.cls.state, ConnState::Active);
+    assert!(!cl.uivm.as_ref().unwrap().is_native());
+    assert!(!cl.cgvm.as_ref().unwrap().is_native());
+    drop(engine);
+    std::fs::remove_dir_all(home).unwrap();
+    Ok(())
+}
+
 fn run_match(native_client: bool, ctf: bool, drop_packets: bool) -> Q3Result<()> {
     let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../Quake-III-Arena/build");
     if !base.join("baseq3/pak0.pk3").exists() {
@@ -151,14 +295,26 @@ fn engine_with_sound(
     ctf: bool,
     sound: Box<dyn SoundSystem>,
 ) -> Q3Result<Engine> {
+    let modes = if native_client { ["2", "0", "2"] } else { ["0", "2", "2"] };
+    configured_engine(base, home, modes, ctf, false, sound)
+}
+
+fn configured_engine(
+    base: &std::path::Path,
+    home: &std::path::Path,
+    [game, cgame, ui]: [&str; 3],
+    ctf: bool,
+    pure: bool,
+    sound: Box<dyn SoundSystem>,
+) -> Q3Result<Engine> {
     let mut cvars = Cvars::new();
     for (name, value) in [
         // Keep spawn choices and bot decisions independent of wall-clock test scheduling.
         ("test_gameInitSeed", "1"),
-        ("vm_game", if native_client { "2" } else { "0" }),
-        ("vm_cgame", if native_client { "0" } else { "2" }),
-        ("vm_ui", "2"),
-        ("sv_pure", "0"),
+        ("vm_game", game),
+        ("vm_cgame", cgame),
+        ("vm_ui", ui),
+        ("sv_pure", if pure { "1" } else { "0" }),
         ("g_gametype", if ctf { "4" } else { "0" }),
         ("timelimit", "1"),
         ("g_doWarmup", "0"),
@@ -183,6 +339,7 @@ fn engine_with_sound(
     sv.with_ctx(&mut com, |ctx| ctx.add_operator_commands());
     let mut cl = Client::new(Box::new(q3_client::refapi::NullRenderer::default()), sound);
     cl.register_native_cgame(|| Box::new(q3_cgame::Cg::new()));
+    cl.register_native_ui(|| Box::new(q3_ui::Ui::new()));
     cl.with_ctx(&mut com, |ctx| ctx.init().and_then(|_| ctx.start_hunk_users()))?;
     Ok(Engine {
         com,

@@ -4,10 +4,9 @@
 //! library, chosen by the `vm_cgame` / `vm_ui` cvars. Here a module is a
 //! [`Module`]: a QVM ([`q3_vm::Vm`]) or a native [`CgameExport`] /
 //! [`UiExport`] registered with [`Client::register_native_cgame`] /
-//! [`Client::register_native_ui`]. `vm_<name> 0` picks the native module
-//! when one is registered, any other value (the default is 2, as in ioq3)
-//! the QVM. Unlike ioq3, a native module is also allowed on a pure server:
-//! it is compiled into the engine, not loaded from the file system.
+//! [`Client::register_native_ui`]. The default (0) selects a built-in
+//! baseq3 module when available. Mods override individual modules with
+//! bytecode. Remote pure servers require QVMs from approved PK3s.
 //!
 //! Every `VM_Call` goes through [`ClCtx::call_vm`] with the C argument
 //! list (`CG_INIT, serverMessageNum, ...`). For a native module it is
@@ -145,10 +144,17 @@ impl Client {
 
 impl ClCtx<'_> {
     /// `VM_Create` for the cgame / ui: the native module if `vm_<name>` is
-    /// 0 and one is registered, else `vm/<name>.qvm`; `None` if that file
-    /// doesn't exist.
+    /// 0, a factory is registered and no mod overrides it. Otherwise load
+    /// `vm/<name>.qvm`. ioq3 fix: remote pure servers require bytecode from
+    /// the server's allowed paks, including for UDP on the same host.
     pub(crate) fn create_module<K: ModuleKind>(&mut self) -> Q3Result<Option<Module<K::Export>>> {
+        let remote_pure = self.cl.cls.connected_to_pure_server && !self.cl.clc.netchan.remote_address.is_local();
+        if remote_pure && !self.com.fs.has_pure_pak_list() {
+            q3_common::drop_error!("Pure server has no allowed PK3s for {}", K::NAME);
+        }
         if self.com.cvars.variable_integer(K::CVAR) == 0
+            && !remote_pure
+            && !self.com.fs.mod_provides_vm(K::NAME)
             && let Some(factory) = K::factory(self.cl)
         {
             q3_shared::com_dprintf!("Loading native {} module\n", K::NAME);
@@ -157,6 +163,7 @@ impl ClCtx<'_> {
         let Some(image) = self.com.fs.read_file(&format!("vm/{}.qvm", K::NAME)) else {
             return Ok(None);
         };
+        q3_shared::com_dprintf!("Loading vm/{}.qvm\n", K::NAME);
         Ok(Some(Module::Qvm(Vm::load(K::NAME, &image)?)))
     }
 
@@ -1175,6 +1182,28 @@ mod tests {
     }
 
     #[test]
+    fn mod_bytecode_takes_precedence_over_builtins() {
+        let mut com = temp_common("mod-select");
+        let vm = std::path::PathBuf::from(com.fs.homepath.string().as_str()).join("testmod/vm");
+        std::fs::create_dir_all(&vm).unwrap();
+        for name in ["ui", "cgame"] {
+            std::fs::write(vm.join(format!("{name}.qvm")), b"invalid mod bytecode").unwrap();
+        }
+        com.cvars.set("fs_game", "testmod");
+        com.fs.restart(&mut com.cvars, 0).unwrap();
+        com.cvars.set("vm_ui", "0");
+        com.cvars.set("vm_cgame", "0");
+        let mut cl = native_client(&Log::default());
+        let mut ctx = ClCtx { cl: &mut cl, com: &mut com };
+        assert_eq!(ctx.init_ui().unwrap_err().message, "ui has bad header");
+        assert_eq!(ctx.init_cgame().unwrap_err().message, "cgame has bad header");
+        // A mod can replace only one of the baseq3 modules.
+        std::fs::remove_file(vm.join("ui.qvm")).unwrap();
+        ctx.init_ui().unwrap();
+        assert!(ctx.cl.uivm.as_ref().unwrap().is_native());
+    }
+
+    #[test]
     fn backend_selection() {
         let log = Log::default();
         let mut com = temp_common("select");
@@ -1182,8 +1211,11 @@ mod tests {
         let mut ctx = ClCtx { cl: &mut cl, com: &mut com };
         crate::main_loop::ClientCvars::register(&mut ctx.com.cvars);
 
-        // the default (2) is the QVM, and there is none here
-        assert_eq!(ctx.com.cvars.variable_integer("vm_cgame"), 2);
+        // Explicit archived choices select bytecode even with native factories.
+        assert_eq!(ctx.com.cvars.variable_integer("vm_cgame"), 0);
+        assert_eq!(ctx.com.cvars.variable_integer("vm_ui"), 0);
+        ctx.com.cvars.set("vm_cgame", "2");
+        ctx.com.cvars.set("vm_ui", "1");
         let e = ctx.init_cgame().unwrap_err();
         assert_eq!(e.message, "VM_Create on cgame failed");
         assert!(ctx.cl.cgvm.is_none());

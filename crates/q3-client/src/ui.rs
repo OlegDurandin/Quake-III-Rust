@@ -886,8 +886,6 @@ impl ClCtx<'_> {
     /// `CL_InitUI`: loads the ui (native or `vm/ui.qvm`, see
     /// [`crate::modules`]) and calls `UI_INIT`.
     pub fn init_ui(&mut self) -> Q3Result<()> {
-        // load the module; ioq3 forces a QVM on a pure server, but a native
-        // module is part of the engine, not a file a client could replace
         let Some(module) = self.create_module::<UiKind>()? else {
             q3_common::fatal_error!("VM_Create on UI failed");
         };

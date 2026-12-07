@@ -849,7 +849,7 @@ impl Ctx<'_> {
         let want_native = self.com.cvars.variable_integer("vm_game") == 0;
         let native = self.sv.native_game_factory.as_ref()
             .filter(|_| want_native)
-            .and_then(|factory| factory(self.com.fs.gamedir()));
+            .and_then(|factory| factory(&self.com.fs));
         let module = match native {
             Some(game) => {
                 com_printf!("Loading native game module.\n");

@@ -24,7 +24,7 @@ Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
 | ✅ | `q3-vm` — QVM loader and interpreter (runs retail `qagame.qvm`) |
 | ✅ | `q3-common` — msg / Huffman (bit-exact with C, protocol 68), net, netchan |
 | ✅ | `q3-common::cm` — collision: BSP clip hulls, traces, curved patches, PVS, area portals (bit-exact with C) |
-| ✅ | `q3-server` + `quake3` — dedicated server running the retail `qagame.qvm`; clients connect and play |
+| ✅ | `q3-server` + `quake3` — dedicated server running native baseq3 or the retail `qagame.qvm`; clients connect and play |
 | ✅ | `q3-botlib` — bot library: AAS navigation and bot AI; retail bots play on the Rust server |
 | ✅ | `q3-client` — client: connection, snapshots, input, console, cgame / ui VM interfaces, RoQ cinematics (headless until the renderer) |
 | ✅ | `q3-renderer` + `q3-platform` — OpenGL renderer and window/input: the game runs in a window |
@@ -48,6 +48,30 @@ cargo run -p q3-vm --example qagame_smoke -- /path/to/quake3
 # connect to a real Quake 3 server (protocol 68), fetch the gamestate, disconnect
 cargo run -p q3-common --example q3probe -- 127.0.0.1:27960
 ```
+
+## Running
+
+Point `fs_basepath` at the directory containing `baseq3/pak*.pk3`.
+
+```sh
+cargo run --release -p quake3 --bin quake3 -- +set fs_basepath /path/to/quake3
+cargo run --release -p quake3 --bin quake3 -- +set fs_basepath /path/to/quake3 +set dedicated 1 +map q3dm17 +addbot Sarge
+```
+
+On a fresh profile, `vm_game`, `vm_cgame` and `vm_ui` all default to `0`.
+Local baseq3 play and dedicated baseq3 simulation use the built-in Rust
+modules. They require retail game assets and can run without standalone QVMs.
+`sv_pure` defaults to `1`. A client joining a pure server over UDP loads
+`cgame.qvm` and `ui.qvm` from the allowed PK3s, even at `127.0.0.1`.
+A pure dedicated server therefore needs the client QVMs in its PK3s for
+network play.
+
+With `+set fs_game mymod`, each QVM supplied by the mod takes precedence
+over its baseq3 built-in. Other modules use their baseq3 implementation.
+Setting any `vm_*` selector to `1` or `2` explicitly selects bytecode.
+All three selectors are archived. Existing values in `q3config.cfg` survive
+an upgrade. To adopt the new defaults in an existing profile, run
+`reset vm_game`, `reset vm_cgame` and `reset vm_ui` in the console and restart.
 
 ## License
 

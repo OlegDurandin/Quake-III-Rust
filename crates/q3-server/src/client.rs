@@ -973,6 +973,11 @@ impl Ctx<'_> {
     /// cgame and ui paks the server would use, and only paks the server has
     /// loaded; otherwise the client is dropped (after one last snapshot so
     /// it gets the message).
+    ///
+    /// Departure from retail and ioq3: the in-process loopback client shares
+    /// the executable and filesystem with the server. Pure protects against
+    /// remote clients loading substituted modules. UDP peers (including
+    /// 127.0.0.1) always undergo the normal verification.
     fn verify_paks_f(&mut self, ci: usize) -> Q3Result<()> {
         if self.sv.cvars.pure.integer() == 0 {
             return Ok(());
@@ -983,6 +988,13 @@ impl Ctx<'_> {
         // serverId is a frame count, it only goes up)
         if atoi(args.get(1).map_or("", String::as_str)) < self.sv.sv.checksum_feed_server_id {
             com_dprintf!("ignoring outdated cp command from client {}\n", self.sv.clients[ci].name);
+            return Ok(());
+        }
+
+        let cl = &mut self.sv.clients[ci];
+        if cl.netchan.remote_address.is_local() {
+            cl.got_cp = true;
+            cl.pure_authentic = 1;
             return Ok(());
         }
 

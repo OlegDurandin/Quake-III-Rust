@@ -23,7 +23,7 @@ compatible so original assets, servers and clients interoperate.
 | `q3-sound`   | client/snd_* (dma, mix, mem, adpcm, wavelet) | done: 96 channels with the 1.32 override rules, looping sounds (merging, doppler), spatialization, raw samples (cinematics, WAV music streaming), integer mixer into the `SoundDevice` ring buffer (`SNDDMA_*` contract), WAV loading/resampling with the chunk budget and LRU paging, ADPCM/wavelet/mu-law codecs, play/music/s_list/s_info/s_stop; ioq3 fixes On macOS arm64, matching the C arithmetic order for Doppler distance gives identical PCM on three demos when the C control includes four ioquake3 sound changes. The original 1.32 mixer gives different PCM. [Measurements](crates/q3-renderer/tests/demo/README.md). Contiguous block mixing in S_PaintChannelFrom16 preserves the recorded PCM. [macOS timing](PERFORMANCE.md). |
 | `q3-renderer`| renderer/*                           | done: OpenGL 1.x fixed-function (own qgl bindings), shaders, images (tga/jpg/bmp/pcx), BSP world + PVS, patches, md3/md4 models, sky, flares, fonts, marks, shadows; the retail cgame draws q3dm17 in a window Original macOS GL versus Rust demo captures with retail cgame: the retail floating-point JPEG IDCT and chroma upsampler bring SSIM to 0.999684–0.999988 on the 12 requested snapshots. Three additional q3dm19 captures exercise the void and fog map. [Harness, metrics and flare control](crates/q3-renderer/tests/demo/README.md). The GL strip path draws borrowed index runs without transient strip allocations. All 15 reference captures retain identical pixels. |
 | `q3-platform`| unix/, macosx/, sdl/ (ioq3)          | window + GL context (`GlWindow`: NSOpenGL legacy 2.1 on macOS, glutin compatibility elsewhere), winit input → key/char/mouse events, mouse grab (`IN_Frame`), winit event loop runner; `glwindow` smoke bin. Sound output: `CpalDevice` (`SNDDMA_*`, ioq3 sdl_snd.c ring buffer + callback) and `beep` smoke bin The demo_mix example drives real GL and a clocked stereo DMA device for repeatable comparisons. |
-| `quake3`     | binary                               | dedicated server, or client + local server (`dedicated 0`: winit owns the main thread, window + input via q3-platform, renderer q3-renderer, sound q3-sound through cpal); `q3probe` test client. Deterministic native CTF flag routing and team demo recording passed 50 consecutive parallel package runs. [macOS measurements](PERFORMANCE.md). |
+| `quake3`     | binary                               | Native baseq3 game, cgame and UI by default. Per-module mod overrides, UDP pure checks and the in-process exception are documented below. Dedicated server, or client + local server (`dedicated 0`: winit owns the main thread, window + input via q3-platform, renderer q3-renderer, sound q3-sound through cpal); `q3probe` test client. Deterministic native CTF flag routing and team demo recording passed 50 consecutive parallel package runs. [macOS measurements](PERFORMANCE.md). |
 | `q3-bg`      | game/bg_public.h, bg_misc.c, bg_pmove.c, bg_slidemove.c | done: bg_public.h constants (retail baseq3, no MISSIONPACK), `BG_ITEMLIST` (36 items, C order), item lookup, trajectories, events, `PlayerState`→`EntityState`; `pmove(&mut Pmove, &mut impl PmoveEnv)` with QVM (f32) float semantics; ioq3 fixes; tested on a synthetic floor and q3dm17 via cm |
 | `q3-cgame` | cgame/cg_*.c | Native baseq3 client game (`vm_cgame 0`). Snapshot transitions, prediction, player and weapon animation, camera, entity effects, decals, audio, HUD, team overlay, scoreboard and commands run against the retail game QVM. Regression coverage includes FFA with and without dropped loopback packets, a CTF capture, entry on all 30 original DM/tourney/CTF maps and QVM/native timedemo playback of four.dm_68, q3dm6 TDM and q3ctf2 CTF. Function inventory and retail comparison results are tracked in [PORTING.md](crates/q3-cgame/PORTING.md). On four.dm_68 all 3,051 ordered sound events and 1,390,252 stereo sample pairs match retail. SSIM ranges from 0.999857 to 0.999999 across six frames. Rust counterparts are identified for 307 of 322 functions. Behavioral review is ongoing. Weapon media registration and prediction error correction were aligned with the C routines. Restoring lightning wall impacts raised q3dm6 TDM frame 320 SSIM from 0.981690 to 0.999994. The TDM frame 40 change is confined to 128 lagometer pixels. |
 | `q3-ui` | ui/ui_public.h, q3_ui/* | Native baseq3 menu set and LAN browser. 431 of 433 retail functions have Rust implementations. Two obsolete functions follow their ioquake3 replacements. 41 UI tests, ten QVM screenshot pairs at two sizes, and an all-native q3dm0 match through podium and return to Choose Level. [Inventory, differences, metrics and reproduction](crates/q3-ui/PORTING.md). |
@@ -50,6 +50,28 @@ Conventions:
 9. **Platform + binary** — winit window/input, GL context, main loop. ✅ (sound output with phase 8)
 10. **Game modules in Rust** — game, cgame, ui (replace QVMs; QVM stays for mods).
 
+## Pure servers and module selection
+
+The three archived `vm_*` cvars default to zero in this port. Existing saved
+values and explicit bytecode selections still apply. The effective QVM provider
+is resolved per module through the filesystem search path. A mod can override
+a single module and inherit the remaining baseq3 built-ins.
+
+For UDP connections, ioquake3's pure policy takes precedence over client
+preferences. The client reloads UI and cgame from the allowed PK3s. The
+ordinary filesystem reads generate references for the protocol 68 `cp`
+command. The server verifies those references independently of its game backend.
+A departure from retail and ioquake3 applies to the in-process loopback
+transport. Both endpoints share the executable and filesystem, so the server
+accepts the current local client's checksum handshake without verifying pak
+provenance. UDP connections to 127.0.0.1 still undergo full verification.
+The `pure_loopback_accepts_native_and_qvm_modules` and
+`udp_pure_server_selects_retail_modules` tests exercise these paths. On macOS a clean-profile q3dm0 match against
+Crash reached the podium and returned to level selection with all three
+built-ins, `sv_pure 1` and zero QVM opens. A Rust client completed the
+pure handshake with the GPL C server, and the C client entered a Rust
+dedicated server using the same protocol.
+
 ## Verification
 
 For baseq3 client parity, the two `retail_four` tests replay the same retail demo through the QVM and Rust modules. They check snapshot progression, listener position and orientation, loop and announcer events, and one-shot events by sample, owner, channel and frame. The audio comparison groups numbered footstep, machinegun and ricochet variants by sound family and excludes random tracer and fragment bounce events. Raw traces retain each sample name. The stereo test runs the real mixer on a clocked memory device and checks that two QVM runs yield identical PCM. Set `Q3_DEMO_TRACE_DIR` to an absolute directory to save both event traces, listener poses and stereo WAV files. The tests use the PK3 installation in the adjacent `Quake-III-Arena/build` tree.
@@ -73,6 +95,6 @@ The graphics comparison needs a window and FFmpeg. It saves six full-resolution 
 
 Examples: `cargo run -p q3-common --example fsinfo -- <basepath>`,
 `cargo run -p q3-vm --example qagame_smoke -- <basepath>`,
-`cargo run -p quake3 --bin quake3 -- +set fs_basepath <dir> +set sv_pure 0 +map q3dm17` (dedicated server),
+`cargo run -p quake3 --bin quake3 -- +set fs_basepath <dir> +set dedicated 1 +map q3dm17` (dedicated server),
 `cargo run -p q3-platform --bin glwindow -- [seconds] [--glutin]` (opens the window, prints the GL strings, echoes input events),
 `cargo run -p quake3 --bin q3probe -- <host:port> [seconds]` (test client: connects, enters the game, chats; works against the C and Rust servers).

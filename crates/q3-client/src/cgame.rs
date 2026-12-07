@@ -1084,8 +1084,6 @@ impl ClCtx<'_> {
         let mapname = q3_shared::info::value_for_key(info, "mapname");
         self.cl.cl.mapname = format!("maps/{mapname}.bsp");
 
-        // load the module; ioq3 forces a QVM on a pure server, but a native
-        // module is part of the engine, not a file a client could replace
         let Some(module) = self.create_module::<CgameKind>()? else {
             q3_common::drop_error!("VM_Create on cgame failed");
         };

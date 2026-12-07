@@ -507,6 +507,46 @@ impl FileSystem {
         p
     }
 
+    /// `FS_FindVM`: whether the first eligible QVM comes from a mod.
+    /// Baseq3 has a built-in implementation of each module. Looking up
+    /// the provider must not read bytecode or record a pak reference.
+    pub fn mod_provides_vm(&self, module: &str) -> bool {
+        if filename_eq(&self.gamedir, BASEGAME) {
+            return false;
+        }
+        let Some(index) = self.vm_search_path(module) else { return false };
+        let game = match &self.search_paths[index] {
+            SearchPath::Pack(p) => &p.gamename,
+            SearchPath::Dir(d) => &d.gamedir,
+        };
+        !filename_eq(game, BASEGAME)
+    }
+
+    fn vm_search_path(&self, module: &str) -> Option<usize> {
+        let qpath = format!("vm/{module}.qvm");
+        let qpath = self.sanitize(&qpath)?;
+        self.search_paths.iter().position(|search| match search {
+            SearchPath::Pack(p) => self.pak_is_pure(p) && p.zip.find(qpath).is_some(),
+            SearchPath::Dir(d) => self.server_paks.is_empty()
+                && self.build_os_path(&d.path, &d.gamedir, qpath).is_file(),
+        })
+    }
+
+    /// `SV_TouchFile` (server download list): advertise the containing pak
+    /// using its index. The dedicated server never executes client bytecode.
+    pub fn reference_server_vm_download(&mut self, module: &str) {
+        if let Some(index) = self.vm_search_path(module)
+            && let SearchPath::Pack(p) = &mut self.search_paths[index]
+        {
+            p.referenced |= refs::GENERAL;
+        }
+    }
+
+    /// Whether `FS_PureServerSetLoadedPaks` installed a pak allowlist.
+    pub fn has_pure_pak_list(&self) -> bool {
+        !self.server_paks.is_empty()
+    }
+
     /// `FS_PakIsPure`.
     fn pak_is_pure(&self, pack: &Pack) -> bool {
         self.server_paks.is_empty() || self.server_paks.contains(&pack.checksum)

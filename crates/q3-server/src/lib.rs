@@ -13,8 +13,8 @@
 //! The game module is either the QVM (`vm/qagame.qvm`, run by `q3-vm`) or a
 //! native Rust module implementing [`q3_game::GameExport`], registered with
 //! [`Server::register_native_game`] and chosen with `vm_game 0` (ioq3
-//! semantics: 0 = native, falling back to the QVM when none is registered;
-//! 1 or 2 = QVM, the default). Both backends share one implementation of the
+//! semantics: 0 (the Rust default) = native, falling back to the QVM when none is registered;
+//! 1 or 2 = QVM). Both backends share one implementation of the
 //! system calls: [`q3_game::GameImport`] on the server (`game_import.rs`);
 //! the QVM syscall handler only marshals VM memory to and from it. A native
 //! module's shared entities and player states live in the server
@@ -395,7 +395,7 @@ pub struct ServerCvars {
     pub netchan: NetchanConfig,
 }
 
-type NativeGameFactory = Box<dyn Fn(&str) -> Option<Box<dyn GameExport>>>;
+type NativeGameFactory = Box<dyn Fn(&q3_common::fs::FileSystem) -> Option<Box<dyn GameExport>>>;
 
 /// The server: `svs` (persistent across maps), `sv` (the current level) and
 /// the game VM.
@@ -570,7 +570,7 @@ impl Server {
         let sv_running = cv.get("sv_running", "0", ROM);
         let dedicated = cv.get("dedicated", "0", LATCH);
         // ioq3 VM_Init: 0 = native module, 1/2 = QVM
-        cv.get("vm_game", "2", ARCHIVE);
+        cv.get("vm_game", "0", ARCHIVE);
 
         // initialize bot cvars so they are listed and can be set before
         // loading the botlib (SV_BotInitCvars)
@@ -656,8 +656,8 @@ impl Server {
 
     /// Register the built-in baseq3 game. Mods supply their own qagame.qvm.
     pub fn register_baseq3_game(&mut self) {
-        self.native_game_factory = Some(Box::new(|dir| {
-            dir.eq_ignore_ascii_case("baseq3").then(|| Box::new(q3_game::Game::new()) as Box<dyn GameExport>)
+        self.native_game_factory = Some(Box::new(|fs| {
+            (!fs.mod_provides_vm("qagame")).then(|| Box::new(q3_game::Game::new()) as Box<dyn GameExport>)
         }));
     }
 

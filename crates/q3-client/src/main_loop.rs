@@ -237,8 +237,8 @@ impl ClientCvars {
 
         // VM_Init (ioq3): 0 runs the native module when one is registered,
         // anything else the QVM
-        cv.get("vm_cgame", "2", ARCHIVE);
-        cv.get("vm_ui", "2", ARCHIVE);
+        cv.get("vm_cgame", "0", ARCHIVE);
+        cv.get("vm_ui", "0", ARCHIVE);
 
         // download progress for the ui (set by name by the parser)
         cv.get("cl_downloadName", "", TEMP);

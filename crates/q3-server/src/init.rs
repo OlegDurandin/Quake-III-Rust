@@ -164,13 +164,11 @@ impl Ctx<'_> {
         self.sv.num_snapshot_entities = self.snapshot_entity_count();
     }
 
-    /// `SV_TouchCGame`: touch the cgame.vm so that a pure client can load it
-    /// if it's in a separate pk3.
-    fn touch_cgame(&mut self) -> Q3Result<()> {
-        if let Some((f, _)) = self.com.fs.fopen_read("vm/cgame.qvm")? {
-            self.com.fs.fclose(f);
-        }
-        Ok(())
+    /// `SV_TouchCGame`. ioq3 fix: advertise the UI pak as well, since
+    /// a mod can ship each client module in its own PK3.
+    fn touch_cgame(&mut self) {
+        self.com.fs.reference_server_vm_download("cgame");
+        self.com.fs.reference_server_vm_download("ui");
     }
 
     /// `SV_SpawnServer`: changes the server to a new map, taking all
@@ -309,7 +307,7 @@ impl Ctx<'_> {
             // a dedicated pure server needs to touch the cgame because it
             // could be in a separate pk3 file
             if self.sv.cvars.dedicated.integer() != 0 {
-                self.touch_cgame()?;
+                self.touch_cgame();
             }
         } else {
             self.com.cvars.set("sv_paks", "");
