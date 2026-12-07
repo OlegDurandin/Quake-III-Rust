@@ -1,6 +1,7 @@
-//! JPEG loading (`LoadJPG`, via the `jpeg-decoder` crate instead of the
-//! bundled libjpeg) and saving (`SaveJPG`, for `screenshotJPEG`, with the
-//! small baseline encoder below instead of libjpeg's compressor). Group A.
+//! JPEG loading with the retail baseq3 IDCT and chroma upsampler, plus a
+//! general decoder for additional formats. Baseline JPEG encoding for screenshots.
+
+mod retail;
 
 use q3_common::drop_error;
 use q3_common::error::Q3Result;
@@ -14,6 +15,9 @@ use crate::tr_image::RawImage;
 /// corrupt or unsupported files are `ERR_DROP` errors (the 1.32 libjpeg
 /// error handler exited the program).
 pub fn load_jpg(name: &str, buf: &[u8]) -> Q3Result<RawImage> {
+    if let Some(texture) = retail::decode(buf) {
+        return Ok(texture);
+    }
     let mut decoder = jpeg_decoder::Decoder::new(buf);
     let pixels = match decoder.decode() {
         Ok(p) => p,

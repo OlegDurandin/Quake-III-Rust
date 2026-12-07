@@ -81,7 +81,7 @@ rotation and the ioquake3 crouching muzzle height.
 | 160 | 1.000000 | 1.000000 | 0 |
 | 320 | 0.981690 | 0.999994 | 0 |
 
-The frame 40 change remains unexplained. On four.dm_68 all 3,051 ordered
+Comparing the saved frame 40 captures before and after the lightning change localizes all 128 altered pixels to the lagometer (x=1239–1255, y=912–951 at 1280×960). The two native captures agree byte-for-byte outside the graph. The original measurements include its live ping history. On four.dm_68 all 3,051 ordered
 sound events and all 1,390,252 stereo pairs still match retail exactly.
 
 | four.dm_68 frame | Previous SSIM | Current SSIM |

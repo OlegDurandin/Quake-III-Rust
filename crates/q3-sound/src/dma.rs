@@ -30,6 +30,13 @@ pub const START_SAMPLE_IMMEDIATE: i32 = 0x7fff_ffff;
 const SOUND_FULLVOLUME: f32 = 80.0;
 /// `SOUND_ATTENUATE`.
 const SOUND_ATTENUATE: f32 = 0.0008;
+/// `DistanceSquared` as evaluated by the macOS arm64 C mixer. A one-ULP
+/// change in dopplerScale can select another PCM sample after accumulation.
+fn distance_squared(p1: Vec3, p2: Vec3) -> f32 {
+    let Vec3([x, y, z]) = p2 - p1;
+    z.mul_add(z, x.mul_add(x, y * y))
+}
+
 /// ioq3 `MAX_DOPPLER_SCALE`.
 const MAX_DOPPLER_SCALE: f32 = 50.0;
 /// ioq3 `THIRD_PERSON_THRESHOLD_SQ`.
@@ -878,9 +885,9 @@ impl Sound {
 
         if doppler_on && velocity.length_squared() > 0.0 {
             l.doppler = true;
-            let lena = listener_origin.distance_squared(l.origin);
+            let lena = distance_squared(listener_origin, l.origin);
             let out = l.origin + l.velocity;
-            let lenb = listener_origin.distance_squared(out);
+            let lenb = distance_squared(listener_origin, out);
             if l.framenum + 1 != framecount {
                 l.old_doppler_scale = 1.0;
             } else {

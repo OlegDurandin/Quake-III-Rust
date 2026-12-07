@@ -23,3 +23,6 @@ raw-window-handle.workspace = true
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenGL", "NSOpenGLView", "NSView", "NSResponder", "NSWindow"] }
+
+[dev-dependencies]
+q3-common.workspace = true
