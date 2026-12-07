@@ -99,6 +99,7 @@ mod client;
 mod cmds;
 mod combat;
 mod game;
+mod q_math;
 mod import;
 mod items;
 mod local;

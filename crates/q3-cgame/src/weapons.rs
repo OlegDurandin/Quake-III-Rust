@@ -87,17 +87,20 @@ impl Cg {
         cent: usize,
         weapon: usize,
     ) -> Q3Result<()> {
-        match weapon as i32 {
-            q3_bg::WP_ROCKET_LAUNCHER => self.rocket_trail(imp, cent, 2000., 64.),
-            q3_bg::WP_GRENADE_LAUNCHER => self.grenade_trail(imp, cent),
-            q3_bg::WP_PLASMAGUN => self.plasma_trail(imp, cent),
-            _ => Ok(()),
+        let info = &self.cg_weapons[weapon];
+        match info.missile_trail_func {
+            MissileTrail::Rocket => self.rocket_trail(imp, cent, info.wi_trail_time, info.trail_radius),
+            MissileTrail::Grenade => self.grenade_trail(imp, cent, weapon),
+            MissileTrail::Plasma => self.plasma_trail(imp, cent),
+            MissileTrail::Grapple => self.grapple_trail(imp, cent, weapon),
+            MissileTrail::None => Ok(()),
         }
     }
 
     /// `CG_GrenadeTrail`.
-    fn grenade_trail(&mut self, imp: &mut dyn CgameImport, cent: usize) -> Q3Result<()> {
-        self.rocket_trail(imp, cent, 700., 32.)
+    fn grenade_trail(&mut self, imp: &mut dyn CgameImport, cent: usize, weapon: usize) -> Q3Result<()> {
+        let info = &self.cg_weapons[weapon];
+        self.rocket_trail(imp, cent, info.wi_trail_time, info.trail_radius)
     }
 
     /// `CG_PlasmaTrail`.
@@ -220,18 +223,19 @@ impl Cg {
         cent: usize,
         _weapon: usize,
     ) -> Q3Result<()> {
-        let c = &self.cg_entities[cent];
-        if let Some(owner) = self
-            .cg_entities
-            .get(c.current_state.other_entity_num as usize)
-        {
+        let state = self.cg_entities[cent].current_state;
+        let end = q3_bg::bg_evaluate_trajectory(&state.pos, self.cg.time)?;
+        self.cg_entities[cent].trail_time = self.cg.time;
+        if let Some(owner) = self.cg_entities.get(state.other_entity_num as usize) {
             let start = owner.lerp_origin + Vec3([0., 0., 26.])
                 - q3_shared::math::angles_to_axis(owner.lerp_angles)[2] * 6.;
-            if (start - c.lerp_origin).length() > 64. {
+            if (start - end).length() >= 64. {
                 imp.r_add_ref_entity_to_scene(&RefEntity {
                     re_type: q3_shared::tr_types::RT_LIGHTNING,
                     origin: start,
-                    oldorigin: c.lerp_origin,
+                    oldorigin: end,
+                    axis: q3_shared::math::AXIS_DEFAULT,
+                    shader_rgba: [255; 4],
                     custom_shader: self.cgs.media.lightning_shader,
                     ..Default::default()
                 })?;
@@ -241,126 +245,133 @@ impl Cg {
     }
 
     /// `CG_RegisterWeapon`: the server says this item is used on this
-    /// level.
+    /// level. ioq3 fix: register the lightning shader for the grapple as well.
     pub fn register_weapon(&mut self, imp: &mut dyn CgameImport, weapon_num: i32) -> Q3Result<()> {
-        let Some(info) = self.cg_weapons.get_mut(weapon_num as usize) else {
-            return Ok(());
-        };
-        if !(1..q3_bg::WP_NUM_WEAPONS).contains(&weapon_num) || info.registered {
+        use q3_bg::*;
+        if weapon_num == WP_NONE {
             return Ok(());
         }
-        let item = q3_bg::bg_find_item_for_weapon(weapon_num)?;
-        info.registered = true;
-        let item_num = q3_bg::BG_ITEMLIST
-            .iter()
-            .position(|it| it.gi_type == q3_bg::IT_WEAPON && it.gi_tag == weapon_num)
-            .ok_or_else(|| imp.error("Couldn't find weapon item"))?;
-        self.register_item_visuals(imp, item_num)?;
-        let info = &mut self.cg_weapons[weapon_num as usize];
-        if let Some(path) = item.world_model[0] {
-            info.weapon_model = imp.r_register_model(path)?;
-            let (mins, maxs) = imp.r_model_bounds(info.weapon_model);
-            info.weapon_midpoint = (mins + maxs) * 0.5;
-            let base = path.trim_end_matches(".md3");
-            if matches!(
-                weapon_num,
-                q3_bg::WP_MACHINEGUN | q3_bg::WP_GAUNTLET | q3_bg::WP_BFG
-            ) {
-                info.barrel_model = imp.r_register_model(&format!("{base}_barrel.md3"))?;
+        let item = bg_find_item_for_weapon(weapon_num)?;
+        let slot = weapon_num as usize;
+        if self.cg_weapons[slot].registered {
+            return Ok(());
+        }
+        self.cg_weapons[slot] = WeaponInfo { registered: true, item: Some(item), ..Default::default() };
+        self.register_item_visuals(imp, items::item_index(item))?;
+
+        let info = &mut self.cg_weapons[slot];
+        let path = item.world_model[0].unwrap_or_default();
+        info.weapon_model = imp.r_register_model(path)?;
+        let (mins, maxs) = imp.r_model_bounds(info.weapon_model);
+        info.weapon_midpoint = mins + (maxs - mins) * 0.5;
+        let icon = item.icon.unwrap_or_default();
+        info.weapon_icon = imp.r_register_shader(icon)?;
+        info.ammo_icon = imp.r_register_shader(icon)?;
+        if let Some(model) = BG_ITEMLIST.iter().find(|it| it.gi_type == IT_AMMO && it.gi_tag == weapon_num).and_then(|it| it.world_model[0]) {
+            info.ammo_model = imp.r_register_model(model)?;
+        }
+        let base = path.split('.').next().unwrap_or(path);
+        info.flash_model = imp.r_register_model(&format!("{base}_flash.md3"))?;
+        info.barrel_model = imp.r_register_model(&format!("{base}_barrel.md3"))?;
+        info.hands_model = imp.r_register_model(&format!("{base}_hand.md3"))?;
+        if info.hands_model == 0 {
+            info.hands_model = imp.r_register_model("models/weapons2/shotgun/shotgun_hand.md3")?;
+        }
+
+        let media = &mut self.cgs.media;
+        match weapon_num {
+            WP_GAUNTLET => {
+                info.flash_dlight_color = Vec3([0.6, 0.6, 1.0]);
+                info.firing_sound = imp.s_register_sound("sound/weapons/melee/fstrun.wav", false)?;
+                info.flash_sound[0] = imp.s_register_sound("sound/weapons/melee/fstatck.wav", false)?;
             }
-            info.flash_model = imp.r_register_model(&format!("{base}_flash.md3"))?;
-            info.hands_model = imp.r_register_model(&format!("{base}_hand.md3"))?;
-        }
-        let (shot, missile) = match weapon_num {
-            q3_bg::WP_MACHINEGUN => ("sound/weapons/machinegun/machgf1b.wav", ""),
-            q3_bg::WP_ROCKET_LAUNCHER => (
-                "sound/weapons/rocket/rocklf1a.wav",
-                "models/ammo/rocket/rocket.md3",
-            ),
-            q3_bg::WP_RAILGUN => ("sound/weapons/railgun/railgf1a.wav", ""),
-            q3_bg::WP_SHOTGUN => ("sound/weapons/shotgun/sshotf1b.wav", ""),
-            q3_bg::WP_PLASMAGUN => ("sound/weapons/plasma/hyprbf1a.wav", ""),
-            q3_bg::WP_GRENADE_LAUNCHER => (
-                "sound/weapons/grenade/grenlf1a.wav",
-                "models/ammo/grenade1.md3",
-            ),
-            q3_bg::WP_BFG => ("sound/weapons/bfg/bfg_fire.wav", "models/weaphits/bfg.md3"),
-            q3_bg::WP_LIGHTNING => ("sound/weapons/lightning/lg_fire.wav", ""),
-            q3_bg::WP_GAUNTLET => ("sound/weapons/melee/fstatck.wav", ""),
-            q3_bg::WP_GRAPPLING_HOOK => ("", "models/ammo/rocket/rocket.md3"),
-            _ => ("", ""),
-        };
-        if !shot.is_empty() {
-            info.flash_sound[0] = imp.s_register_sound(shot, false)?;
-        }
-        if weapon_num == q3_bg::WP_MACHINEGUN {
-            for (i, sound) in info.flash_sound.iter_mut().enumerate().skip(1) {
-                *sound = imp.s_register_sound(
-                    &format!("sound/weapons/machinegun/machgf{}b.wav", i + 1),
-                    false,
-                )?;
+            WP_LIGHTNING => {
+                info.flash_dlight_color = Vec3([0.6, 0.6, 1.0]);
+                info.ready_sound = imp.s_register_sound("sound/weapons/melee/fsthum.wav", false)?;
+                info.firing_sound = imp.s_register_sound("sound/weapons/lightning/lg_hum.wav", false)?;
+                info.flash_sound[0] = imp.s_register_sound("sound/weapons/lightning/lg_fire.wav", false)?;
+                media.lightning_shader = imp.r_register_shader("lightningBoltNew")?;
+                media.lightning_explosion_model = imp.r_register_model("models/weaphits/crackle.md3")?;
+                media.sfx_lghit1 = imp.s_register_sound("sound/weapons/lightning/lg_hit.wav", false)?;
+                media.sfx_lghit2 = imp.s_register_sound("sound/weapons/lightning/lg_hit2.wav", false)?;
+                media.sfx_lghit3 = imp.s_register_sound("sound/weapons/lightning/lg_hit3.wav", false)?;
+            }
+            WP_GRAPPLING_HOOK => {
+                info.flash_dlight_color = Vec3([0.6, 0.6, 1.0]);
+                info.missile_model = imp.r_register_model("models/ammo/rocket/rocket.md3")?;
+                info.missile_trail_func = MissileTrail::Grapple;
+                info.missile_dlight = 200.;
+                info.wi_trail_time = 2000.;
+                info.trail_radius = 64.;
+                info.missile_dlight_color = Vec3([1.0, 0.75, 0.0]);
+                info.ready_sound = imp.s_register_sound("sound/weapons/melee/fsthum.wav", false)?;
+                info.firing_sound = imp.s_register_sound("sound/weapons/melee/fstrun.wav", false)?;
+                media.lightning_shader = imp.r_register_shader("lightningBoltNew")?;
+            }
+            WP_MACHINEGUN => {
+                info.flash_dlight_color = Vec3([1.0, 1.0, 0.0]);
+                info.flash_sound[0] = imp.s_register_sound("sound/weapons/machinegun/machgf1b.wav", false)?;
+                info.flash_sound[1] = imp.s_register_sound("sound/weapons/machinegun/machgf2b.wav", false)?;
+                info.flash_sound[2] = imp.s_register_sound("sound/weapons/machinegun/machgf3b.wav", false)?;
+                info.flash_sound[3] = imp.s_register_sound("sound/weapons/machinegun/machgf4b.wav", false)?;
+                info.eject_brass_func = EjectBrass::MachineGun;
+                media.bullet_explosion_shader = imp.r_register_shader("bulletExplosion")?;
+            }
+            WP_SHOTGUN => {
+                info.flash_dlight_color = Vec3([1.0, 1.0, 0.0]);
+                info.flash_sound[0] = imp.s_register_sound("sound/weapons/shotgun/sshotf1b.wav", false)?;
+                info.eject_brass_func = EjectBrass::Shotgun;
+            }
+            WP_ROCKET_LAUNCHER => {
+                info.missile_model = imp.r_register_model("models/ammo/rocket/rocket.md3")?;
+                info.missile_sound = imp.s_register_sound("sound/weapons/rocket/rockfly.wav", false)?;
+                info.missile_trail_func = MissileTrail::Rocket;
+                info.missile_dlight = 200.;
+                info.wi_trail_time = 2000.;
+                info.trail_radius = 64.;
+                info.missile_dlight_color = Vec3([1.0, 0.75, 0.0]);
+                info.flash_dlight_color = Vec3([1.0, 0.75, 0.0]);
+                info.flash_sound[0] = imp.s_register_sound("sound/weapons/rocket/rocklf1a.wav", false)?;
+                media.rocket_explosion_shader = imp.r_register_shader("rocketExplosion")?;
+            }
+            WP_GRENADE_LAUNCHER => {
+                info.missile_model = imp.r_register_model("models/ammo/grenade1.md3")?;
+                info.missile_trail_func = MissileTrail::Grenade;
+                info.wi_trail_time = 700.;
+                info.trail_radius = 32.;
+                info.flash_dlight_color = Vec3([1.0, 0.7, 0.0]);
+                info.flash_sound[0] = imp.s_register_sound("sound/weapons/grenade/grenlf1a.wav", false)?;
+                media.grenade_explosion_shader = imp.r_register_shader("grenadeExplosion")?;
+            }
+            WP_PLASMAGUN => {
+                info.missile_trail_func = MissileTrail::Plasma;
+                info.missile_sound = imp.s_register_sound("sound/weapons/plasma/lasfly.wav", false)?;
+                info.flash_dlight_color = Vec3([0.6, 0.6, 1.0]);
+                info.flash_sound[0] = imp.s_register_sound("sound/weapons/plasma/hyprbf1a.wav", false)?;
+                media.plasma_explosion_shader = imp.r_register_shader("plasmaExplosion")?;
+                media.rail_rings_shader = imp.r_register_shader("railDisc")?;
+            }
+            WP_RAILGUN => {
+                info.ready_sound = imp.s_register_sound("sound/weapons/railgun/rg_hum.wav", false)?;
+                info.flash_dlight_color = Vec3([1.0, 0.5, 0.0]);
+                info.flash_sound[0] = imp.s_register_sound("sound/weapons/railgun/railgf1a.wav", false)?;
+                media.rail_explosion_shader = imp.r_register_shader("railExplosion")?;
+                media.rail_rings_shader = imp.r_register_shader("railDisc")?;
+                media.rail_core_shader = imp.r_register_shader("railCore")?;
+            }
+            WP_BFG => {
+                info.ready_sound = imp.s_register_sound("sound/weapons/bfg/bfg_hum.wav", false)?;
+                info.flash_dlight_color = Vec3([1.0, 0.7, 1.0]);
+                info.flash_sound[0] = imp.s_register_sound("sound/weapons/bfg/bfg_fire.wav", false)?;
+                media.bfg_explosion_shader = imp.r_register_shader("bfgExplosion")?;
+                info.missile_model = imp.r_register_model("models/weaphits/bfg.md3")?;
+                info.missile_sound = imp.s_register_sound("sound/weapons/rocket/rockfly.wav", false)?;
+            }
+            _ => {
+                info.flash_dlight_color = Vec3([1.0, 1.0, 1.0]);
+                info.flash_sound[0] = imp.s_register_sound("sound/weapons/rocket/rocklf1a.wav", false)?;
             }
         }
-        info.flash_dlight_color = Vec3(match weapon_num {
-            q3_bg::WP_LIGHTNING
-            | q3_bg::WP_PLASMAGUN
-            | q3_bg::WP_GAUNTLET
-            | q3_bg::WP_GRAPPLING_HOOK => [0.6, 0.6, 1.],
-            q3_bg::WP_ROCKET_LAUNCHER | q3_bg::WP_GRENADE_LAUNCHER => [1., 0.75, 0.],
-            q3_bg::WP_RAILGUN => [1., 0.5, 0.],
-            q3_bg::WP_BFG => [1., 0.7, 1.],
-            _ => [1., 1., 0.],
-        });
-        let hum = match weapon_num {
-            q3_bg::WP_RAILGUN => "sound/weapons/railgun/rg_hum.wav",
-            q3_bg::WP_BFG => "sound/weapons/bfg/bfg_hum.wav",
-            q3_bg::WP_LIGHTNING | q3_bg::WP_GRAPPLING_HOOK => "sound/weapons/melee/fsthum.wav",
-            _ => "",
-        };
-        if !hum.is_empty() {
-            info.ready_sound = imp.s_register_sound(hum, false)?;
-        }
-        if matches!(weapon_num, q3_bg::WP_GAUNTLET | q3_bg::WP_GRAPPLING_HOOK) {
-            info.firing_sound = imp.s_register_sound("sound/weapons/melee/fstrun.wav", false)?;
-        }
-        if weapon_num == q3_bg::WP_LIGHTNING {
-            info.firing_sound =
-                imp.s_register_sound("sound/weapons/lightning/lg_hum.wav", false)?;
-        }
-        if matches!(
-            weapon_num,
-            q3_bg::WP_ROCKET_LAUNCHER | q3_bg::WP_GRAPPLING_HOOK
-        ) {
-            info.missile_dlight = 200.;
-            info.missile_dlight_color = Vec3([1., 0.75, 0.]);
-        }
-        if !missile.is_empty() {
-            info.missile_model = imp.r_register_model(missile)?;
-        }
-        let flight = match weapon_num {
-            q3_bg::WP_ROCKET_LAUNCHER | q3_bg::WP_BFG => "sound/weapons/rocket/rockfly.wav",
-            q3_bg::WP_PLASMAGUN => "sound/weapons/plasma/lasfly.wav",
-            _ => "",
-        };
-        if !flight.is_empty() {
-            info.missile_sound = imp.s_register_sound(flight, false)?;
-        }
-        if let Some(icon) = item.icon {
-            info.weapon_icon = imp.r_register_shader_no_mip(icon)?;
-        }
-        if let Some(ammo) = q3_bg::BG_ITEMLIST
-            .iter()
-            .find(|i| i.gi_type == q3_bg::IT_AMMO && i.gi_tag == weapon_num)
-        {
-            if let Some(path) = ammo.world_model[0] {
-                info.ammo_model = imp.r_register_model(path)?;
-            }
-            if let Some(icon) = ammo.icon {
-                info.ammo_icon = imp.r_register_shader_no_mip(icon)?;
-            }
-        }
-        info.item = Some(item);
-        info.registered = true;
         Ok(())
     }
 
@@ -563,9 +574,7 @@ impl Cg {
         {
             return Ok(());
         }
-        if weapon == q3_bg::WP_LIGHTNING {
-            self.lightning_bolt(imp, owner, flash.origin)?;
-        }
+        self.lightning_bolt(imp, remote as i32, flash.origin)?;
         let Vec3([r, g, b]) = w.flash_dlight_color;
         if r != 0. || g != 0. || b != 0. {
             imp.r_add_light_to_scene(flash.origin, 300. + (self.rand() & 31) as f32, r, g, b);
@@ -573,6 +582,7 @@ impl Cg {
         Ok(())
     }
 
+    /// `CG_LightningBolt`. ioq3 fix: lower the muzzle for crouching players.
     fn lightning_bolt(
         &mut self,
         imp: &mut dyn CgameImport,
@@ -583,22 +593,28 @@ impl Cg {
         let Some(c) = self.cg_entities.get(owner as usize) else {
             return Ok(());
         };
-        let (position, mut angles) = if local && !c.current_valid {
-            (self.snap().ps.origin, self.snap().ps.viewangles)
-        } else {
-            (c.lerp_origin, c.lerp_angles)
-        };
-        if local {
+        if c.current_state.weapon != q3_bg::WP_LIGHTNING {
+            return Ok(());
+        }
+        let mut angles = c.lerp_angles;
+        let true_lightning = self.cv.cg_true_lightning.value;
+        if local && true_lightning != 0. {
             for i in 0..3 {
-                angles[i] = q3_shared::math::lerp_angle(
-                    angles[i],
-                    self.cg.refdef_view_angles[i],
-                    self.cv.cg_true_lightning.value,
-                );
+                let view = self.cg.refdef_view_angles[i];
+                let mut delta = angles[i] - view;
+                if delta > 180. { delta -= 360.; }
+                if delta < -180. { delta += 360.; }
+                angles[i] = view + delta * (1. - true_lightning);
+                if angles[i] < 0. { angles[i] += 360.; }
+                if angles[i] > 360. { angles[i] -= 360.; }
             }
         }
         let forward = q3_shared::math::angles_to_axis(angles)[0];
-        let start = position + Vec3([0., 0., q3_bg::DEFAULT_VIEWHEIGHT as f32]) + forward * 14.;
+        let height = match c.current_state.legs_anim & !q3_bg::ANIM_TOGGLEBIT {
+            q3_bg::LEGS_WALKCR | q3_bg::LEGS_IDLECR => q3_bg::CROUCH_VIEWHEIGHT,
+            _ => q3_bg::DEFAULT_VIEWHEIGHT,
+        };
+        let start = c.lerp_origin + Vec3([0., 0., height as f32]) + forward * 14.;
         let hit = self.trace(
             imp,
             start,
@@ -616,11 +632,7 @@ impl Cg {
             ..Default::default()
         })?;
         if hit.fraction < 1. {
-            let angles = Vec3([
-                self.random() * 360.,
-                self.random() * 360.,
-                self.random() * 360.,
-            ]);
+            let angles = Vec3(std::array::from_fn(|_| (self.rand() % 360) as f32));
             imp.r_add_ref_entity_to_scene(&RefEntity {
                 h_model: self.cgs.media.lightning_explosion_model,
                 origin: hit.endpos - (hit.endpos - origin).normalized().0 * 16.,
@@ -989,10 +1001,10 @@ impl Cg {
             imp.s_start_sound(None, owner, CHAN_WEAPON, sound)?;
         }
         if self.cv.cg_brass_time.integer > 0 {
-            match s.weapon {
-                q3_bg::WP_MACHINEGUN => self.machinegun_eject_brass(imp, cent)?,
-                q3_bg::WP_SHOTGUN => self.shotgun_eject_brass(imp, cent)?,
-                _ => {}
+            match w.eject_brass_func {
+                EjectBrass::MachineGun => self.machinegun_eject_brass(imp, cent)?,
+                EjectBrass::Shotgun => self.shotgun_eject_brass(imp, cent)?,
+                EjectBrass::None => {}
             }
         }
         Ok(())
@@ -1011,6 +1023,13 @@ impl Cg {
         _sound_type: i32,
     ) -> Q3Result<()> {
         use q3_bg::*;
+        // In baseq3 the C switch's default label falls through to WP_LIGHTNING.
+        // Retail Weapon_LightningFire leaves weapon zero on a wall miss.
+        let weapon = match weapon {
+            WP_ROCKET_LAUNCHER | WP_GRENADE_LAUNCHER | WP_BFG | WP_RAILGUN |
+            WP_PLASMAGUN | WP_SHOTGUN | WP_MACHINEGUN => weapon,
+            _ => WP_LIGHTNING,
+        };
         let roll = if matches!(weapon, WP_MACHINEGUN | WP_LIGHTNING) {
             self.rand() & 3
         } else {

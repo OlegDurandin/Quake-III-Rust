@@ -8,6 +8,7 @@ use crate::ai_main::{
     bot_team_leader, float_time, num_bots,
 };
 use crate::game::Game;
+use crate::q_math::vec_to_angles;
 use crate::{GameImport, Q3Result, VmCvar};
 use q3_bg::*;
 use q3_botlib::aas::{
@@ -21,7 +22,7 @@ use q3_botlib::ai::movement::{
     MOVE_CROUCH, MOVE_JUMP, MOVE_WALK, MOVERESULT_ONTOPOFOBSTACLE, RESULTTYPE_INSOLIDAREA,
 };
 use q3_botlib::ai::weapon::{DAMAGETYPE_RADIAL, WFL_FIRERELEASED};
-use q3_shared::math::{PITCH, Vec3, YAW, angle_mod, angle_vectors, vec_to_angles};
+use q3_shared::math::{PITCH, Vec3, YAW, angle_mod, angle_vectors};
 use q3_shared::state::EntityState;
 use q3_shared::strings::{atoi, clean_str, eq_nocase};
 use q3_shared::surfaceflags::*;

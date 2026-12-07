@@ -6,12 +6,13 @@
 
 use q3_bg::*;
 use q3_shared::game::SVF_BOT;
-use q3_shared::math::{PITCH, ROLL, Vec3, YAW, angle_vectors, vec_to_angles};
+use q3_shared::math::{PITCH, ROLL, Vec3, YAW, angle_vectors};
 use q3_shared::state::tr_type;
 use q3_shared::surfaceflags::{CONTENTS_BODY, CONTENTS_PLAYERCLIP, CONTENTS_SOLID};
 use q3_shared::{ENTITYNUM_WORLD, ExecWhen, MAX_STRING_CHARS};
 
 use crate::game::Game;
+use crate::q_math::vec_to_angles;
 use crate::local::SP_PODIUM_MODEL;
 use crate::main::calculate_ranks;
 use crate::utils::{g_add_event, g_model_index, g_set_origin, g_spawn, vectoyaw};

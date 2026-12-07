@@ -265,9 +265,6 @@ impl Cg {
         m.flight_sound = snd("sound/items/flight.wav")?;
         m.medkit_sound = snd("sound/items/use_medkit.wav")?;
         m.quad_sound = snd("sound/items/damage3.wav")?;
-        m.sfx_lghit1 = snd("sound/weapons/lightning/lg_hit.wav")?;
-        m.sfx_lghit2 = snd("sound/weapons/lightning/lg_hit2.wav")?;
-        m.sfx_lghit3 = snd("sound/weapons/lightning/lg_hit3.wav")?;
         m.sfx_ric1 = snd("sound/weapons/machinegun/ric1.wav")?;
         m.sfx_ric2 = snd("sound/weapons/machinegun/ric2.wav")?;
         m.sfx_ric3 = snd("sound/weapons/machinegun/ric3.wav")?;
@@ -321,16 +318,6 @@ impl Cg {
             m.scoreboard_score = imp.r_register_shader_no_mip("menu/tab/score.tga")?;
             m.scoreboard_time = imp.r_register_shader_no_mip("menu/tab/time.tga")?;
 
-            m.rail_core_shader = imp.r_register_shader("railCore")?;
-            m.rail_rings_shader = imp.r_register_shader("railDisc")?;
-            m.bullet_explosion_shader = imp.r_register_shader("bulletExplosion")?;
-            m.rail_explosion_shader = imp.r_register_shader("railExplosion")?;
-            m.grenade_explosion_shader = imp.r_register_shader("grenadeExplosion")?;
-            m.bfg_explosion_shader = imp.r_register_shader("bfgExplosion")?;
-            m.plasma_explosion_shader = imp.r_register_shader("plasmaExplosion")?;
-            m.lightning_shader = imp.r_register_shader("lightningBoltNew")?;
-            m.lightning_explosion_model = imp.r_register_model("models/weaphits/crackle.md3")?;
-            m.rocket_explosion_shader = imp.r_register_shader("rocketExplosion")?;
             m.smoke_puff_shader = imp.r_register_shader("smokePuff")?;
             m.smoke_puff_rage_pro_shader = imp.r_register_shader("smokePuffRagePro")?;
             m.shotgun_smoke_puff_shader = imp.r_register_shader("shotgunSmokePuff")?;

@@ -269,128 +269,107 @@ impl Cg {
     /// `CG_PredictPlayerState`.
     /// ioq3 fix: refresh pmove_msec immediately after clamping the cvar.
     pub fn predict_player_state(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
-        let snap = self.snap();
-        let mut ps = snap.ps;
-        let mut baseline_time = snap.server_time;
-        self.cg.physics_time = baseline_time;
-        let previous = self.cg.predicted_player_state;
-        let mut correction = None;
+        use q3_bg::{DF_NO_FOOTSTEPS, PERS_TEAM, PM_DEAD, PMF_FOLLOW, TEAM_SPECTATOR};
+        use q3_shared::surfaceflags::{CONTENTS_BODY, MASK_PLAYERSOLID};
+
         self.cg.hyperspace = false;
-        if self.interpolates_player(&ps) {
-            let grab_angles = !self.cg.demo_playback && ps.pm_flags & q3_bg::PMF_FOLLOW == 0;
-            ps = self.interpolate_player_state(imp, grab_angles)?;
+        let snap_ps = self.snap().ps;
+        if !self.cg.valid_pps {
+            self.cg.valid_pps = true;
+            self.cg.predicted_player_state = snap_ps;
+        }
+        if self.interpolates_player(&snap_ps) {
+            let grab_angles = !self.cg.demo_playback && snap_ps.pm_flags & PMF_FOLLOW == 0;
+            self.cg.predicted_player_state = self.interpolate_player_state(imp, grab_angles)?;
+            return Ok(());
+        }
+
+        let old = self.cg.predicted_player_state;
+        let mask = if old.pm_type == PM_DEAD || snap_ps.persistant[PERS_TEAM] == TEAM_SPECTATOR {
+            MASK_PLAYERSOLID & !CONTENTS_BODY
         } else {
-            let latest = imp.get_current_cmd_number();
-            let step = self.cv.pmove_msec.integer.clamp(8, 33);
-            if self.cv.pmove_msec.integer != step {
-                imp.cvar_set("pmove_msec", &step.to_string());
-                imp.cvar_update(&mut self.cv.pmove_msec)?;
-            }
-            if self.cg.next_snap.is_some()
-                && !self.cg.next_frame_teleport
-                && !self.cg.this_frame_teleport
-            {
-                let next = self.next_snap();
-                ps = next.ps;
-                baseline_time = next.server_time;
-            }
-            self.cg.physics_time = baseline_time;
-            let first = (latest - q3_common::protocol::CMD_BACKUP as i32 + 1).max(0);
-            if first > 0
-                && imp.get_user_cmd(first)?.is_some_and(|c| {
-                    c.server_time > ps.command_time && c.server_time < self.cg.time
-                })
-            {
-                if !self.cg.valid_pps || self.cg.this_frame_teleport {
-                    self.cg.predicted_player_state = ps;
-                    self.cg.valid_pps = true;
-                }
-                return Ok(());
-            }
-            let last_time = imp
-                .get_user_cmd(latest)?
-                .map_or(ps.command_time, |c| c.server_time);
-            for n in first..=latest {
-                let Some(cmd) = imp.get_user_cmd(n)? else {
-                    continue;
-                };
-                if cmd.server_time <= ps.command_time || cmd.server_time > last_time {
-                    continue;
-                }
-                if ps.command_time == previous.command_time
-                    && self.cg.valid_pps
-                    && !self.cg.this_frame_teleport
-                {
-                    let (old_position, _) = self.adjust_position_for_mover(
-                        ps.origin,
-                        ps.viewangles,
-                        ps.ground_entity_num,
-                        baseline_time,
-                        self.cg.old_time,
-                    )?;
-                    let delta = previous.origin - old_position;
-                    if delta.length() > 0.1 {
-                        correction = Some(delta);
+            MASK_PLAYERSOLID
+        };
+        let latest = imp.get_current_cmd_number();
+        let oldest = latest - q3_common::protocol::CMD_BACKUP as i32 + 1;
+        let show = self.cv.cg_showmiss.integer;
+        if imp.get_user_cmd(oldest)?.is_some_and(|c| c.server_time > snap_ps.command_time && c.server_time < self.cg.time) {
+            if show != 0 { imp.print("exceeded PACKET_BACKUP on commands\n"); }
+            return Ok(());
+        }
+        let latest_time = imp.get_user_cmd(latest)?.unwrap_or_default().server_time;
+        let base = if self.cg.next_snap.is_some() && !self.cg.next_frame_teleport && !self.cg.this_frame_teleport {
+            self.next_snap()
+        } else { self.snap() };
+        let mut ps = base.ps;
+        self.cg.physics_time = base.server_time;
+        let step = self.cv.pmove_msec.integer.clamp(8, 33);
+        if self.cv.pmove_msec.integer != step {
+            imp.cvar_set("pmove_msec", &step.to_string());
+            imp.cvar_update(&mut self.cv.pmove_msec)?;
+        }
+        let fixed = self.cv.pmove_fixed.integer != 0;
+        let mut moved = false;
+        let mut last_time = 0;
+        for n in oldest..=latest {
+            let Some(mut cmd) = imp.get_user_cmd(n)? else { continue };
+            last_time = cmd.server_time;
+            if fixed { q3_bg::pm_update_view_angles(&mut ps, &cmd); }
+            if cmd.server_time <= ps.command_time || cmd.server_time > latest_time { continue; }
+            if ps.command_time == old.command_time {
+                if self.cg.this_frame_teleport {
+                    self.cg.predicted_error = Vec3::ZERO;
+                    if show != 0 { imp.print("PredictionTeleport\n"); }
+                    self.cg.this_frame_teleport = false;
+                } else {
+                    let (adjusted, _) = self.adjust_position_for_mover(ps.origin, ps.viewangles, ps.ground_entity_num, self.cg.physics_time, self.cg.old_time)?;
+                    let delta = old.origin - adjusted;
+                    let len = delta.length();
+                    if show != 0 && old.origin != adjusted { imp.print("prediction error\n"); }
+                    if len > 0.1 {
+                        if show != 0 { imp.print(&format!("Prediction miss: {len:.6}\n")); }
+                        if self.cv.cg_error_decay.integer != 0 {
+                            let age = (self.cg.time - self.cg.predicted_error_time) as f32;
+                            let decay = self.cv.cg_error_decay.value;
+                            let factor = ((decay-age)/decay).max(0.);
+                            if factor > 0. && show != 0 { imp.print(&format!("Double prediction decay: {factor:.6}\n")); }
+                            self.cg.predicted_error *= factor;
+                        } else { self.cg.predicted_error = Vec3::ZERO; }
+                        self.cg.predicted_error += delta;
+                        self.cg.predicted_error_time = self.cg.old_time;
                     }
                 }
-                let mut pm = q3_bg::Pmove::new(&mut ps);
-                pm.cmd = cmd;
-                pm.tracemask = q3_shared::surfaceflags::MASK_PLAYERSOLID;
-                if pm.ps.pm_type == q3_bg::PM_DEAD || pm.ps.pm_type == q3_bg::PM_SPECTATOR {
-                    pm.tracemask &= !q3_shared::surfaceflags::CONTENTS_BODY;
-                }
-                pm.pmove_fixed = self.cv.pmove_fixed.integer != 0;
-                pm.pmove_msec = self.cv.pmove_msec.integer.clamp(8, 33);
-                if pm.pmove_fixed {
-                    pm.cmd.server_time = pm.cmd.server_time.div_euclid(pm.pmove_msec)
-                        * pm.pmove_msec
-                        + if pm.cmd.server_time % pm.pmove_msec != 0 {
-                            pm.pmove_msec
-                        } else {
-                            0
-                        };
-                }
-                let mut env = PredictionWorld {
-                    cg: self,
-                    imp,
-                    error: None,
-                };
-                q3_bg::pmove(&mut pm, &mut env);
-                if let Some(err) = env.error.take() {
-                    return Err(err);
-                }
-                self.touch_trigger_prediction(imp, &mut pm)?;
             }
-            (ps.origin, ps.viewangles) = self.adjust_position_for_mover(
-                ps.origin,
-                ps.viewangles,
-                ps.ground_entity_num,
-                baseline_time,
-                self.cg.time,
-            )?;
+            if fixed { cmd.server_time = cmd.server_time.wrapping_add(step-1) / step * step; }
+            last_time = cmd.server_time;
+            let mut pm = q3_bg::Pmove::new(&mut ps);
+            pm.cmd = cmd;
+            pm.tracemask = mask;
+            pm.no_footsteps = self.cgs.dmflags & DF_NO_FOOTSTEPS != 0;
+            pm.pmove_fixed = fixed;
+            pm.pmove_msec = step;
+            let mut env = PredictionWorld { cg: self, imp, error: None };
+            q3_bg::pmove(&mut pm, &mut env);
+            if let Some(err) = env.error { return Err(err); }
+            moved = true;
+            self.touch_trigger_prediction(imp, &mut pm)?;
         }
-        if self.cg.this_frame_teleport {
-            self.cg.predicted_error = Vec3::ZERO;
-        } else if let Some(delta) = correction {
-            let decay = self.cv.cg_error_decay.value;
-            let factor = if decay > 0. {
-                (1. - (self.cg.time - self.cg.predicted_error_time) as f32 / decay).clamp(0., 1.)
-            } else {
-                0.
-            };
-            self.cg.predicted_error = self.cg.predicted_error * factor + delta;
-            self.cg.predicted_error_time = self.cg.time;
-        }
-        let old = if self.cg.valid_pps {
-            previous
-        } else {
-            self.snap().ps
-        };
+        if show > 1 { imp.print(&format!("[{last_time} : {}] ", self.cg.time)); }
         self.cg.predicted_player_state = ps;
-        if !self.interpolates_player(&ps) {
-            self.transition_player_state(imp, &ps, &old)?;
+        if !moved {
+            if show != 0 { imp.print("not moved\n"); }
+            return Ok(());
         }
-        self.cg.valid_pps = true;
+        (ps.origin, ps.viewangles) = self.adjust_position_for_mover(ps.origin, ps.viewangles, ps.ground_entity_num, self.cg.physics_time, self.cg.time)?;
+        self.cg.predicted_player_state = ps;
+        if show != 0 && ps.event_sequence > old.event_sequence + q3_shared::MAX_PS_EVENTS as i32 {
+            imp.print("WARNING: dropped event\n");
+        }
+        self.transition_player_state(imp, &ps, &old)?;
+        if show != 0 && self.cg.event_sequence > ps.event_sequence {
+            imp.print("WARNING: double event\n");
+            self.cg.event_sequence = ps.event_sequence;
+        }
         Ok(())
     }
 }

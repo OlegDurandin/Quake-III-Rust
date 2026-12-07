@@ -1,0 +1,61 @@
+# Retail qagame differential replay
+
+From the repository root on macOS, with the original baseq3 packs in
+`../Quake-III-Arena/build/baseq3`, run
+
+```sh
+cargo test --release -p q3-server --lib retail_game_parity -- --nocapture
+```
+
+The test checks the loaded vm/qagame.qvm (MD4 9feb9560547ca87b6489c04823864430).
+Without pak0 the retail test skips. Each scenario boots two QVM servers and two
+native servers, each in a fresh home directory. Both repeat runs must reproduce
+every sample. Seed 187 enters GAME_INIT through a test-only override of the
+server clock. All servers run at 20 Hz with identical cvars and two loopback
+players. User commands, console commands and fixture placements are scripted.
+The FFA arsenal phase places players at fixed positions, grants equipment and
+records an EV_FIRE_WEAPON for each weapon. Powerups use the give command and
+the real item touch path. The train uses q3dm2 geometry and a two-stop test
+route. Frame 0 is after server spawn, frame 1 after client entry, and each
+subsequent sample advances by 50 ms.
+
+The comparison records all registered entityState slots, all playerState
+slots, per-client server snapshots including area bits, all configstrings,
+reliable server commands, the flushed games log and the bot's last usercmd.
+Snapshots are compared before network delta compression. No configstrings,
+fields or log text are normalized. The per-scenario digest covers all altered
+bytes, frame by frame, including differences after the first. A changed
+digest fails the test and requires investigation. It does not establish that
+every later difference has the same root cause. Set Q3_GAME_PARITY_FIELDS=1
+for the first mismatch of each entity type/field combination.
+
+## Results on macOS arm64
+
+Baseline game from 8ac27e3 and corrected game, using the same final fixture.
+A dash means all samples matched in that stream. The bot row includes metadata
+in the overall first frame.
+
+| Scenario | Samples | First, before | First, after | First entityState after | First playerState after | First client snapshot after |
+|---|---:|---:|---:|---:|---:|---:|
+| q3dm17 FFA | 602 | 1 | 417 | 417 | — | 417 |
+| q3dm6 FFA | 602 | 1 | 52 | 52 | 142 | 52 |
+| q3dm7 door | 242 | 1 | 24 | 24 | — | 24 |
+| q3dm2 doors | 242 | 1 | 24 | 24 | 192 | 24 |
+| q3dm19 platform | 242 | 1 | 29 | 29 | — | 29 |
+| q3dm2 test train | 242 | 1 | 24 | 24 | 192 | 24 |
+| q3ctf1 capture | 242 | 32 | 32 | 32 | 32 | 32 |
+| q3tourney3 duel | 242 | 1 | 24 | 24 | 181 | 24 |
+| q3dm17 Sarge | 242 | 1 | 1 | 8 | 8 | 8 |
+
+## Causes
+
+- ClientSpawn used the cleared entity state's clientNum for the early ioquake3 teleport effect. Using the established client index fixes the event for a second player. The ioquake3 placement of the effect before the spawn think is retained. It can change temporary event slot ordering on respawn (q3dm17 frame 417).
+- vectoangles used single-precision atan2. On macOS arm64 an identical damage vector gave a damageYaw byte of 127 versus retail 128 (q3dm17 frame 142). Calling atan2 at the precision of the QVM syscall before narrowing the result restores the byte.
+- SnapVectorTowards in ioquake3 uses floor/ceil. The retail integer cast behaves differently at negative map coordinates. A control build with the retail rule eliminated the playerState differences throughout the q3dm6, q3dm2, train and duel scripts. The first remaining entity differences in that control were frames 522, 162, 162 and 162 respectively. The shipped Rust code retains ioquake3 rounding.
+- Team_TouchOurFlag excludes the capturing client from assist awards in ioquake3. An early capture triggers the retail self-assist. At frame 32 the reward flags differ, and at frame 42 the scores command reports six points in retail versus five in Rust.
+- G_AddBot emits the skill string with ioquake3 formatting. The retail QVM formatter produces four leading spaces before 3.00. This propagates into the bot configstring, server command and log at frame 1. BotInputToUserCommand scales movement to the largest component in ioquake3. At frame 8 the first different command has identical view angles but forward/right movement of -35/121 in retail and -36/127 in native. Later bot decisions are on different trajectories.
+
+Across the seven non-CTF human-only runs, configstrings, reliable commands
+and the game log match byte for byte. CTF differs only in the reliable
+scoreboard among those three streams. The scripts sample a fixed seed and
+route and do not exhaust item interactions, bot decisions or tournament rules.

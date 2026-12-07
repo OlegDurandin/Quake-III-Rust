@@ -12,12 +12,13 @@
 
 use q3_bg::*;
 use q3_shared::game::{SVF_BOT, SVF_NOTSINGLECLIENT};
-use q3_shared::math::{Vec3, vec_to_angles};
+use q3_shared::math::Vec3;
 use q3_shared::state::{PlayerState, Trace, UserCmd};
 use q3_shared::surfaceflags::{CONTENTS_BODY, CONTENTS_BOTCLIP, CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_TRIGGER};
 use q3_shared::{MAX_GENTITIES, MAX_POWERUPS, MAX_PS_EVENTS};
 
 use crate::game::Game;
+use crate::q_math::vec_to_angles;
 use crate::local::{ClientConnected, DAMAGE_NO_ARMOR, FL_FORCE_GESTURE, FL_GODMODE, SpectatorState};
 use crate::{GameImport, Q3Result};
 

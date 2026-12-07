@@ -950,8 +950,9 @@ pub fn client_spawn(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Res
             imp.gentity_mut(ent).r.current_origin = origin;
 
             let tent = crate::utils::g_temp_entity(g, imp, origin, EV_PLAYER_TELEPORT_IN)?;
-            let client_num = imp.gentity(ent).s.client_num;
-            imp.gentity_mut(tent).s.client_num = client_num;
+            // ClientSpawn emits the ioq3 event before the first conversion of
+            // playerState to entityState. The latter still holds zero on first join.
+            imp.gentity_mut(tent).s.client_num = index as i32;
 
             imp.link_entity(ent);
         }

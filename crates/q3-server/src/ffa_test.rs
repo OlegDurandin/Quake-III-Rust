@@ -663,34 +663,38 @@ fn angular_movers_update_server_collision_pose() -> q3_common::error::Q3Result<(
     Ok(())
 }
 
-#[test]
-fn train_waits_and_loops_between_path_corners() -> q3_common::error::Q3Result<()> {
-    with_match("q3dm2", "7", |ctx| {
-        // Keep retail geometry and append an entity lump with a two-stop route.
-        let mut bsp = ctx.com.fs.read_file("maps/q3dm2.bsp").unwrap();
-        let offset = i32::from_le_bytes(bsp[8..12].try_into().unwrap()) as usize;
-        let size = i32::from_le_bytes(bsp[12..16].try_into().unwrap()) as usize;
-        let source = std::str::from_utf8(&bsp[offset..offset + size])
-            .unwrap()
-            .trim_end_matches('\0');
-        let mut entities = source.replacen(
-            "\"classname\" \"func_door\"\n\"team\" \"stephanie\"",
-            "\"classname\" \"func_train\"\n\"target\" \"station_a\"",
-            1,
-        );
-        assert!(entities.contains("func_train"));
-        entities.push_str(
-            r#"
+fn write_train_route(ctx: &mut crate::Ctx<'_>) {
+    // Keep retail geometry and append an entity lump with a two-stop route.
+    let mut bsp = ctx.com.fs.read_file("maps/q3dm2.bsp").unwrap();
+    let offset = i32::from_le_bytes(bsp[8..12].try_into().unwrap()) as usize;
+    let size = i32::from_le_bytes(bsp[12..16].try_into().unwrap()) as usize;
+    let source = std::str::from_utf8(&bsp[offset..offset + size])
+        .unwrap()
+        .trim_end_matches('\0');
+    let mut entities = source.replacen(
+        "\"classname\" \"func_door\"\n\"team\" \"stephanie\"",
+        "\"classname\" \"func_train\"\n\"target\" \"station_a\"",
+        1,
+    );
+    assert!(entities.contains("func_train"));
+    entities.push_str(
+        r#"
 { "classname" "path_corner" "targetname" "station_a" "target" "station_b" "origin" "0 0 0" "speed" "100" "wait" "1" }
 { "classname" "path_corner" "targetname" "station_b" "target" "station_a" "origin" "40 0 0" "speed" "100" "wait" "1" }
 "#,
-        );
-        entities.push('\0');
-        let end = bsp.len() as i32;
-        bsp[8..12].copy_from_slice(&end.to_le_bytes());
-        bsp[12..16].copy_from_slice(&(entities.len() as i32).to_le_bytes());
-        bsp.extend_from_slice(entities.as_bytes());
-        ctx.com.fs.write_file("maps/train_route_test.bsp", &bsp);
+    );
+    entities.push('\0');
+    let end = bsp.len() as i32;
+    bsp[8..12].copy_from_slice(&end.to_le_bytes());
+    bsp[12..16].copy_from_slice(&(entities.len() as i32).to_le_bytes());
+    bsp.extend_from_slice(entities.as_bytes());
+    ctx.com.fs.write_file("maps/train_route_test.bsp", &bsp);
+}
+
+#[test]
+fn train_waits_and_loops_between_path_corners() -> q3_common::error::Q3Result<()> {
+    with_match("q3dm2", "7", |ctx| {
+        write_train_route(ctx);
         ctx.com.cvars.set("bot_enable", "0");
         ctx.spawn_server("train_route_test", false)?;
         let data = ctx.sv.sv.game_data.native.as_ref().unwrap();
@@ -803,3 +807,6 @@ fn minimum_players_fills_an_empty_slot_then_yields_to_humans() -> q3_common::err
         Ok(())
     })
 }
+
+#[path = "../tests/parity/mod.rs"]
+mod parity;

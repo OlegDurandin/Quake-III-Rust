@@ -26,6 +26,7 @@ use crate::ai_local::*;
 use crate::ai_main::{bot_ai_bot_initial_chat, bot_ai_get_entity_state, bot_entity_info, bot_print, bot_reset_state, float_time};
 use crate::ai_team::bot_voice_chat_only;
 use crate::game::Game;
+use crate::q_math::vec_to_angles;
 use crate::local::MAX_NETNAME;
 use q3_bg::*;
 use q3_botlib::aas::{TFL_DEFAULT, TFL_GRAPPLEHOOK, TFL_LAVA, TFL_ROCKETJUMP, TFL_SLIME};
@@ -36,7 +37,7 @@ use q3_botlib::ai::movement::{
     BotMoveResult, MOVE_WALK, MOVERESULT_BLOCKEDBYAVOIDSPOT, MOVERESULT_MOVEMENTVIEW, MOVERESULT_MOVEMENTVIEWSET,
     MOVERESULT_MOVEMENTWEAPON, MOVERESULT_SWIMVIEW, MOVERESULT_WAITING,
 };
-use q3_shared::math::{Vec3, angle_vectors, vec_to_angles};
+use q3_shared::math::{Vec3, angle_vectors};
 use q3_shared::surfaceflags::{CONTENTS_LAVA, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_SOLID, CONTENTS_WATER, MASK_SHOT};
 
 /// `GFL_AIR`: goal flag for air goals (see be_ai_goal.h for the others).

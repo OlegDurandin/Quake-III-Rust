@@ -583,13 +583,16 @@ fn team_demos_on_both_clients() -> Q3Result<()> {
             std::fs::copy(&recording, std::path::Path::new(&dir).join(format!("{map}.dm_68"))).unwrap();
         }
         let mut reference = Vec::new();
+        let mut reference_wall_hits = Vec::new();
         let mut reference_poses: Vec<ListenerPose> = Vec::new();
         for native in [false, true] {
             let mut playback = test_engine(&base, &home, native, false)?;
             let listener = std::rc::Rc::new(std::cell::Cell::new(None));
+            let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let mut wall_hits = Vec::new();
             playback.cl.as_mut().unwrap().snd = Box::new(DemoSound {
                 paths: Vec::new(),
-                events: Default::default(),
+                events: events.clone(),
                 listener: listener.clone(),
             });
             let mut poses = Vec::new();
@@ -625,6 +628,11 @@ fn team_demos_on_both_clients() -> Q3Result<()> {
                         }
                         poses.push(pose);
                     }
+                    for (_, _, _, path) in events.borrow_mut().drain(..) {
+                        if path.starts_with("sound/weapons/lightning/lg_hit") {
+                            wall_hits.push(cl.cl.server_time);
+                        }
+                    }
                     snapshots.push((cl.cl.server_time, cl.cl.snap.message_num, cl.cl.snap.ps.weapon));
                 }
             }
@@ -634,7 +642,11 @@ fn team_demos_on_both_clients() -> Q3Result<()> {
                 third_person_offset && orbit_turned,
                 "{map} third-person offset={third_person_offset} orbit turned={orbit_turned}"
             );
+            if map == "q3dm6" {
+                assert!(!wall_hits.is_empty(), "TDM recording must exercise lightning impacts");
+            }
             if native {
+                assert_eq!(wall_hits, reference_wall_hits, "{map} lightning wall impacts");
                 assert_eq!(snapshots, reference, "{map}");
                 assert!(poses.len() > 300);
                 assert_eq!(poses.len(), reference_poses.len());
@@ -648,6 +660,7 @@ fn team_demos_on_both_clients() -> Q3Result<()> {
                     }
                 }
             } else {
+                reference_wall_hits = wall_hits;
                 reference = snapshots;
                 reference_poses = poses;
             }

@@ -8,11 +8,12 @@ use q3_bg::*;
 use q3_common::cvar::flags::*;
 use q3_common::fs::FsMode;
 use q3_shared::game::SVF_BOT;
-use q3_shared::math::{Vec3, vec_to_angles};
+use q3_shared::math::Vec3;
 use q3_shared::strings::S_COLOR_WHITE;
 use q3_shared::{ExecWhen, MAX_CLIENTS, MAX_GENTITIES};
 
 use crate::game::Game;
+use crate::q_math::vec_to_angles;
 use crate::local::*;
 use crate::utils::{classname_field, g_find, g_free_entity, g_model_index, g_pick_target, g_sound_index};
 use crate::{GameExport, GameImport, Q3Result, VmCvar};
