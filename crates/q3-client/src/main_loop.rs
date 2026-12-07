@@ -2433,7 +2433,7 @@ impl ClCtx<'_> {
     }
 
     /// `CL_Ping_f`.
-    fn ping_cmd(&mut self) {
+    pub(crate) fn ping_cmd(&mut self) {
         if self.com.args.argc() != 2 {
             com_printf!("usage: ping [server]\n");
             return;

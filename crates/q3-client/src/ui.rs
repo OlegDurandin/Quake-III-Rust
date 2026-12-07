@@ -548,12 +548,20 @@ impl ClCtx<'_> {
 
     /// `Cbuf_ExecuteText` for the ui.
     ///
-    /// The ui runs from inside the client frame, where executing
-    /// immediately could restart or free the running module (ioq3 turns
-    /// `EXEC_NOW` of `vid_restart`, `snd_restart` and `quit` into
-    /// `EXEC_INSERT` for this reason); here every `EXEC_NOW` runs next, like
-    /// `EXEC_INSERT`.
+    /// The browser reads the ping queue in the same UI call that starts
+    /// the ping. Other immediate commands remain deferred because they
+    /// can unload the module while it is executing.
     pub(crate) fn ui_cmd_execute_text(&mut self, when: ExecWhen, text: &str) {
+        let line = text.trim();
+        if when == ExecWhen::Now && !line.contains([';', '\r', '\n']) {
+            let args = q3_common::cmd::CmdArgs::tokenize(line);
+            if args.argv(0).eq_ignore_ascii_case("ping") {
+                let saved = std::mem::replace(&mut self.com.args, args);
+                self.ping_cmd();
+                self.com.args = saved;
+                return;
+            }
+        }
         match when {
             ExecWhen::Now | ExecWhen::Insert => self.com.cbuf.insert_text(text),
             ExecWhen::Append => self.com.cbuf.add_text(text),
@@ -1044,6 +1052,18 @@ pub(crate) mod retail_tests {
             re: Box::new(crate::refapi::NullRenderer::default()),
             snd: Box::new(crate::sound::NullSound::default()),
         }
+    }
+
+    #[test]
+    fn immediate_ui_ping_is_visible_before_the_next_frame() {
+        let Some(mut com) = retail_common() else { return };
+        let mut cl = test_client();
+        let mut ctx = ClCtx { cl: &mut cl, com: &mut com };
+        ctx.com.tokenize("original command");
+        ctx.ui_cmd_execute_text(ExecWhen::Now, "ping 127.0.0.1:27960\n");
+        assert_eq!(ctx.get_ping_queue_count(), 1);
+        assert_eq!(ctx.com.args.argv(0), "original");
+        assert!(ctx.com.cbuf.next_line().is_none());
     }
 
     #[test]

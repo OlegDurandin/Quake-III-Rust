@@ -154,6 +154,7 @@ const fn ctrl(c: u8) -> i32 {
 }
 
 /// `MField_CharEvent`.
+/// ioq3 fix: insert text when overstrike mode is off.
 pub fn mfield_char_event(imp: &mut dyn UiImport, edit: &mut MField, ch: i32) {
     if ch == ctrl(b'v') {
         // ctrl-v is paste
@@ -202,7 +203,7 @@ pub fn mfield_char_event(imp: &mut dyn UiImport, edit: &mut MField, ch: i32) {
     }
 
     let max = MAX_EDIT_LINE as i32 - 1;
-    if !imp.key_get_overstrike_mode() {
+    if imp.key_get_overstrike_mode() {
         if edit.cursor == max || (edit.maxchars != 0 && edit.cursor >= edit.maxchars) {
             return;
         }

@@ -156,6 +156,7 @@ impl Engine {
             engine.platform = Some(platform);
             let mut cl = Client::new(re, platform::create_sound(&mut engine.com.cvars));
             cl.register_native_cgame(|| Box::new(q3_cgame::Cg::new()));
+            cl.register_native_ui(|| Box::new(q3_ui::Ui::new()));
             // CL_InitKeyCommands, before the configs so their binds work
             cl.with_ctx(&mut engine.com, |ctx| ctx.init_key_commands());
             engine.cl = Some(cl);

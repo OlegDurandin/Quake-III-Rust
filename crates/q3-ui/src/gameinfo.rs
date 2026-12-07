@@ -59,12 +59,12 @@ impl State {
                 break;
             }
             if token != "{" {
-                imp.print("Missing { in info file\n");
+                crate::atoms::com_printf(imp, "Missing { in info file\n");
                 break;
             }
 
             if infos.len() == max {
-                imp.print("Max infos exceeded\n");
+                crate::atoms::com_printf(imp, "Max infos exceeded\n");
                 break;
             }
 
@@ -72,7 +72,7 @@ impl State {
             loop {
                 let token = p.parse_ext(true);
                 if token.is_empty() {
-                    imp.print("Unexpected end of info file\n");
+                    crate::atoms::com_printf(imp, "Unexpected end of info file\n");
                     break;
                 }
                 if token == "}" {
@@ -113,7 +113,7 @@ fn read_text_file(imp: &mut dyn UiImport, filename: &str, max_len: usize) -> Q3R
     }
     let len = len.max(0) as usize;
     if len >= max_len {
-        imp.print(&format!("{S_COLOR_RED}file too large: {filename} is {len}, max allowed is {max_len}"));
+        imp.print(&format!("{S_COLOR_RED}file too large: {filename} is {len}, max allowed is {max_len}\n"));
         imp.fs_fclose_file(f);
         return Ok(None);
     }
@@ -135,6 +135,7 @@ fn ui_load_arenas_from_file(ui: &mut Ui, imp: &mut dyn UiImport, filename: &str)
     Ok(())
 }
 
+/// ioq3 fix: allow 4096 bytes of arena filenames.
 /// `UI_LoadArenas`.
 fn ui_load_arenas(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     ui.gameinfo.arena_infos.clear();
@@ -148,13 +149,19 @@ fn ui_load_arenas(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     }
 
     // get all arenas from .arena files
+    let mut list_bytes = 0;
     for name in imp.fs_get_file_list("scripts", ".arena") {
+        let bytes = name.chars().count();
+        if list_bytes + bytes + 2 >= 4096 {
+            break;
+        }
+        list_bytes += bytes + 1;
         ui_load_arenas_from_file(ui, imp, &format!("scripts/{name}"))?;
     }
     let gi = &mut ui.gameinfo;
     imp.print(&format!("{} arenas parsed\n", gi.arena_infos.len()));
     if gi.out_of_memory {
-        imp.print(&format!("{S_COLOR_YELLOW}WARNING: not anough memory in pool to load all arenas\n"));
+        imp.print(&format!("{S_COLOR_YELLOW}WARNING: not enough memory in pool to load all arenas\n"));
     }
 
     // set initial numbers
@@ -248,7 +255,7 @@ fn ui_load_bots_from_file(ui: &mut Ui, imp: &mut dyn UiImport, filename: &str) -
     let infos = gi.parse_infos(imp, &buf, max);
     gi.bot_infos.extend(infos);
     if gi.out_of_memory {
-        imp.print(&format!("{S_COLOR_YELLOW}WARNING: not anough memory in pool to load all bots\n"));
+        imp.print(&format!("{S_COLOR_YELLOW}WARNING: not enough memory in pool to load all bots\n"));
     }
     Ok(())
 }
@@ -266,7 +273,13 @@ fn ui_load_bots(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     }
 
     // get all bots from .bot files
+    let mut list_bytes = 0;
     for name in imp.fs_get_file_list("scripts", ".bot") {
+        let bytes = name.chars().count();
+        if list_bytes + bytes + 2 >= 1024 {
+            break;
+        }
+        list_bytes += bytes + 1;
         ui_load_bots_from_file(ui, imp, &format!("scripts/{name}"))?;
     }
     imp.print(&format!("{} bots parsed\n", ui.gameinfo.bot_infos.len()));
@@ -377,7 +390,6 @@ pub fn ui_get_award_level(imp: &mut dyn UiImport, award: i32) -> i32 {
 /// training level, -1 if the tier isn't complete.
 pub fn ui_tier_completed(ui: &Ui, imp: &mut dyn UiImport, level_won: i32) -> i32 {
     let tier = level_won / ARENAS_PER_TIER;
-    let mut level = tier * ARENAS_PER_TIER;
 
     if tier == ui_get_num_sp_tiers(ui) {
         let info = ui_get_special_arena_info(ui, "training");
@@ -393,12 +405,11 @@ pub fn ui_tier_completed(ui: &Ui, imp: &mut dyn UiImport, level_won: i32) -> i32
         }
     }
 
-    for _ in 0..ARENAS_PER_TIER {
+    for level in tier * ARENAS_PER_TIER..(tier + 1) * ARENAS_PER_TIER {
         let (score, _skill) = ui_get_best_score(ui, imp, level);
         if score != 1 {
             return -1;
         }
-        level += 1;
     }
     tier + 1
 }
@@ -510,6 +521,7 @@ pub fn ui_sp_unlock_f(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     crate::splevel::ui_sp_level_menu_reinit(ui, imp)
 }
 
+/// ioq3 fix: identify awards in the unlock message.
 /// `UI_SPUnlockMedals_f` (`iamamonkey`).
 pub fn ui_sp_unlock_medals_f(_ui: &mut Ui, imp: &mut dyn UiImport) {
     let mut award_data = imp.cvar_variable_string("g_spAwards");
@@ -520,17 +532,24 @@ pub fn ui_sp_unlock_medals_f(_ui: &mut Ui, imp: &mut dyn UiImport) {
 
     imp.cvar_set("g_spAwards", &award_data);
 
-    imp.print("All levels unlocked at 100\n");
+    imp.print("All awards unlocked at 100\n");
 }
 
+/// ioq3 fix: use full-game menus regardless of the arena count.
 /// `UI_InitGameinfo`.
 pub fn ui_init_gameinfo(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     ui.gameinfo.init_memory();
     ui_load_arenas(ui, imp)?;
     ui_load_bots(ui, imp)?;
 
-    let gi = &ui.gameinfo;
-    ui.uis.demoversion = imp.cvar_variable_value("fs_restrict") != 0.0
-        || (gi.num_special_single_player_arenas == 0 && gi.num_single_player_arenas == 4);
+    ui.uis.demoversion = false;
     Ok(())
+}
+
+#[cfg(test)]
+impl State {
+    /// `UI_ParseInfos` for the unit tests.
+    pub(crate) fn parse_infos_for_test(&mut self, imp: &mut dyn UiImport, buf: &str) -> Vec<String> {
+        self.parse_infos(imp, buf, MAX_ARENAS)
+    }
 }

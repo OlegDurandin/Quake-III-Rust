@@ -36,7 +36,7 @@ pub const PROP_HEIGHT: i32 = 27;
 pub const PROP_SMALL_SIZE_SCALE: f32 = 0.75;
 
 pub const BLINK_DIVISOR: i32 = 200;
-pub const PULSE_DIVISOR: f32 = 75.0;
+pub const PULSE_DIVISOR: i32 = 75;
 
 pub const UI_LEFT: i32 = 0x0000_0000;
 pub const UI_CENTER: i32 = 0x0000_0001;
@@ -683,7 +683,8 @@ pub struct UiStatic {
     pub cursor: QHandle,
     pub rb_on: QHandle,
     pub rb_off: QHandle,
-    pub scale: f32,
+    pub xscale: f32,
+    pub yscale: f32,
     pub bias: f32,
     pub demoversion: bool,
     pub firstdraw: bool,
@@ -716,7 +717,7 @@ impl UiStatic {
 pub struct Ui {
     pub uis: UiStatic,
     pub menus: Menus,
-    pub cvars: crate::main::UiCvars,
+    pub cvars: crate::ui_main::UiCvars,
     pub gameinfo: crate::gameinfo::State,
     pub main_menu: crate::menu::State,
     pub connect: crate::connect::State,

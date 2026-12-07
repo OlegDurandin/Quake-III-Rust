@@ -168,7 +168,7 @@ pub fn bitmap_draw(uis: &UiStatic, imp: &mut dyn UiImport, cursor: i32, b: &mut 
                 Some(fc) => [fc[0], fc[1], fc[2], 0.0],
                 None => PULSE_COLOR,
             };
-            color[3] = 0.5 + 0.5 * (uis.realtime as f32 / PULSE_DIVISOR).sin();
+            color[3] = 0.5 + 0.5 * ((uis.realtime / PULSE_DIVISOR) as f32).sin();
 
             imp.r_set_color(Some(color));
             uis.draw_handle_pic(imp, x, y, w, h, bm.focusshader);
@@ -411,12 +411,13 @@ fn spin_control_init(s: &mut MenuItem) {
 }
 
 /// `SpinControl_Key`.
+/// ioq3 fix: wrap keyboard selection at both ends of a spin control.
 fn spin_control_key(ui: &mut Ui, imp: &mut dyn UiImport, r: ItemRef, key: i32) -> Q3Result<SfxHandle> {
-    let (move_sound, buzz_sound) = (ui.uis.menu_move_sound, ui.uis.menu_buzz_sound);
+    let move_sound = ui.uis.menu_move_sound;
     let s = ui.menus[r].list_mut();
 
     let sound = match key {
-        K_MOUSE1 => {
+        K_KP_RIGHTARROW | K_RIGHTARROW | K_MOUSE1 => {
             s.curvalue += 1;
             if s.curvalue >= s.numitems {
                 s.curvalue = 0;
@@ -424,20 +425,11 @@ fn spin_control_key(ui: &mut Ui, imp: &mut dyn UiImport, r: ItemRef, key: i32) -
             move_sound
         }
         K_KP_LEFTARROW | K_LEFTARROW => {
-            if s.curvalue > 0 {
-                s.curvalue -= 1;
-                move_sound
-            } else {
-                buzz_sound
+            s.curvalue -= 1;
+            if s.curvalue < 0 {
+                s.curvalue = s.numitems - 1;
             }
-        }
-        K_KP_RIGHTARROW | K_RIGHTARROW => {
-            if s.curvalue < s.numitems - 1 {
-                s.curvalue += 1;
-                move_sound
-            } else {
-                buzz_sound
-            }
+            move_sound
         }
         _ => 0,
     };
@@ -518,6 +510,7 @@ fn scroll_list_init(it: &mut MenuItem) {
 }
 
 /// `ScrollList_Key`.
+/// ioq3 fix: the mouse wheel scrolls single-column lists without moving the selection.
 pub fn scroll_list_key(ui: &mut Ui, imp: &mut dyn UiImport, r: ItemRef, key: i32) -> Q3Result<SfxHandle> {
     let (move_sound, buzz_sound, null_sound) = (ui.uis.menu_move_sound, ui.uis.menu_buzz_sound, ui.uis.menu_null_sound);
     let (cursorx, cursory) = (ui.uis.cursorx, ui.uis.cursory);
@@ -564,6 +557,21 @@ pub fn scroll_list_key(ui: &mut Ui, imp: &mut dyn UiImport, r: ItemRef, key: i32
 
     match key {
         K_MOUSE1 => {}
+
+        K_MWHEELUP | K_MWHEELDOWN => {
+            if l.columns > 1 {
+                return Ok(null_sound);
+            }
+            let step = if l.height < 6 { 1 } else { 3 };
+            let bottom = (l.numitems - l.height).max(0);
+            let top = if key == K_MWHEELUP { (l.top - step).max(0) } else { (l.top + step).min(bottom) };
+            if top == l.top {
+                return Ok(buzz_sound);
+            }
+            l.top = top;
+            call_callback(ui, imp, r, QM_GOTFOCUS)?;
+            return Ok(null_sound);
+        }
 
         K_KP_HOME | K_HOME => {
             l.oldvalue = l.curvalue;

@@ -38,16 +38,16 @@ cvar_table! {
     ui_ctf_friendly, "ui_ctf_friendly", "0", CVAR_ARCHIVE;
     ui_arenas_file, "g_arenasFile", "", CVAR_INIT | CVAR_ROM;
     ui_bots_file, "g_botsFile", "", CVAR_INIT | CVAR_ROM;
-    ui_sp_scores1, "g_spScores1", "", CVAR_ARCHIVE | CVAR_ROM;
-    ui_sp_scores2, "g_spScores2", "", CVAR_ARCHIVE | CVAR_ROM;
-    ui_sp_scores3, "g_spScores3", "", CVAR_ARCHIVE | CVAR_ROM;
-    ui_sp_scores4, "g_spScores4", "", CVAR_ARCHIVE | CVAR_ROM;
-    ui_sp_scores5, "g_spScores5", "", CVAR_ARCHIVE | CVAR_ROM;
-    ui_sp_awards, "g_spAwards", "", CVAR_ARCHIVE | CVAR_ROM;
-    ui_sp_videos, "g_spVideos", "", CVAR_ARCHIVE | CVAR_ROM;
+    ui_sp_scores1, "g_spScores1", "", CVAR_ARCHIVE;
+    ui_sp_scores2, "g_spScores2", "", CVAR_ARCHIVE;
+    ui_sp_scores3, "g_spScores3", "", CVAR_ARCHIVE;
+    ui_sp_scores4, "g_spScores4", "", CVAR_ARCHIVE;
+    ui_sp_scores5, "g_spScores5", "", CVAR_ARCHIVE;
+    ui_sp_awards, "g_spAwards", "", CVAR_ARCHIVE;
+    ui_sp_videos, "g_spVideos", "", CVAR_ARCHIVE;
     ui_sp_skill, "g_spSkill", "2", CVAR_ARCHIVE | CVAR_LATCH;
     ui_sp_selection, "ui_spSelection", "", CVAR_ROM;
-    ui_browser_master, "ui_browserMaster", "0", CVAR_ARCHIVE;
+    ui_browser_master, "ui_browserMaster", "1", CVAR_ARCHIVE;
     ui_browser_game_type, "ui_browserGameType", "0", CVAR_ARCHIVE;
     ui_browser_sort_key, "ui_browserSortKey", "4", CVAR_ARCHIVE;
     ui_browser_show_full, "ui_browserShowFull", "1", CVAR_ARCHIVE;
@@ -73,6 +73,7 @@ cvar_table! {
     ui_server15, "server15", "", CVAR_ARCHIVE;
     ui_server16, "server16", "", CVAR_ARCHIVE;
     ui_cdkeychecked, "ui_cdkeychecked", "0", CVAR_ROM;
+    ui_ioq3, "ui_ioq3", "1", CVAR_ROM;
 }
 
 impl UiCvars {
@@ -102,10 +103,12 @@ impl UiCvars {
 }
 
 /// `UI_RegisterCvars`.
+/// ioq3 fix: writable progression, Internet browser default and local team preference.
 pub fn ui_register_cvars(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     for (cv, name, default, flags) in ui.cvars.table() {
         imp.cvar_register(Some(cv), name, default, flags)?;
     }
+    imp.cvar_register(None, "g_localTeamPref", "", 0)?;
     Ok(())
 }
 

@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 q3-cgame.workspace = true
+q3-ui.workspace = true
 q3-shared.workspace = true
 q3-common.workspace = true
 q3-server.workspace = true

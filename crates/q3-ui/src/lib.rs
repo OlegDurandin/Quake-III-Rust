@@ -1,4 +1,7 @@
-//! The user interface module interface.
+//! The baseq3 user interface: the ui module interface and its native Rust
+//! implementation.
+//!
+//! # Interface
 //!
 //! Port of `code/ui/ui_public.h` (shared by `code/q3_ui`, the baseq3
 //! menus) and the trap list of `code/q3_ui/ui_syscalls.c` as Rust traits,
@@ -22,6 +25,63 @@
 //!
 //! The math system calls (`UI_MEMSET`, `UI_SQRT`, ...) exist only for the
 //! QVM and have no counterpart here.
+//!
+//! # The native ui (`code/q3_ui`)
+//!
+//! [`Ui`] implements [`UiExport`] (`vm_ui 0`). Built as retail baseq3: no
+//! `MISSIONPACK`, no Team Arena ui (`code/ui`). One module per C file
+//! (`ui_main.c` -> [`ui_main`], `ui_atoms.c` -> [`atoms`], `ui_qmenu.c` -> [`qmenu`], ...); functions
+//! keep the C names in snake case (`UI_PushMenu` -> `ui_push_menu`) and
+//! their doc comments name the C function.
+//!
+//! ## How the C menu framework maps to Rust
+//!
+//! - **Globals.** All C globals live in [`Ui`]: `uis` (`uiStatic_t` plus
+//!   the menu sounds and `m_entersound`) is [`Ui::uis`] ([`UiStatic`]), the
+//!   cvars are [`Ui::cvars`], and every `ui_foo.c` has a `foo::State`
+//!   struct (its `static` variables) in the field `ui.foo`.
+//! - **Menus.** Each static `menuframework_s` (`s_main.menu`, ...) is a
+//!   [`Menu`] in [`Ui::menus`], indexed by [`MenuId`] (`ui.menus[MenuId::Main]`).
+//!   A menu owns its items (`Vec<MenuItem>`); the item's index is its
+//!   `generic.menuPosition` and its `parent` is the menu holding it. The C
+//!   `memset( &s_foo, 0, ... )` is `ui.menus[MenuId::Foo] = Menu::default()`
+//!   (plus `ui.foo = State::default()`).
+//! - **Items.** `menucommon_s generic` is [`MenuCommon`]; the widget type
+//!   and fields are the [`ItemKind`] variant (`MTYPE_PTEXT` ->
+//!   `ItemKind::PText(MenuText { .. })`). `MenuItem::list()`, `text()`,
+//!   `slider()`, `field()`, `radio()`, `bitmap()` (and `_mut`) get the
+//!   widget fields. Where C keeps `menutext_s foo` in the menu struct, the
+//!   Rust `State` keeps the index returned by [`Menu::add_item`]
+//!   (`Menu_AddItem`), or the menu looks the item up by `generic.id`
+//!   ([`Menu::item_by_id`]).
+//! - **Callbacks** are plain `fn` pointers that get the whole ui:
+//!   [`ItemCallback`] `fn(&mut Ui, &mut dyn UiImport, ItemRef, event)`
+//!   where [`ItemRef`] is the C `void *self` (menu, index and `generic.id`);
+//!   [`ItemDrawFn`] for `ownerdraw` / `statusbar`; [`MenuDrawFn`] /
+//!   [`MenuKeyFn`] for the menu's `draw` / `key`. They draw / handle the
+//!   menu given by their own module, like the C functions using their
+//!   static struct. Confirmation actions are [`confirm::ConfirmAction`].
+//! - **Menu stack.** `uis.stack` / `uis.menusp` / `uis.activemenu` are
+//!   `ui.uis.stack: Vec<MenuId>` (`menusp` is its length; `uis.menusp = 0`
+//!   is `stack.clear()`) and `ui.uis.activemenu: Option<MenuId>`.
+//! - **Drawing.** The `UI_Draw*` / `UI_FillRect` helpers are methods of
+//!   [`UiStatic`] (`ui.uis.draw_string(imp, x, y, s, style, color)`);
+//!   colours are [`Vec4`](q3_shared::math::Vec4) values. The widget draw
+//!   functions of [`qmenu`] take `(&UiStatic, imp, parent cursor, &mut
+//!   MenuItem)`; [`qmenu::item_draw`] gives an owner draw function the
+//!   default look.
+//! - **Borrowing.** Functions that may run callbacks take `&mut Ui` and
+//!   address items by index, never holding a borrow of an item across a
+//!   call. Draw code borrows `ui.uis` and `ui.menus[..]` separately.
+//! - **Errors / re-entry.** `trap_Error` is `return Err(imp.error(..))`.
+//!   `UI_ForceMenuOff` (`trap_Key_ClearStates`), `UI_UpdateScreen` and
+//!   `trap_GetCDKey` pass the ui back: `imp.key_clear_states(ui)?`.
+//! - **Strings** are `String`s holding Latin-1 characters (one `char` per
+//!   C byte, `q3_shared::latin1`); edit fields keep the C byte buffer
+//!   ([`MField`]).
+//! - Code under `#ifndef NDEBUG` is compiled with `cfg!(debug_assertions)`.
+//! - The legacy online account and ranking menus outside retail `ui.q3asm`
+//!   report their unsupported entry points through [`not_ported`].
 
 use q3_botlib::precomp::PcToken;
 use q3_common::error::{ComError, Q3Result};
@@ -30,6 +90,67 @@ use q3_shared::math::Vec3;
 use q3_shared::modules::{ConnState, QTime, VmCvar};
 use q3_shared::tr_types::{FontInfo, GlConfig, Orientation, PolyVert, RefDef, RefEntity};
 use q3_shared::ExecWhen;
+
+pub mod local;
+
+pub mod addbots;
+pub mod atoms;
+pub mod cdkey;
+pub mod cinematics;
+pub mod confirm;
+pub mod connect;
+pub mod controls2;
+pub mod credits;
+pub mod demo2;
+pub mod display;
+pub mod gameinfo;
+pub mod ingame;
+pub mod loadconfig;
+pub mod login;
+pub mod ui_main;
+pub mod menu;
+pub mod mfield;
+pub mod mods;
+pub mod network;
+pub mod options;
+pub mod playermodel;
+pub mod players;
+pub mod playersettings;
+pub mod preferences;
+pub mod qmenu;
+pub mod rankings;
+pub mod rankstatus;
+pub mod removebots;
+pub mod saveconfig;
+pub mod serverinfo;
+pub mod servers2;
+pub mod setup;
+pub mod signup;
+pub mod sound;
+pub mod sparena;
+pub mod specifyleague;
+pub mod specifyserver;
+pub mod splevel;
+pub mod sppostgame;
+pub mod spreset;
+pub mod spskill;
+pub mod startserver;
+pub mod team;
+pub mod teamorders;
+pub mod video;
+
+#[cfg(test)]
+mod tests;
+
+pub use local::{
+    ItemCallback, ItemDrawFn, ItemKind, ItemRef, MField, Menu, MenuBitmap, MenuCommon, MenuDrawFn, MenuId, MenuItem,
+    MenuKeyFn, MenuList, MenuRadioButton, MenuSlider, MenuText, Ui, UiStatic,
+};
+
+/// Reports a menu or function of q3_ui that isn't ported yet.
+pub fn not_ported(imp: &mut dyn UiImport, c_name: &str) {
+    imp.print(&format!("^3q3-ui: {c_name} is not ported yet\n"));
+}
 
 /// `UI_API_VERSION` (Team Arena's ui).
 pub const UI_API_VERSION: i32 = 6;

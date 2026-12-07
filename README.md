@@ -29,7 +29,7 @@ Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
 | ✅ | `q3-client` — client: connection, snapshots, input, console, cgame / ui VM interfaces, RoQ cinematics (headless until the renderer) |
 | ✅ | `q3-renderer` + `q3-platform` — OpenGL renderer and window/input: the game runs in a window |
 | ✅ | `q3-sound` — sound mixer (spatialized channels, looping sounds, music) with cpal output |
-| ⏳ | game / cgame / ui in Rust |
+| ✅ | `q3-game` + `q3-cgame` + `q3-ui` — game logic, client game and menus in Rust (bots included); all three run natively with `vm_game 0 vm_cgame 0 vm_ui 0` |
 
 ## Building
 

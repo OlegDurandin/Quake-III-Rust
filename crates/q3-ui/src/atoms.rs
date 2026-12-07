@@ -10,6 +10,16 @@ use q3_shared::ExecWhen;
 use crate::local::*;
 use crate::{qmenu, ui_menu, UiImport};
 
+/// `Com_Error`. ioq3 fix: bound the formatted UI message to its 1024-byte buffer.
+pub fn com_error(imp: &mut dyn UiImport, message: &str) -> q3_common::error::ComError {
+    imp.error(&message.chars().take(1023).collect::<String>())
+}
+
+/// `Com_Printf`. ioq3 fix: bound the formatted UI message to its 1024-byte buffer.
+pub fn com_printf(imp: &mut dyn UiImport, message: &str) {
+    imp.print(&message.chars().take(1023).collect::<String>());
+}
+
 /// `UI_ClampCvar`.
 pub fn ui_clamp_cvar(min: f32, max: f32, value: f32) -> f32 {
     if value < min {
@@ -33,7 +43,7 @@ pub fn ui_push_menu(ui: &mut Ui, imp: &mut dyn UiImport, menu: MenuId) -> Q3Resu
         ui.uis.stack.truncate(i + 1);
     } else {
         if ui.uis.stack.len() >= MAX_MENUDEPTH {
-            return Err(imp.error("UI_PushMenu: menu stack overflow"));
+            return Err(com_error(imp, "UI_PushMenu: menu stack overflow"));
         }
         ui.uis.stack.push(menu);
     }
@@ -68,7 +78,7 @@ pub fn ui_pop_menu(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     imp.s_start_local_sound(ui.uis.menu_out_sound, CHAN_LOCAL_SOUND)?;
 
     if ui.uis.stack.pop().is_none() {
-        return Err(imp.error("UI_PopMenu: menu stack underflow"));
+        return Err(com_error(imp, "UI_PopMenu: menu stack underflow"));
     }
 
     if let Some(&top) = ui.uis.stack.last() {
@@ -247,7 +257,7 @@ pub fn ui_proportional_size_scale(style: i32) -> f32 {
 impl UiStatic {
     /// `UI_AdjustFrom640`: adjusted for resolution and screen aspect ratio.
     pub fn adjust_from_640(&self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
-        (x * self.scale + self.bias, y * self.scale, w * self.scale, h * self.scale)
+        (x * self.xscale + self.bias, y * self.yscale, w * self.xscale, h * self.yscale)
     }
 
     /// `UI_DrawBannerString2`.
@@ -255,23 +265,23 @@ impl UiStatic {
         // draw the colored text
         imp.r_set_color(Some(color));
 
-        let mut ax = x as f32 * self.scale + self.bias;
-        let ay = y as f32 * self.scale;
+        let mut ax = x as f32 * self.xscale + self.bias;
+        let ay = y as f32 * self.yscale;
 
         for c in s.chars() {
             let ch = byte(c) & 127;
             if ch == b' ' {
-                ax += (PROPB_SPACE_WIDTH as f32 + PROPB_GAP_WIDTH as f32) * self.scale;
+                ax += (PROPB_SPACE_WIDTH as f32 + PROPB_GAP_WIDTH as f32) * self.xscale;
             } else if ch.is_ascii_uppercase() {
                 let g = PROP_MAP_B[(ch - b'A') as usize];
                 let fcol = g[0] as f32 / 256.0;
                 let frow = g[1] as f32 / 256.0;
                 let fwidth = g[2] as f32 / 256.0;
                 let fheight = PROPB_HEIGHT as f32 / 256.0;
-                let aw = g[2] as f32 * self.scale;
-                let ah = PROPB_HEIGHT as f32 * self.scale;
+                let aw = g[2] as f32 * self.xscale;
+                let ah = PROPB_HEIGHT as f32 * self.yscale;
                 imp.r_draw_stretch_pic(ax, ay, aw, ah, fcol, frow, fcol + fwidth, frow + fheight, self.charset_prop_b);
-                ax += aw + PROPB_GAP_WIDTH as f32 * self.scale;
+                ax += aw + PROPB_GAP_WIDTH as f32 * self.xscale;
             }
         }
 
@@ -307,6 +317,7 @@ impl UiStatic {
     }
 
     /// `UI_DrawProportionalString2`.
+    #[allow(clippy::too_many_arguments)]
     fn draw_proportional_string2(
         &self,
         imp: &mut dyn UiImport,
@@ -320,26 +331,26 @@ impl UiStatic {
         // draw the colored text
         imp.r_set_color(Some(color));
 
-        let mut ax = x as f32 * self.scale + self.bias;
-        let ay = y as f32 * self.scale;
+        let mut ax = x as f32 * self.xscale + self.bias;
+        let ay = y as f32 * self.yscale;
         let mut aw = 0.0;
 
         for c in s.chars() {
             let ch = (byte(c) & 127) as usize;
             if ch == b' ' as usize {
-                aw = PROP_SPACE_WIDTH as f32 * self.scale * size_scale;
+                aw = PROP_SPACE_WIDTH as f32 * self.xscale * size_scale;
             } else if PROP_MAP[ch][2] != -1 {
                 let g = PROP_MAP[ch];
                 let fcol = g[0] as f32 / 256.0;
                 let frow = g[1] as f32 / 256.0;
                 let fwidth = g[2] as f32 / 256.0;
                 let fheight = PROP_HEIGHT as f32 / 256.0;
-                aw = g[2] as f32 * self.scale * size_scale;
-                let ah = PROP_HEIGHT as f32 * self.scale * size_scale;
+                aw = g[2] as f32 * self.xscale * size_scale;
+                let ah = PROP_HEIGHT as f32 * self.yscale * size_scale;
                 imp.r_draw_stretch_pic(ax, ay, aw, ah, fcol, frow, fcol + fwidth, frow + fheight, charset);
             }
 
-            ax += aw + PROP_GAP_WIDTH as f32 * self.scale * size_scale;
+            ax += aw + PROP_GAP_WIDTH as f32 * self.xscale * size_scale;
         }
 
         imp.r_set_color(None);
@@ -375,7 +386,7 @@ impl UiStatic {
         if style & UI_PULSE != 0 {
             self.draw_proportional_string2(imp, x, y, s, color, size_scale, self.charset_prop);
 
-            let alpha = 0.5 + 0.5 * (self.realtime as f32 / PULSE_DIVISOR).sin();
+            let alpha = 0.5 + 0.5 * ((self.realtime / PULSE_DIVISOR) as f32).sin();
             let drawcolor = [color[0], color[1], color[2], alpha];
             self.draw_proportional_string2(imp, x, y, s, drawcolor, size_scale, self.charset_prop_glow);
             return;
@@ -452,6 +463,7 @@ impl UiStatic {
     }
 
     /// `UI_DrawString2`.
+    #[allow(clippy::too_many_arguments)]
     fn draw_string2(&self, imp: &mut dyn UiImport, x: i32, y: i32, s: &str, color: Vec4, charw: i32, charh: i32) {
         if y < -charh {
             // offscreen
@@ -461,10 +473,10 @@ impl UiStatic {
         // draw the colored text
         imp.r_set_color(Some(color));
 
-        let mut ax = x as f32 * self.scale + self.bias;
-        let ay = y as f32 * self.scale;
-        let aw = charw as f32 * self.scale;
-        let ah = charh as f32 * self.scale;
+        let mut ax = x as f32 * self.xscale + self.bias;
+        let ay = y as f32 * self.yscale;
+        let aw = charw as f32 * self.xscale;
+        let ah = charh as f32 * self.yscale;
 
         let chars: Vec<char> = s.chars().collect();
         let mut i = 0;
@@ -507,7 +519,7 @@ impl UiStatic {
 
         let drawcolor = if style & UI_PULSE != 0 {
             let lowlight = [0.8 * color[0], 0.8 * color[1], 0.8 * color[2], 0.8 * color[3]];
-            ui_lerp_color(color, lowlight, 0.5 + 0.5 * (self.realtime as f32 / PULSE_DIVISOR).sin())
+            ui_lerp_color(color, lowlight, 0.5 + 0.5 * ((self.realtime / PULSE_DIVISOR) as f32).sin())
         } else {
             color
         };
@@ -655,7 +667,7 @@ pub fn ui_set_active_menu(ui: &mut Ui, imp: &mut dyn UiImport, menu: i32) -> Q3R
         // UIMENU_TEAM, UIMENU_POSTGAME and anything else
         _ => {
             if cfg!(debug_assertions) {
-                imp.print(&format!("UI_SetActiveMenu: bad enum {menu}\n"));
+                com_printf(imp, &format!("UI_SetActiveMenu: bad enum {menu}\n"));
             }
             Ok(())
         }
@@ -682,11 +694,13 @@ pub fn ui_key_event(ui: &mut Ui, imp: &mut dyn UiImport, key: i32, down: bool) -
 }
 
 /// `UI_MouseEvent`.
+/// ioq3 fix: include the widescreen margins in cursor motion.
 pub fn ui_mouse_event(ui: &mut Ui, imp: &mut dyn UiImport, dx: i32, dy: i32) -> Q3Result<()> {
     let Some(active) = ui.uis.activemenu else { return Ok(()) };
 
     // update mouse screen position
-    ui.uis.cursorx = (ui.uis.cursorx + dx).clamp(0, SCREEN_WIDTH);
+    let bias = (ui.uis.bias / ui.uis.xscale) as i32;
+    ui.uis.cursorx = (ui.uis.cursorx + dx).clamp(-bias, SCREEN_WIDTH + bias);
     ui.uis.cursory = (ui.uis.cursory + dy).clamp(0, SCREEN_HEIGHT);
     let (cx, cy) = (ui.uis.cursorx, ui.uis.cursory);
 
@@ -777,7 +791,10 @@ pub fn ui_cache_f(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
 }
 
 /// `UI_ConsoleCommand`.
-pub fn ui_console_command(ui: &mut Ui, imp: &mut dyn UiImport, _real_time: i32) -> Q3Result<bool> {
+/// ioq3 fix: synchronize menu time before running commands.
+pub fn ui_console_command(ui: &mut Ui, imp: &mut dyn UiImport, real_time: i32) -> Q3Result<bool> {
+    ui.uis.frametime = real_time - ui.uis.realtime;
+    ui.uis.realtime = real_time;
     let cmd = ui_argv(imp, 0);
 
     // ensure minimum menu data is available
@@ -832,8 +849,9 @@ pub fn ui_shutdown(_ui: &mut Ui, _imp: &mut dyn UiImport) -> Q3Result<()> {
 }
 
 /// `UI_Init`.
+/// ioq3 fix: use independent horizontal and vertical scales on narrow screens.
 pub fn ui_init(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
-    crate::main::ui_register_cvars(ui, imp)?;
+    crate::ui_main::ui_register_cvars(ui, imp)?;
 
     crate::gameinfo::ui_init_gameinfo(ui, imp)?;
 
@@ -842,9 +860,11 @@ pub fn ui_init(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     let (w, h) = (ui.uis.glconfig.vid_width, ui.uis.glconfig.vid_height);
 
     // for 640x480 virtualized screen
-    ui.uis.scale = (h as f64 * (1.0 / 480.0)) as f32;
+    ui.uis.xscale = (w as f64 / 640.0) as f32;
+    ui.uis.yscale = (h as f64 * (1.0 / 480.0)) as f32;
     if w * 480 > h * 640 {
         // wide screen
+        ui.uis.xscale = ui.uis.yscale;
         ui.uis.bias = (0.5 * (w as f64 - (h as f64 * (640.0 / 480.0)))) as f32;
     } else {
         // no wide screen
@@ -868,7 +888,7 @@ pub fn ui_refresh(ui: &mut Ui, imp: &mut dyn UiImport, realtime: i32) -> Q3Resul
         return Ok(());
     }
 
-    crate::main::ui_update_cvars(ui, imp)?;
+    crate::ui_main::ui_update_cvars(ui, imp)?;
 
     if let Some(active) = ui.uis.activemenu {
         let m = &ui.menus[active];

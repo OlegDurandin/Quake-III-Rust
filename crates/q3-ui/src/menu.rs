@@ -158,6 +158,7 @@ fn ui_team_arena_exists(imp: &mut dyn UiImport) -> bool {
     list.chunks(2).any(|pair| eq_nocase(&pair[0], "missionpack"))
 }
 
+/// ioq3 fix: restrict mod entries to full-game menus.
 /// `UI_MainMenu`: the main menu only comes up when not in a game, so make
 /// sure that the attract loop server is down and that local cinematics are
 /// killed.
@@ -207,10 +208,12 @@ pub fn ui_main_menu(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
         (ID_DEMOS, "DEMOS"),
         (ID_CINEMATICS, "CINEMATICS"),
     ];
-    if ui_team_arena_exists(imp) {
+    if !ui.uis.demoversion && ui_team_arena_exists(imp) {
         entries.push((ID_TEAMARENA, "TEAM ARENA"));
     }
-    entries.push((ID_MODS, "MODS"));
+    if !ui.uis.demoversion {
+        entries.push((ID_MODS, "MODS"));
+    }
     entries.push((ID_EXIT, "EXIT"));
 
     let mut y = 134;
