@@ -76,6 +76,7 @@ pub struct Game {
     pub ai_chat: crate::ai_chat::State,
     pub ai_cmd: crate::ai_cmd::State,
     pub ai_team: crate::ai_team::State,
+    pub mem: crate::mem::State,
 }
 
 impl Default for Game {
@@ -119,6 +120,7 @@ impl Game {
             ai_chat: Default::default(),
             ai_cmd: Default::default(),
             ai_team: Default::default(),
+            mem: Default::default(),
         }
     }
 
@@ -140,23 +142,28 @@ impl Game {
         self.ents[n].client
     }
 
-    /// `srand` (bg_lib.c).
+    /// `srand` (bg_lib.c): `randSeed = seed`. C takes an `unsigned`; the
+    /// bits are those of the `int` the engine passes to `G_InitGame`.
     pub fn srand(&mut self, seed: i32) {
         self.rand_seed = seed;
     }
 
-    /// `rand` as the QVM's bg_lib.c computes it: `0..=0x7fff`.
+    /// `rand` as the QVM's bg_lib.c computes it: `randSeed = 69069 *
+    /// randSeed + 1; return randSeed & 0x7fff` in 32-bit wrapping
+    /// arithmetic: `0..=0x7fff`.
     pub fn rand(&mut self) -> i32 {
         self.rand_seed = self.rand_seed.wrapping_mul(69069).wrapping_add(1);
         self.rand_seed & 0x7fff
     }
 
-    /// `random()` (g_local.h macro): `0.0..=1.0`.
+    /// `random()` (q_shared.h macro, `(rand() & 0x7fff) / (float)0x7fff`):
+    /// `0.0..=1.0`.
     pub fn random(&mut self) -> f32 {
         (self.rand() & 0x7fff) as f32 / 0x7fff as f32
     }
 
-    /// `crandom()`: `-1.0..=1.0`.
+    /// `crandom()` (q_shared.h macro, `2.0 * (random() - 0.5)`; the QVM
+    /// computes `double` as `float`): `-1.0..=1.0`.
     pub fn crandom(&mut self) -> f32 {
         2.0 * (self.random() - 0.5)
     }
@@ -173,6 +180,11 @@ mod tests {
         // randSeed = 69069 * 0 + 1 = 1; then 69070; ...
         assert_eq!(g.rand(), 1);
         assert_eq!(g.rand(), 69070 & 0x7fff);
+        // negative and overflowing seeds wrap like the QVM's 32-bit ints
+        g.srand(-1);
+        assert_eq!(g.rand(), (-69069i32 + 1) & 0x7fff);
+        g.srand(0x7fff_ffff);
+        assert_eq!(g.rand(), 0x7fff_ffffi32.wrapping_mul(69069).wrapping_add(1) & 0x7fff);
         let r = g.random();
         assert!((0.0..=1.0).contains(&r));
     }

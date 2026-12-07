@@ -1,6 +1,8 @@
 //! Misc utility functions for the game module (port of
 //! `code/game/g_utils.c`).
 
+#![allow(clippy::needless_range_loop)] // C index loops, kept for 1:1 reading
+
 use q3_bg::{CS_MODELS, CS_SHADERSTATE, CS_SOUNDS, ET_EVENTS, EV_EVENT_BIT1, EV_EVENT_BITS, EV_GENERAL_SOUND, MOD_TELEFRAG};
 use q3_shared::math::{Vec3, PITCH, YAW, angle_vectors};
 use q3_shared::state::tr_type;
@@ -203,6 +205,14 @@ pub fn g_use_targets(g: &mut Game, imp: &mut dyn GameImport, ent: Option<usize>,
     Ok(())
 }
 
+/// `tv` (TempVector): a convenience for making temporary vectors for
+/// function calls. C rotates through 8 static vectors; a `Vec3` is a
+/// value here.
+#[allow(dead_code)] // unused in C as well
+pub fn tv(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
 /// `vtos`: `(x y z)` with the components truncated to integers.
 pub fn vtos(v: Vec3) -> String {
     format!("({} {} {})", v[0] as i32, v[1] as i32, v[2] as i32)
@@ -281,13 +291,16 @@ pub fn g_spawn(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<usize> {
             g_init_gentity(g, imp, i);
             return Ok(i);
         }
-        if i != MAX_GENTITIES {
+        // ioq3 fix: test num_entities (C tested `i != MAX_GENTITIES`,
+        // which never held, so it always retried with force)
+        if g.level.num_entities < ENTITYNUM_MAX_NORMAL as usize {
             break;
         }
     }
-    if i == ENTITYNUM_MAX_NORMAL as usize {
+    if g.level.num_entities == ENTITYNUM_MAX_NORMAL as usize {
         for (n, e) in g.ents.iter().enumerate() {
-            imp.print(&format!("{n:4}: {}\n", e.classname));
+            let classname = if e.classname.is_empty() { "(null)" } else { e.classname.as_str() };
+            crate::main::g_printf(imp, &format!("{n:4}: {classname}\n"));
         }
         return Err(imp.error("G_Spawn: no free entities"));
     }
@@ -303,7 +316,13 @@ pub fn g_spawn(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<usize> {
 }
 
 /// `G_EntitiesFree`.
+///
+/// ioq3 fix: true while a new slot can still be opened.
 pub fn g_entities_free(g: &Game) -> bool {
+    if g.level.num_entities < ENTITYNUM_MAX_NORMAL as usize {
+        // can open a new slot if needed
+        return true;
+    }
     (MAX_CLIENTS..g.level.num_entities).any(|i| !g.ents[i].inuse)
 }
 
@@ -424,6 +443,7 @@ pub fn g_set_origin(imp: &mut dyn GameImport, ent: usize, origin: Vec3) {
 
 /// `DebugLine`: debug polygons only work when running a local game with
 /// `r_debugSurface 2`.
+#[allow(dead_code)] // unused in C as well
 pub fn debug_line(imp: &mut dyn GameImport, start: Vec3, end: Vec3, color: i32) -> i32 {
     let up = Vec3::new(0.0, 0.0, 1.0);
     let mut points = [start, start, end, end];

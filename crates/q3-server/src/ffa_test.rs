@@ -448,7 +448,10 @@ fn grenade_bounces_then_explodes_on_fuse() -> q3_common::error::Q3Result<()> {
 fn q3ctf1_native_flag_recovery_and_capturelimit() -> q3_common::error::Q3Result<()> {
     with_mode("q3ctf1", "1", "4", |ctx| {
         for (i, team) in ["red", "blue"].into_iter().enumerate() {
-            assert_eq!(ctx.sv.native_player_state(i).unwrap().pm_type, PM_SPECTATOR);
+            // ClientSpawn's ClientThink sees the zeroed usercmd of
+            // client_enter_world(.., None) and returns before SpectatorThink
+            // (as in C), so check the team rather than pm_type
+            assert_eq!(ctx.sv.native_player_state(i).unwrap().persistant[PERS_TEAM], TEAM_SPECTATOR);
             ctx.execute_client_command(i, &format!("team {team}"), true)?;
         }
         let red = ctx.sv.native_player_state(0).unwrap().origin;
@@ -526,8 +529,10 @@ fn q3ctf1_native_flag_recovery_and_capturelimit() -> q3_common::error::Q3Result<
         );
         touch(ctx, 0, red_base)?;
         let p = ctx.sv.native_player_state(0).unwrap().persistant;
-        assert_eq!(p[PERS_ASSIST_COUNT], 1);
-        assert_eq!((p[PERS_CAPTURES], p[PERS_SCORE]), (1, before + 7));
+        // ioq3 fix in Team_TouchOurFlag: the capturer gets no assist bonus
+        // for his own return (retail: assist 1, score before + 7)
+        assert_eq!(p[PERS_ASSIST_COUNT], 0);
+        assert_eq!((p[PERS_CAPTURES], p[PERS_SCORE]), (1, before + 6));
         assert_eq!(ctx.sv.sv.configstrings[CS_FLAGSTATUS], "00");
         assert_eq!(ctx.sv.sv.configstrings[CS_SCORES1], "1");
         assert_eq!(ctx.sv.sv.configstrings[CS_SCORES2], "0");
@@ -545,7 +550,8 @@ fn native_team_votes_and_sessions_survive_map_change() -> q3_common::error::Q3Re
         ctx.execute_client_command(0, "team red", true)?;
         ctx.execute_client_command(1, "team red", true)?;
         ctx.execute_client_command(0, "callvote fraglimit 12", true)?;
-        assert_eq!(ctx.sv.sv.configstrings[CS_VOTE_STRING], "fraglimit 12");
+        // Cmd_CallVote_f quotes the value: `"%s \"%s\""`
+        assert_eq!(ctx.sv.sv.configstrings[CS_VOTE_STRING], "fraglimit \"12\"");
         ctx.execute_client_command(0, "vote yes", true)?;
         assert_eq!(ctx.sv.sv.configstrings[CS_VOTE_YES], "1");
         ctx.execute_client_command(1, "vote yes", true)?;
@@ -583,6 +589,10 @@ fn native_spectator_follows_and_rejoins_without_inheriting_score() -> q3_common:
         assert_ne!(observed.pm_flags & PMF_FOLLOW, 0);
         assert_eq!(observed.client_num, 0);
         assert_eq!(observed.persistant[PERS_SCORE], 4);
+        // Cmd_Team_f allows one team switch per 5 seconds
+        for _ in 0..100 {
+            ctx.frame(50)?;
+        }
         ctx.execute_client_command(1, "team free", true)?;
         ctx.frame(50)?;
         let joined = ctx.sv.native_player_state(1).unwrap();
@@ -713,12 +723,19 @@ fn native_tournament_promotes_waiting_spectator() -> q3_common::error::Q3Result<
     with_mode("q3tourney3", "3", "1", |ctx| {
         assert!(ctx.game_client_connect(2, true, false)?.is_none());
         ctx.client_enter_world(2, None)?;
-        assert_eq!(ctx.sv.native_player_state(2).unwrap().pm_type, PM_SPECTATOR);
+        // pm_type stays unset until the first usercmd (as in C): check the team
+        assert_eq!(ctx.sv.native_player_state(2).unwrap().persistant[PERS_TEAM], TEAM_SPECTATOR);
         ctx.execute_client_command(2, "team free", true)?;
-        assert_eq!(ctx.sv.native_player_state(2).unwrap().pm_type, PM_SPECTATOR);
+        assert_eq!(ctx.sv.native_player_state(2).unwrap().persistant[PERS_TEAM], TEAM_SPECTATOR);
         ctx.frame(50)?;
         ctx.execute_client_command(1, "team spectator", true)?;
         ctx.frame(50)?;
+        // SpectatorThink sets PM_SPECTATOR on the next usercmd
+        let cmd = UserCmd {
+            server_time: ctx.sv.time,
+            ..Default::default()
+        };
+        ctx.client_think(1, &cmd)?;
         assert_eq!(ctx.sv.native_player_state(2).unwrap().pm_type, PM_NORMAL);
         assert_eq!(ctx.sv.native_player_state(1).unwrap().pm_type, PM_SPECTATOR);
         Ok(())
@@ -742,6 +759,25 @@ fn native_tdm_frag_counts_for_team() -> q3_common::error::Q3Result<()> {
     })
 }
 
+/// Runs the console commands the game queued (`trap_SendConsoleCommand`):
+/// server operator commands, else game console commands (`Cbuf_Execute`).
+fn run_console_commands(ctx: &mut crate::Ctx<'_>) -> q3_common::error::Q3Result<()> {
+    while let Some(line) = ctx.com.cbuf.next_line() {
+        ctx.com.tokenize(&line);
+        let name = ctx.com.args.argv(0).to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        if !ctx.execute_operator_command(&name)? {
+            ctx.game_command()?;
+        }
+    }
+    Ok(())
+}
+
+/// As in C, `G_CheckMinimumPlayers` adds bots with an `addbot random`
+/// console command and removes them with `clientkick`, so the test runs
+/// the command buffer between frames.
 #[test]
 fn minimum_players_fills_an_empty_slot_then_yields_to_humans() -> q3_common::error::Q3Result<()> {
     with_match("q3dm17", "8", |ctx| {
@@ -749,6 +785,7 @@ fn minimum_players_fills_an_empty_slot_then_yields_to_humans() -> q3_common::err
         ctx.com.cvars.set("bot_minplayers", "2");
         for _ in 0..210 {
             ctx.frame(50)?;
+            run_console_commands(ctx)?;
         }
         assert_ne!(
             ctx.sv.sv.game_data.native.as_ref().unwrap().entities[2].r.sv_flags & q3_shared::game::SVF_BOT,
@@ -757,6 +794,7 @@ fn minimum_players_fills_an_empty_slot_then_yields_to_humans() -> q3_common::err
         ctx.execute_client_command(1, "team free", true)?;
         for _ in 0..210 {
             ctx.frame(50)?;
+            run_console_commands(ctx)?;
         }
         assert_eq!(
             ctx.sv.sv.game_data.native.as_ref().unwrap().entities[2].r.sv_flags & q3_shared::game::SVF_BOT,

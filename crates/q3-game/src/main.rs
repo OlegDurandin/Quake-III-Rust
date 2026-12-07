@@ -2,6 +2,8 @@
 //! votes (port of `code/game/g_main.c`); `vmMain` is the
 //! [`GameExport`] impl of [`Game`].
 
+#![allow(clippy::needless_range_loop)] // C index loops, kept for 1:1 reading
+
 use q3_bg::*;
 use q3_common::cvar::flags::*;
 use q3_common::fs::FsMode;
@@ -132,7 +134,8 @@ pub static GAME_CVAR_TABLE: &[CvarTableEntry] = &[
         false,
     ),
     cv(Some(|c| &mut c.g_warmup), "g_warmup", "20", ARCHIVE, true),
-    cv(Some(|c| &mut c.g_do_warmup), "g_doWarmup", "0", 0, true),
+    // ioq3 fix: archived like g_warmup
+    cv(Some(|c| &mut c.g_do_warmup), "g_doWarmup", "0", ARCHIVE, true),
     cv(Some(|c| &mut c.g_log), "g_log", "games.log", ARCHIVE, false),
     cv(Some(|c| &mut c.g_log_sync), "g_logSync", "0", ARCHIVE, false),
     cv(Some(|c| &mut c.g_password), "g_password", "", USERINFO, false),
@@ -169,9 +172,15 @@ pub static GAME_CVAR_TABLE: &[CvarTableEntry] = &[
     cv(Some(|c| &mut c.g_rankings), "g_rankings", "0", 0, false),
 ];
 
-/// `G_Printf`.
+/// `G_Printf`: C formats into a 1024 byte buffer.
 pub fn g_printf(imp: &mut dyn GameImport, msg: &str) {
-    imp.print(msg);
+    imp.print(q3_shared::strings::truncate(msg, 1023));
+}
+
+/// `G_Error`: `return Err(g_error(imp, msg))`. C formats into a 1024
+/// byte buffer and calls `trap_Error`, which doesn't return.
+pub fn g_error(imp: &mut dyn GameImport, msg: &str) -> q3_common::error::ComError {
+    imp.error(q3_shared::strings::truncate(msg, 1023))
 }
 
 /// `G_FindTeams`: chain together all entities with a matching team field.
@@ -180,10 +189,12 @@ pub fn g_printf(imp: &mut dyn GameImport, msg: &str) {
 /// All but the first will have the `FL_TEAMSLAVE` flag set and teammaster
 /// field set; all but the last will have the teamchain field set to the
 /// next one.
+///
+/// ioq3 fix: starts at `MAX_CLIENTS`, client slots never have a team.
 pub fn g_find_teams(g: &mut Game, imp: &mut dyn GameImport) {
     let mut c = 0;
     let mut c2 = 0;
-    for i in 1..g.level.num_entities {
+    for i in MAX_CLIENTS..g.level.num_entities {
         let e = &g.ents[i];
         if !e.inuse || e.flags & FL_TEAMSLAVE != 0 {
             continue;
@@ -212,13 +223,14 @@ pub fn g_find_teams(g: &mut Game, imp: &mut dyn GameImport) {
         }
     }
 
-    imp.print(&format!("{c} teams with {c2} entities\n"));
+    g_printf(imp, &format!("{c} teams with {c2} entities\n"));
 }
 
 /// `G_RemapTeamShaders`: MISSIONPACK only, nothing in retail.
 pub fn g_remap_team_shaders(_g: &mut Game, _imp: &mut dyn GameImport) {}
 
-/// `G_RegisterCvars`.
+/// `G_RegisterCvars`. (No retail cvar has `teamShader`, so
+/// `G_RemapTeamShaders` isn't triggered here.)
 pub fn g_register_cvars(g: &mut Game, imp: &mut dyn GameImport) {
     g.cvar_mod_counts = vec![0; GAME_CVAR_TABLE.len()];
     for (i, cv) in GAME_CVAR_TABLE.iter().enumerate() {
@@ -234,7 +246,7 @@ pub fn g_register_cvars(g: &mut Game, imp: &mut dyn GameImport) {
 
     // check some things
     if g.cv.g_gametype.integer < 0 || g.cv.g_gametype.integer >= GT_MAX_GAME_TYPE {
-        imp.print(&format!(
+        g_printf(imp, &format!(
             "g_gametype {} is out of range, defaulting to 0\n",
             g.cv.g_gametype.integer
         ));
@@ -265,6 +277,10 @@ pub fn g_update_cvars(g: &mut Game, imp: &mut dyn GameImport) {
 }
 
 /// `G_InitGame`.
+///
+/// ioq3 fixes: the client slots are named `clientslot` (`g_listEntity`,
+/// `entitylist`), and `CS_INTERMISSION` is cleared, so a `map_restart`
+/// right after `LogExit` doesn't leave the clients muted.
 pub fn g_init_game(
     g: &mut Game,
     imp: &mut dyn GameImport,
@@ -272,9 +288,9 @@ pub fn g_init_game(
     random_seed: i32,
     restart: bool,
 ) -> Q3Result<()> {
-    imp.print("------- Game Initialization -------\n");
-    imp.print(&format!("gamename: {GAMEVERSION}\n"));
-    imp.print(&format!("gamedate: {GAMEDATE}\n"));
+    g_printf(imp, "------- Game Initialization -------\n");
+    g_printf(imp, &format!("gamename: {GAMEVERSION}\n"));
+    g_printf(imp, &format!("gamedate: {GAMEDATE}\n"));
 
     g.srand(random_seed);
 
@@ -282,7 +298,7 @@ pub fn g_init_game(
 
     crate::svcmds::g_process_ip_bans(g, imp);
 
-    // G_InitMemory: nothing to do
+    crate::mem::g_init_memory(g);
 
     // set some level globals
     g.level = LevelLocals {
@@ -302,14 +318,14 @@ pub fn g_init_game(
         let (f, _) = imp.fs_fopen_file(&g.cv.g_log.string, mode);
         g.level.log_file = f;
         if f == 0 {
-            imp.print(&format!("WARNING: Couldn't open logfile: {}\n", g.cv.g_log.string));
+            g_printf(imp, &format!("WARNING: Couldn't open logfile: {}\n", g.cv.g_log.string));
         } else {
             let serverinfo = imp.get_serverinfo();
             g_log_printf(g, imp, "------------------------------------------------------------\n");
             g_log_printf(g, imp, &format!("InitGame: {serverinfo}\n"));
         }
     } else {
-        imp.print("Not logging to disk.\n");
+        g_printf(imp, "Not logging to disk.\n");
     }
 
     crate::session::g_init_world_session(g, imp);
@@ -326,6 +342,11 @@ pub fn g_init_game(
         g.ents[i].client = Some(i);
     }
 
+    // ioq3 fix: name the client slots
+    for i in 0..MAX_CLIENTS {
+        g.ents[i].classname = "clientslot".to_owned();
+    }
+
     // always leave room for the max number of clients, even if they aren't
     // all used, so numbers inside that range are NEVER anything but clients
     g.level.num_entities = MAX_CLIENTS;
@@ -339,7 +360,6 @@ pub fn g_init_game(
     crate::items::clear_registered_items(g, imp)?;
 
     // parse the key/value pairs and spawn gentities
-    crate::team::team_init_game(g, imp);
     crate::spawn::g_spawn_entities_from_string(g, imp)?;
 
     // general initialization
@@ -352,7 +372,7 @@ pub fn g_init_game(
 
     crate::items::save_registered_items(g, imp);
 
-    imp.print("-----------------------------------\n");
+    g_printf(imp, "-----------------------------------\n");
 
     if g.cv.g_gametype.integer == GT_SINGLE_PLAYER || imp.cvar_variable_integer_value("com_buildScript") != 0 {
         g_model_index(imp, SP_PODIUM_MODEL)?;
@@ -367,12 +387,15 @@ pub fn g_init_game(
     }
 
     g_remap_team_shaders(g, imp);
+
+    // ioq3 fix: clear a stale intermission
+    imp.set_configstring(CS_INTERMISSION, "");
     Ok(())
 }
 
 /// `G_ShutdownGame`.
 pub fn g_shutdown_game(g: &mut Game, imp: &mut dyn GameImport, restart: bool) -> Q3Result<()> {
-    imp.print("==== ShutdownGame ====\n");
+    g_printf(imp, "==== ShutdownGame ====\n");
 
     if g.level.log_file != 0 {
         g_log_printf(g, imp, "ShutdownGame:\n");
@@ -446,6 +469,7 @@ pub fn remove_tournament_loser(g: &mut Game, imp: &mut dyn GameImport) -> Q3Resu
 }
 
 /// `RemoveTournamentWinner`.
+#[allow(dead_code)] // unused in C as well
 pub fn remove_tournament_winner(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
     if g.level.num_playing_clients != 2 {
         return Ok(());
@@ -685,11 +709,11 @@ pub fn find_intermission_point(g: &mut Game, imp: &mut dyn GameImport) -> Q3Resu
             g.level.intermission_origin = s.origin;
             g.level.intermission_angle = s.angles;
             // if it has a target, look towards it
-            if let Some(target) = g.ents[ent].target.clone() {
-                if let Some(t) = g_pick_target(g, imp, Some(&target)) {
-                    let dir = imp.gentity(t).s.origin - g.level.intermission_origin;
-                    g.level.intermission_angle = vec_to_angles(dir);
-                }
+            if let Some(target) = g.ents[ent].target.clone()
+                && let Some(t) = g_pick_target(g, imp, Some(&target))
+            {
+                let dir = imp.gentity(t).s.origin - g.level.intermission_origin;
+                g.level.intermission_angle = vec_to_angles(dir);
             }
         }
     }
@@ -697,6 +721,10 @@ pub fn find_intermission_point(g: &mut Game, imp: &mut dyn GameImport) -> Q3Resu
 }
 
 /// `BeginIntermission`.
+///
+/// ioq3 fix: the clients are moved to the intermission point before the
+/// single player podium is built, so the podium models copy the players'
+/// intermission state.
 pub fn begin_intermission(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
     if g.level.intermissiontime != 0 {
         return Ok(()); // already active
@@ -710,12 +738,6 @@ pub fn begin_intermission(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()
     g.level.intermissiontime = g.level.time;
     find_intermission_point(g, imp)?;
 
-    // if single player game
-    if g.cv.g_gametype.integer == GT_SINGLE_PLAYER {
-        crate::arenas::update_tournament_info(g, imp);
-        crate::arenas::spawn_models_on_victory_pads(g, imp)?;
-    }
-
     // move all clients to the intermission point
     for i in 0..g.level.maxclients {
         if !g.ents[i].inuse {
@@ -728,13 +750,29 @@ pub fn begin_intermission(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()
         move_client_to_intermission(g, imp, i);
     }
 
+    // if single player game
+    if g.cv.g_gametype.integer == GT_SINGLE_PLAYER {
+        crate::arenas::update_tournament_info(g, imp)?;
+        crate::arenas::spawn_models_on_victory_pads(g, imp)?;
+    }
+
     // send the current scoring to all clients
     send_scoreboard_message_to_all_clients(g, imp);
     Ok(())
 }
 
+/// `g_maxclients.integer` as a client loop bound (C indexes
+/// `level.clients` with it directly).
+fn g_maxclients(g: &Game) -> usize {
+    g.cv.g_maxclients.integer.clamp(0, MAX_CLIENTS as i32) as usize
+}
+
 /// `ExitLevel`: when the intermission has been exited, the server is
 /// either killed or moved to a new level based on the "nextmap" cvar.
+///
+/// ioq3 fix: when `nextmap` is `map_restart 0` (the single map default of
+/// the ui) and a `d1` map rotation exists, start the rotation instead of
+/// restarting the same map forever.
 pub fn exit_level(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
     // bot interbreeding
     crate::ai_main::bot_interbreed_end_match(g, imp);
@@ -752,27 +790,35 @@ pub fn exit_level(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
         return Ok(());
     }
 
-    imp.send_console_command(ExecWhen::Append, "vstr nextmap\n");
+    let nextmap = imp.cvar_variable_string("nextmap");
+    let d1 = imp.cvar_variable_string("d1");
+
+    if nextmap.eq_ignore_ascii_case("map_restart 0") && !d1.is_empty() {
+        imp.cvar_set("nextmap", "vstr d2");
+        imp.send_console_command(ExecWhen::Append, "vstr d1\n");
+    } else {
+        imp.send_console_command(ExecWhen::Append, "vstr nextmap\n");
+    }
+
     g.level.changemap = None;
     g.level.intermissiontime = 0;
 
     // reset all the scores so we don't enter the intermission again
     g.level.team_scores[TEAM_RED as usize] = 0;
     g.level.team_scores[TEAM_BLUE as usize] = 0;
-    let maxclients = g.level.maxclients;
-    for i in 0..maxclients {
+    for i in 0..g_maxclients(g) {
         if g.clients[i].pers.connected != ClientConnected::Connected {
             continue;
         }
         imp.player_state_mut(i).persistant[PERS_SCORE] = 0;
     }
 
-    // we need to do this here before chaning to CON_CONNECTING
+    // we need to do this here before changing to CON_CONNECTING
     crate::session::g_write_session_data(g, imp);
 
     // change all client states to connecting, so the early players into the
     // next level will know the others aren't done reconnecting
-    for i in 0..maxclients {
+    for i in 0..g_maxclients(g) {
         if g.clients[i].pers.connected == ClientConnected::Connected {
             g.clients[i].pers.connected = ClientConnected::Connecting;
         }
@@ -782,19 +828,22 @@ pub fn exit_level(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
 
 /// `G_LogPrintf`: print to the logfile with a time stamp if it is open
 /// (and to the console on a dedicated server).
+///
+/// ioq3 fix: the time stamp counts from the start of the level
+/// (`level.startTime`), not from server start.
 pub fn g_log_printf(g: &Game, imp: &mut dyn GameImport, text: &str) {
-    let mut sec = g.level.time / 1000;
+    let mut sec = (g.level.time - g.level.start_time) / 1000;
     let min = sec / 60;
     sec -= min * 60;
     let tens = sec / 10;
     sec -= tens * 10;
 
-    // C formats into a 1024 byte buffer
+    // C formats into a 1024 byte buffer after the 7 character stamp
     let text = q3_shared::strings::truncate(text, 1024 - 8);
     let string = format!("{min:3}:{tens}{sec} {text}");
 
     if g.cv.g_dedicated.integer != 0 {
-        imp.print(text);
+        g_printf(imp, text);
     }
 
     if g.level.log_file == 0 {
@@ -831,12 +880,18 @@ pub fn log_exit(g: &mut Game, imp: &mut dyn GameImport, string: &str) {
     for i in 0..num_sorted {
         let ci = g.level.sorted_clients[i];
         let cl = &g.clients[ci];
-        if cl.sess.session_team == TEAM_SPECTATOR || cl.pers.connected == ClientConnected::Connecting {
+
+        if cl.sess.session_team == TEAM_SPECTATOR {
             continue;
         }
+        if cl.pers.connected == ClientConnected::Connecting {
+            continue;
+        }
+
         let ps = imp.player_state(ci);
-        let ping = ps.ping.min(999);
+        let ping = if ps.ping < 999 { ps.ping } else { 999 };
         let score = ps.persistant[PERS_SCORE];
+
         let line = format!("score: {score}  ping: {ping}  client: {ci} {}\n", cl.pers.netname);
         g_log_printf(g, imp, &line);
     }
@@ -846,6 +901,10 @@ pub fn log_exit(g: &mut Game, imp: &mut dyn GameImport, string: &str) {
 /// minimum of 5 seconds. If all players wish to continue, the level will
 /// then exit; if one or more players have not acknowledged the continue,
 /// the game will wait 10 seconds before going on.
+///
+/// ioq3 fixes: bots are recognized by their own entity (C used
+/// `ps.clientNum`, the followed player for spectators), and with only bots
+/// connected the level exits after the delay instead of waiting forever.
 pub fn check_intermission_exit(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
     if g.cv.g_gametype.integer == GT_SINGLE_PLAYER {
         return Ok(());
@@ -855,17 +914,17 @@ pub fn check_intermission_exit(g: &mut Game, imp: &mut dyn GameImport) -> Q3Resu
     let mut ready = 0;
     let mut not_ready = 0;
     let mut ready_mask = 0;
-    let maxclients = g.level.maxclients;
-    for i in 0..maxclients {
+    let mut player_count = 0;
+    for i in 0..g_maxclients(g) {
         let cl = &g.clients[i];
         if cl.pers.connected != ClientConnected::Connected {
             continue;
         }
-        let num = imp.player_state(i).client_num;
-        if usize::try_from(num).is_ok_and(|n| n < MAX_GENTITIES && imp.gentity(n).r.sv_flags & SVF_BOT != 0) {
+        if imp.gentity(i).r.sv_flags & SVF_BOT != 0 {
             continue;
         }
 
+        player_count += 1;
         if cl.ready_to_exit {
             ready += 1;
             if i < 16 {
@@ -878,7 +937,7 @@ pub fn check_intermission_exit(g: &mut Game, imp: &mut dyn GameImport) -> Q3Resu
 
     // copy the readyMask to each player's stats so it can be displayed on
     // the scoreboard
-    for i in 0..maxclients {
+    for i in 0..g_maxclients(g) {
         if g.clients[i].pers.connected != ClientConnected::Connected {
             continue;
         }
@@ -890,15 +949,18 @@ pub fn check_intermission_exit(g: &mut Game, imp: &mut dyn GameImport) -> Q3Resu
         return Ok(());
     }
 
-    // if nobody wants to go, clear timer
-    if ready == 0 {
-        g.level.ready_to_exit = false;
-        return Ok(());
-    }
+    // only test ready status when there are real players present
+    if player_count > 0 {
+        // if nobody wants to go, clear timer
+        if ready == 0 {
+            g.level.ready_to_exit = false;
+            return Ok(());
+        }
 
-    // if everyone wants to go, go now
-    if not_ready == 0 {
-        return exit_level(g, imp);
+        // if everyone wants to go, go now
+        if not_ready == 0 {
+            return exit_level(g, imp);
+        }
     }
 
     // the first person to ready starts the ten second timeout
@@ -934,6 +996,11 @@ pub fn score_is_tied(g: &Game, imp: &dyn GameImport) -> bool {
 /// `CheckExitRules`: there will be a delay between the time the exit is
 /// qualified for and the time everyone is moved to the intermission spot,
 /// so you can see the last frag.
+///
+/// ioq3 fixes: out of range `timelimit` (negative or overflowing the msec
+/// product), `fraglimit` and `capturelimit` are reset to 0, and the
+/// fraglimit applies with fewer than two players too (a lone player
+/// against no one still ends the match).
 pub fn check_exit_rules(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
     // if at the intermission, wait for all non-bots to signal ready, then
     // go to next level
@@ -955,20 +1022,35 @@ pub fn check_exit_rules(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> 
         return Ok(());
     }
 
-    if g.cv.g_timelimit.integer != 0 && g.level.warmup_time == 0 {
-        if g.level.time - g.level.start_time >= g.cv.g_timelimit.integer.wrapping_mul(60000) {
-            imp.send_server_command(None, "print \"Timelimit hit.\n\"");
-            log_exit(g, imp, "Timelimit hit.");
-            return Ok(());
-        }
+    if g.cv.g_timelimit.integer < 0 || g.cv.g_timelimit.integer > i32::MAX / 60000 {
+        g_printf(
+            imp,
+            &format!("timelimit {} is out of range, defaulting to 0\n", g.cv.g_timelimit.integer),
+        );
+        imp.cvar_set("timelimit", "0");
+        imp.cvar_update(&mut g.cv.g_timelimit);
     }
 
-    if g.level.num_playing_clients < 2 {
+    if g.cv.g_timelimit.integer != 0
+        && g.level.warmup_time == 0
+        && g.level.time - g.level.start_time >= g.cv.g_timelimit.integer * 60000
+    {
+        imp.send_server_command(None, "print \"Timelimit hit.\n\"");
+        log_exit(g, imp, "Timelimit hit.");
         return Ok(());
     }
 
-    let fraglimit = g.cv.g_fraglimit.integer;
-    if g.cv.g_gametype.integer < GT_CTF && fraglimit != 0 {
+    if g.cv.g_fraglimit.integer < 0 {
+        g_printf(
+            imp,
+            &format!("fraglimit {} is out of range, defaulting to 0\n", g.cv.g_fraglimit.integer),
+        );
+        imp.cvar_set("fraglimit", "0");
+        imp.cvar_update(&mut g.cv.g_fraglimit);
+    }
+
+    if g.cv.g_gametype.integer < GT_CTF && g.cv.g_fraglimit.integer != 0 {
+        let fraglimit = g.cv.g_fraglimit.integer;
         if g.level.team_scores[TEAM_RED as usize] >= fraglimit {
             imp.send_server_command(None, "print \"Red hit the fraglimit.\n\"");
             log_exit(g, imp, "Fraglimit hit.");
@@ -981,11 +1063,15 @@ pub fn check_exit_rules(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> 
             return Ok(());
         }
 
-        for i in 0..g.level.maxclients {
+        for i in 0..g_maxclients(g) {
             let cl = &g.clients[i];
-            if cl.pers.connected != ClientConnected::Connected || cl.sess.session_team != TEAM_FREE {
+            if cl.pers.connected != ClientConnected::Connected {
                 continue;
             }
+            if cl.sess.session_team != TEAM_FREE {
+                continue;
+            }
+
             if imp.player_state(i).persistant[PERS_SCORE] >= fraglimit {
                 let netname = cl.pers.netname.clone();
                 log_exit(g, imp, "Fraglimit hit.");
@@ -998,8 +1084,17 @@ pub fn check_exit_rules(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> 
         }
     }
 
-    let capturelimit = g.cv.g_capturelimit.integer;
-    if g.cv.g_gametype.integer >= GT_CTF && capturelimit != 0 {
+    if g.cv.g_capturelimit.integer < 0 {
+        g_printf(
+            imp,
+            &format!("capturelimit {} is out of range, defaulting to 0\n", g.cv.g_capturelimit.integer),
+        );
+        imp.cvar_set("capturelimit", "0");
+        imp.cvar_update(&mut g.cv.g_capturelimit);
+    }
+
+    if g.cv.g_gametype.integer >= GT_CTF && g.cv.g_capturelimit.integer != 0 {
+        let capturelimit = g.cv.g_capturelimit.integer;
         if g.level.team_scores[TEAM_RED as usize] >= capturelimit {
             imp.send_server_command(None, "print \"Red hit the capturelimit.\n\"");
             log_exit(g, imp, "Capturelimit hit.");
@@ -1018,40 +1113,12 @@ pub fn check_exit_rules(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> 
 // ========================================================================
 // FUNCTIONS CALLED EVERY FRAME
 
-/// The warmup countdown shared by both branches of `CheckTournament`.
-/// True when the caller should return.
-fn warmup_countdown(g: &mut Game, imp: &mut dyn GameImport) -> bool {
-    if g.level.warmup_time == 0 {
-        return true;
-    }
-
-    // if the warmup is changed at the console, restart it
-    if g.cv.g_warmup.modification_count != g.level.warmup_modification_count {
-        g.level.warmup_modification_count = g.cv.g_warmup.modification_count;
-        g.level.warmup_time = -1;
-    }
-
-    // if all players have arrived, start the countdown
-    if g.level.warmup_time < 0 {
-        // fudge by -1 to account for extra delays
-        g.level.warmup_time = g.level.time + (g.cv.g_warmup.integer - 1) * 1000;
-        imp.set_configstring(CS_WARMUP, &g.level.warmup_time.to_string());
-        return true;
-    }
-
-    // if the warmup time has counted down, restart
-    if g.level.time > g.level.warmup_time {
-        g.level.warmup_time += 10000;
-        imp.cvar_set("g_restarted", "1");
-        imp.send_console_command(ExecWhen::Append, "map_restart 0\n");
-        g.level.restarted = true;
-        return true;
-    }
-    false
-}
-
 /// `CheckTournament`: once a frame, check for changes in tournement player
 /// state.
+///
+/// ioq3 fixes: `g_warmup` 0 or 1 starts the match at once instead of
+/// setting a warmup end in the past, and team deathmatch (not only CTF)
+/// waits for a player on each team.
 pub fn check_tournament(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
     // check because we run 3 game frames before calling Connect and/or
     // ClientBegin for clients on a map_restart
@@ -1075,15 +1142,52 @@ pub fn check_tournament(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> 
             return Ok(());
         }
 
-        warmup_countdown(g, imp);
+        if g.level.warmup_time == 0 {
+            return Ok(());
+        }
+
+        // if the warmup is changed at the console, restart it
+        if g.cv.g_warmup.modification_count != g.level.warmup_modification_count {
+            g.level.warmup_modification_count = g.cv.g_warmup.modification_count;
+            g.level.warmup_time = -1;
+        }
+
+        // if all players have arrived, start the countdown
+        if g.level.warmup_time < 0 {
+            if g.level.num_playing_clients == 2 {
+                // fudge by -1 to account for extra delays
+                if g.cv.g_warmup.integer > 1 {
+                    g.level.warmup_time = g.level.time + (g.cv.g_warmup.integer - 1) * 1000;
+                } else {
+                    g.level.warmup_time = 0;
+                }
+
+                imp.set_configstring(CS_WARMUP, &g.level.warmup_time.to_string());
+            }
+            return Ok(());
+        }
+
+        // if the warmup time has counted down, restart
+        if g.level.time > g.level.warmup_time {
+            g.level.warmup_time += 10000;
+            imp.cvar_set("g_restarted", "1");
+            imp.send_console_command(ExecWhen::Append, "map_restart 0\n");
+            g.level.restarted = true;
+            return Ok(());
+        }
     } else if g.cv.g_gametype.integer != GT_SINGLE_PLAYER && g.level.warmup_time != 0 {
-        let not_enough = if g.cv.g_gametype.integer > GT_TEAM {
+        let mut not_enough = false;
+
+        if g.cv.g_gametype.integer >= GT_TEAM {
             let blue = crate::client::team_count(g, -1, TEAM_BLUE);
             let red = crate::client::team_count(g, -1, TEAM_RED);
-            red < 1 || blue < 1
-        } else {
-            g.level.num_playing_clients < 2
-        };
+
+            if red < 1 || blue < 1 {
+                not_enough = true;
+            }
+        } else if g.level.num_playing_clients < 2 {
+            not_enough = true;
+        }
 
         if not_enough {
             if g.level.warmup_time != -1 {
@@ -1094,7 +1198,37 @@ pub fn check_tournament(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> 
             return Ok(()); // still waiting for team members
         }
 
-        warmup_countdown(g, imp);
+        if g.level.warmup_time == 0 {
+            return Ok(());
+        }
+
+        // if the warmup is changed at the console, restart it
+        if g.cv.g_warmup.modification_count != g.level.warmup_modification_count {
+            g.level.warmup_modification_count = g.cv.g_warmup.modification_count;
+            g.level.warmup_time = -1;
+        }
+
+        // if all players have arrived, start the countdown
+        if g.level.warmup_time < 0 {
+            // fudge by -1 to account for extra delays
+            if g.cv.g_warmup.integer > 1 {
+                g.level.warmup_time = g.level.time + (g.cv.g_warmup.integer - 1) * 1000;
+            } else {
+                g.level.warmup_time = 0;
+            }
+
+            imp.set_configstring(CS_WARMUP, &g.level.warmup_time.to_string());
+            return Ok(());
+        }
+
+        // if the warmup time has counted down, restart
+        if g.level.time > g.level.warmup_time {
+            g.level.warmup_time += 10000;
+            imp.cvar_set("g_restarted", "1");
+            imp.send_console_command(ExecWhen::Append, "map_restart 0\n");
+            g.level.restarted = true;
+            return Ok(());
+        }
     }
     Ok(())
 }
@@ -1173,18 +1307,39 @@ pub fn set_leader(g: &mut Game, imp: &mut dyn GameImport, team: i32, client: usi
     Ok(())
 }
 
-/// `CheckTeamLeader`.
+/// `CheckTeamLeader`: if `team` has no leader, make the first human (and
+/// failing that, the first player) of the team leader.
+///
+/// ioq3 fix: the fallback to any player only runs when no human was
+/// found (C always ran it, so a team could end up with two leaders).
 pub fn check_team_leader(g: &mut Game, imp: &mut dyn GameImport, team: i32) -> Q3Result<()> {
-    if crate::client::team_leader(g, team) >= 0 {
-        return Ok(());
+    let maxclients = g.level.maxclients;
+    let mut i = 0;
+    while i < maxclients {
+        if g.clients[i].sess.session_team == team && g.clients[i].sess.team_leader {
+            break;
+        }
+        i += 1;
     }
-    let next = (0..g.level.maxclients)
-        .filter(|&i| {
-            g.clients[i].pers.connected != ClientConnected::Disconnected && g.clients[i].sess.session_team == team
-        })
-        .min_by_key(|&i| imp.gentity(i).r.sv_flags & SVF_BOT != 0);
-    if let Some(i) = next {
-        set_leader(g, imp, team, i)?;
+    if i >= maxclients {
+        i = 0;
+        while i < maxclients {
+            if g.clients[i].sess.session_team == team && imp.gentity(i).r.sv_flags & SVF_BOT == 0 {
+                g.clients[i].sess.team_leader = true;
+                break;
+            }
+            i += 1;
+        }
+
+        if i >= maxclients {
+            for i in 0..maxclients {
+                if g.clients[i].sess.session_team != team {
+                    continue;
+                }
+                g.clients[i].sess.team_leader = true;
+                break;
+            }
+        }
     }
     Ok(())
 }
@@ -1242,15 +1397,21 @@ pub fn check_cvars(g: &mut Game, imp: &mut dyn GameImport) {
 }
 
 /// `G_RunThink`: runs thinking code for this frame if necessary.
+///
+/// ioq3 fix: `thinktime` is an `int`; as a `float` large level times lost
+/// precision.
 pub fn g_run_think(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Result<()> {
-    let thinktime = g.ents[ent].nextthink as f32;
-    if thinktime <= 0.0 || thinktime > g.level.time as f32 {
+    let thinktime = g.ents[ent].nextthink;
+    if thinktime <= 0 {
+        return Ok(());
+    }
+    if thinktime > g.level.time {
         return Ok(());
     }
 
     g.ents[ent].nextthink = 0;
     let Some(think) = g.ents[ent].think else {
-        return Err(imp.error("NULL ent->think"));
+        return Err(g_error(imp, "NULL ent->think"));
     };
     think(g, imp, ent)
 }
@@ -1265,11 +1426,13 @@ pub fn g_run_frame(g: &mut Game, imp: &mut dyn GameImport, level_time: i32) -> Q
     g.level.framenum += 1;
     g.level.previous_time = g.level.time;
     g.level.time = level_time;
+    let _msec = g.level.time - g.level.previous_time;
 
     // get any cvar changes
     g_update_cvars(g, imp);
 
     // go through all allocated objects
+    let _start = imp.milliseconds();
     let mut i = 0;
     while i < g.level.num_entities {
         let ent = i;
@@ -1285,6 +1448,8 @@ pub fn g_run_frame(g: &mut Game, imp: &mut dyn GameImport, level_time: i32) -> Q
                 if let Some(c) = g.ents[ent].client {
                     imp.player_state_mut(c).external_event = 0;
                     // predicted events should never be set to zero
+                    // ent->client->ps.events[0] = 0;
+                    // ent->client->ps.events[1] = 0;
                 }
             }
             if g.ents[ent].free_after_event {
@@ -1332,13 +1497,16 @@ pub fn g_run_frame(g: &mut Game, imp: &mut dyn GameImport, level_time: i32) -> Q
 
         g_run_think(g, imp, ent)?;
     }
+    let _end = imp.milliseconds();
 
+    let _start = imp.milliseconds();
     // perform final fixups on the players
     for ent in 0..g.level.maxclients {
         if g.ents[ent].inuse {
             crate::active::client_end_frame(g, imp, ent)?;
         }
     }
+    let _end = imp.milliseconds();
 
     // see if it is time to do a tournement restart
     check_tournament(g, imp)?;
@@ -1360,8 +1528,11 @@ pub fn g_run_frame(g: &mut Game, imp: &mut dyn GameImport, level_time: i32) -> Q
     check_cvars(g, imp);
 
     if g.cv.g_list_entity.integer != 0 {
-        for (n, e) in g.ents.iter().enumerate() {
-            imp.print(&format!("{n:4}: {}\n", e.classname));
+        for i in 0..MAX_GENTITIES {
+            let classname = &g.ents[i].classname;
+            // a NULL classname prints as "(null)" in bg_lib's vsprintf
+            let classname = if classname.is_empty() { "(null)" } else { classname.as_str() };
+            g_printf(imp, &format!("{i:4}: {classname}\n"));
         }
         imp.cvar_set("g_listEntity", "0");
     }

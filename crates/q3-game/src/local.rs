@@ -38,6 +38,7 @@ pub const GAMEVERSION: &str = "baseq3";
 pub const BODY_QUEUE_SIZE: usize = 8;
 
 /// `INFINITE`.
+#[allow(dead_code)] // unused in retail C as well
 pub const INFINITE: i32 = 1_000_000;
 
 /// `FRAMETIME`, msec.
@@ -46,6 +47,7 @@ pub const CARNAGE_REWARD_TIME: i32 = 3000;
 pub const REWARD_SPRITE_TIME: i32 = 2000;
 
 pub const INTERMISSION_DELAY_TIME: i32 = 1000;
+#[allow(dead_code)] // unused in retail C as well
 pub const SP_INTERMISSION_DELAY_TIME: i32 = 5000;
 
 // gentity->flags
@@ -76,7 +78,9 @@ pub const DAMAGE_NO_PROTECTION: i32 = 0x0000_0008;
 
 /// The auto following clients don't follow a specific client number, but
 /// instead follow the first two active players.
+#[allow(dead_code)] // unused in retail C as well
 pub const FOLLOW_ACTIVE1: i32 = -1;
+#[allow(dead_code)] // unused in retail C as well
 pub const FOLLOW_ACTIVE2: i32 = -2;
 
 pub const MAX_NETNAME: usize = 36;
@@ -92,6 +96,7 @@ pub const MAX_FILEPATH: usize = 144;
 /// What you get for capture.
 pub const CTF_CAPTURE_BONUS: i32 = 5;
 /// What your team gets for capture.
+#[allow(dead_code)] // unused in retail C as well
 pub const CTF_TEAM_BONUS: i32 = 0;
 /// What you get for recovery.
 pub const CTF_RECOVERY_BONUS: i32 = 1;
@@ -100,6 +105,7 @@ pub const CTF_FLAG_BONUS: i32 = 0;
 /// What you get for fragging enemy flag carrier.
 pub const CTF_FRAG_CARRIER_BONUS: i32 = 2;
 /// Msec until auto return.
+#[allow(dead_code)] // unused in retail C as well
 pub const CTF_FLAG_RETURN_TIME: i32 = 40000;
 pub const CTF_CARRIER_DANGER_PROTECT_BONUS: i32 = 2;
 pub const CTF_CARRIER_PROTECT_BONUS: i32 = 1;
@@ -112,9 +118,12 @@ pub const CTF_CARRIER_DANGER_PROTECT_TIMEOUT: i32 = 8000;
 pub const CTF_FRAG_CARRIER_ASSIST_TIMEOUT: i32 = 10000;
 pub const CTF_RETURN_FLAG_ASSIST_TIMEOUT: i32 = 10000;
 /// Speed of grapple in flight.
+#[allow(dead_code)] // unused in retail C as well
 pub const CTF_GRAPPLE_SPEED: f32 = 750.0;
 /// Speed player is pulled at.
+#[allow(dead_code)] // unused in retail C as well
 pub const CTF_GRAPPLE_PULL_SPEED: f32 = 750.0;
+#[allow(dead_code)] // unused in retail C as well
 pub const OVERLOAD_ATTACK_BASE_SOUND_TIME: i32 = 20000;
 
 // ---------------------------------------------------------------------

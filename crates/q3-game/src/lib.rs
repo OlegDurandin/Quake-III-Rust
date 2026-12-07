@@ -90,6 +90,7 @@ mod ai_chat;
 mod ai_cmd;
 mod ai_dmnet;
 mod ai_dmq3;
+mod ai_local;
 mod ai_main;
 mod ai_team;
 mod arenas;

@@ -3,9 +3,9 @@
 
 use q3_bg::{
     BG_ITEMLIST, CS_GAME_VERSION, CS_LEVEL_START_TIME, CS_MESSAGE, CS_MOTD, CS_MUSIC, CS_WARMUP, GAME_VERSION,
-    GT_MAX_GAME_TYPE, GT_SINGLE_PLAYER, GT_TEAM,
+    ET_MOVER, GT_FFA, GT_MAX_GAME_TYPE, GT_SINGLE_PLAYER, GT_TEAM,
 };
-use q3_shared::ENTITYNUM_WORLD;
+use q3_shared::{ENTITYNUM_NONE, ENTITYNUM_WORLD};
 use q3_shared::math::Vec3;
 use q3_shared::strings::{atof, atoi};
 
@@ -180,33 +180,159 @@ pub fn g_new_string(string: &str) -> String {
     out
 }
 
-/// `G_ParseField`: takes a key/value pair and sets the binary values in a
-/// gentity (`fields[]`).
-pub fn g_parse_field(g: &mut Game, imp: &mut dyn GameImport, key: &str, value: &str, ent: usize) {
+/// `fieldtype_t` (the kinds the retail table uses; `F_GSTRING`,
+/// `F_ENTITY`, `F_ITEM` and `F_CLIENT` are never used by it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldType {
+    /// `F_INT`.
+    Int,
+    /// `F_FLOAT`.
+    Float,
+    /// `F_LSTRING`: string on disk, allocated copy in memory.
+    LString,
+    /// `F_VECTOR`.
+    Vector,
+    /// `F_ANGLEHACK`: a single yaw value.
+    AngleHack,
+    /// `F_IGNORE`.
+    Ignore,
+}
+
+/// The `gentity_t` member a field writes (C: `FOFS()` offset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldOfs {
+    Classname,
+    Origin,
+    Model,
+    Model2,
+    Spawnflags,
+    Speed,
+    Target,
+    Targetname,
+    Message,
+    Team,
+    Wait,
+    Random,
+    Count,
+    Health,
+    /// `0` (an ignored field).
+    None,
+    Damage,
+    Angles,
+    TargetShaderName,
+    TargetShaderNewName,
+}
+
+/// `field_t`.
+#[derive(Debug, Clone, Copy)]
+pub struct Field {
+    pub name: &'static str,
+    pub ofs: FieldOfs,
+    pub ty: FieldType,
+}
+
+/// `fields[]`: the keys parsed into entity members.
+pub static FIELDS: &[Field] = &[
+    Field { name: "classname", ofs: FieldOfs::Classname, ty: FieldType::LString },
+    Field { name: "origin", ofs: FieldOfs::Origin, ty: FieldType::Vector },
+    Field { name: "model", ofs: FieldOfs::Model, ty: FieldType::LString },
+    Field { name: "model2", ofs: FieldOfs::Model2, ty: FieldType::LString },
+    Field { name: "spawnflags", ofs: FieldOfs::Spawnflags, ty: FieldType::Int },
+    Field { name: "speed", ofs: FieldOfs::Speed, ty: FieldType::Float },
+    Field { name: "target", ofs: FieldOfs::Target, ty: FieldType::LString },
+    Field { name: "targetname", ofs: FieldOfs::Targetname, ty: FieldType::LString },
+    Field { name: "message", ofs: FieldOfs::Message, ty: FieldType::LString },
+    Field { name: "team", ofs: FieldOfs::Team, ty: FieldType::LString },
+    Field { name: "wait", ofs: FieldOfs::Wait, ty: FieldType::Float },
+    Field { name: "random", ofs: FieldOfs::Random, ty: FieldType::Float },
+    Field { name: "count", ofs: FieldOfs::Count, ty: FieldType::Int },
+    Field { name: "health", ofs: FieldOfs::Health, ty: FieldType::Int },
+    Field { name: "light", ofs: FieldOfs::None, ty: FieldType::Ignore },
+    Field { name: "dmg", ofs: FieldOfs::Damage, ty: FieldType::Int },
+    Field { name: "angles", ofs: FieldOfs::Angles, ty: FieldType::Vector },
+    Field { name: "angle", ofs: FieldOfs::Angles, ty: FieldType::AngleHack },
+    Field { name: "targetShaderName", ofs: FieldOfs::TargetShaderName, ty: FieldType::LString },
+    Field { name: "targetShaderNewName", ofs: FieldOfs::TargetShaderNewName, ty: FieldType::LString },
+];
+
+/// The string member of entity `ent` a `F_LSTRING` field writes.
+fn string_field(g: &mut Game, ent: usize, ofs: FieldOfs) -> Option<&mut Option<String>> {
     let e = &mut g.ents[ent];
-    let key = key.to_ascii_lowercase();
-    match key.as_str() {
-        "classname" => e.classname = g_new_string(value),
-        "origin" => scan_vector(value, &mut imp.gentity_mut(ent).s.origin),
-        "model" => e.model = Some(g_new_string(value)),
-        "model2" => e.model2 = Some(g_new_string(value)),
-        "spawnflags" => e.spawnflags = atoi(value),
-        "speed" => e.speed = atof(value),
-        "target" => e.target = Some(g_new_string(value)),
-        "targetname" => e.targetname = Some(g_new_string(value)),
-        "message" => e.message = Some(g_new_string(value)),
-        "team" => e.team = Some(g_new_string(value)),
-        "wait" => e.wait = atof(value),
-        "random" => e.random = atof(value),
-        "count" => e.count = atoi(value),
-        "health" => e.health = atoi(value),
-        "light" => {} // F_IGNORE
-        "dmg" => e.damage = atoi(value),
-        "angles" => scan_vector(value, &mut imp.gentity_mut(ent).s.angles),
-        "angle" => imp.gentity_mut(ent).s.angles = Vec3::new(0.0, atof(value), 0.0), // F_ANGLEHACK
-        "targetshadername" => e.target_shader_name = Some(g_new_string(value)),
-        "targetshadernewname" => e.target_shader_new_name = Some(g_new_string(value)),
-        _ => {}
+    Some(match ofs {
+        FieldOfs::Model => &mut e.model,
+        FieldOfs::Model2 => &mut e.model2,
+        FieldOfs::Target => &mut e.target,
+        FieldOfs::Targetname => &mut e.targetname,
+        FieldOfs::Message => &mut e.message,
+        FieldOfs::Team => &mut e.team,
+        FieldOfs::TargetShaderName => &mut e.target_shader_name,
+        FieldOfs::TargetShaderNewName => &mut e.target_shader_new_name,
+        _ => return None,
+    })
+}
+
+/// The vector member of entity `ent` a `F_VECTOR` / `F_ANGLEHACK` field
+/// writes.
+fn vector_field(imp: &mut dyn GameImport, ent: usize, ofs: FieldOfs) -> Option<&mut Vec3> {
+    let e = imp.gentity_mut(ent);
+    match ofs {
+        FieldOfs::Origin => Some(&mut e.s.origin),
+        FieldOfs::Angles => Some(&mut e.s.angles),
+        _ => None,
+    }
+}
+
+/// `G_ParseField`: takes a key/value pair and sets the binary values in a
+/// gentity.
+pub fn g_parse_field(g: &mut Game, imp: &mut dyn GameImport, key: &str, value: &str, ent: usize) {
+    let Some(f) = FIELDS.iter().find(|f| f.name.eq_ignore_ascii_case(key)) else {
+        return;
+    };
+    match f.ty {
+        FieldType::LString => {
+            if f.ofs == FieldOfs::Classname {
+                g.ents[ent].classname = g_new_string(value);
+            } else if let Some(s) = string_field(g, ent, f.ofs) {
+                *s = Some(g_new_string(value));
+            }
+        }
+        FieldType::Vector => {
+            // sscanf( value, "%f %f %f", ... ): unparsed components keep
+            // their value (C leaves them uninitialized)
+            if let Some(v) = vector_field(imp, ent, f.ofs) {
+                let mut vec = *v;
+                scan_vector(value, &mut vec);
+                *v = vec;
+            }
+        }
+        FieldType::Int => {
+            let n = atoi(value);
+            let e = &mut g.ents[ent];
+            match f.ofs {
+                FieldOfs::Spawnflags => e.spawnflags = n,
+                FieldOfs::Count => e.count = n,
+                FieldOfs::Health => e.health = n,
+                FieldOfs::Damage => e.damage = n,
+                _ => {}
+            }
+        }
+        FieldType::Float => {
+            let v = atof(value);
+            let e = &mut g.ents[ent];
+            match f.ofs {
+                FieldOfs::Speed => e.speed = v,
+                FieldOfs::Wait => e.wait = v,
+                FieldOfs::Random => e.random = v,
+                _ => {}
+            }
+        }
+        FieldType::AngleHack => {
+            let v = atof(value);
+            if let Some(a) = vector_field(imp, ent, f.ofs) {
+                *a = Vec3::new(0.0, v, 0.0);
+            }
+        }
+        FieldType::Ignore => {}
     }
 }
 
@@ -214,9 +340,21 @@ pub fn g_parse_field(g: &mut Game, imp: &mut dyn GameImport, key: &str, value: &
 const GAMETYPE_NAMES: [&str; 9] =
     ["ffa", "tournament", "single", "team", "ctf", "oneflag", "obelisk", "harvester", "teamtournament"];
 
+/// ioq3's `ADJUST_AREAPORTAL()`: a mover removed at spawn opens its area
+/// portal, so it doesn't leave the areas behind it closed off.
+fn adjust_areaportal(imp: &mut dyn GameImport, ent: usize) {
+    if imp.gentity(ent).s.e_type == ET_MOVER {
+        imp.link_entity(ent);
+        imp.adjust_area_portal_state(ent, true);
+    }
+}
+
 /// `G_SpawnGEntityFromSpawnVars`: spawn an entity and fill in all of the
 /// level fields from `level.spawn_vars`, then call the class specific
 /// spawn function.
+///
+/// ioq3 fix: entities removed here open their area portal first
+/// (`ADJUST_AREAPORTAL`).
 pub fn g_spawn_gentity_from_spawn_vars(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
     // get the next free entity
     let ent = g_spawn(g, imp)?;
@@ -228,21 +366,25 @@ pub fn g_spawn_gentity_from_spawn_vars(g: &mut Game, imp: &mut dyn GameImport) -
 
     // check for "notsingle" flag
     if g.cv.g_gametype.integer == GT_SINGLE_PLAYER && g_spawn_int(g, "notsingle", "0").1 != 0 {
+        adjust_areaportal(imp, ent);
         g_free_entity(g, imp, ent);
         return Ok(());
     }
     // check for "notteam" flag (GT_FFA, GT_TOURNAMENT, GT_SINGLE_PLAYER)
     if g.cv.g_gametype.integer >= GT_TEAM {
         if g_spawn_int(g, "notteam", "0").1 != 0 {
+            adjust_areaportal(imp, ent);
             g_free_entity(g, imp, ent);
             return Ok(());
         }
     } else if g_spawn_int(g, "notfree", "0").1 != 0 {
+        adjust_areaportal(imp, ent);
         g_free_entity(g, imp, ent);
         return Ok(());
     }
 
     if g_spawn_int(g, "notq3a", "0").1 != 0 {
+        adjust_areaportal(imp, ent);
         g_free_entity(g, imp, ent);
         return Ok(());
     }
@@ -250,7 +392,8 @@ pub fn g_spawn_gentity_from_spawn_vars(g: &mut Game, imp: &mut dyn GameImport) -
     let (present, value) = g_spawn_string(g, "gametype", "");
     if present {
         let gt = g.cv.g_gametype.integer;
-        if (0..GT_MAX_GAME_TYPE).contains(&gt) && !value.contains(GAMETYPE_NAMES[gt as usize]) {
+        if (GT_FFA..GT_MAX_GAME_TYPE).contains(&gt) && !value.contains(GAMETYPE_NAMES[gt as usize]) {
+            adjust_areaportal(imp, ent);
             g_free_entity(g, imp, ent);
             return Ok(());
         }
@@ -263,16 +406,18 @@ pub fn g_spawn_gentity_from_spawn_vars(g: &mut Game, imp: &mut dyn GameImport) -
 
     // if we didn't get a classname, don't bother spawning anything
     if !g_call_spawn(g, imp, ent)? {
+        adjust_areaportal(imp, ent);
         g_free_entity(g, imp, ent);
     }
     Ok(())
 }
 
-/// `G_AddSpawnVarToken`: accounts for the `MAX_SPAWN_VARS_CHARS` limit.
+/// `G_AddSpawnVarToken`: accounts for the `MAX_SPAWN_VARS_CHARS` limit
+/// (ioq3: the error names that constant).
 fn g_add_spawn_var_token(g: &mut Game, imp: &mut dyn GameImport, string: &str) -> Q3Result<String> {
     let l = q3_shared::latin1::encode(string).len();
     if g.level.num_spawn_var_chars + l + 1 > MAX_SPAWN_VARS_CHARS {
-        return Err(imp.error("G_AddSpawnVarToken: MAX_SPAWN_CHARS"));
+        return Err(imp.error("G_AddSpawnVarToken: MAX_SPAWN_VARS_CHARS"));
     }
     g.level.num_spawn_var_chars += l + 1;
     Ok(string.to_owned())
@@ -323,6 +468,9 @@ pub fn g_parse_spawn_vars(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<bo
 
 /// `SP_worldspawn`: every map should have exactly one worldspawn
 /// ("music", "gravity", "message").
+///
+/// ioq3 fix: the world entity gets no owner, and the `ENTITYNUM_NONE`
+/// slot is set up as "nothing".
 pub fn sp_worldspawn(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
     let (_, s) = g_spawn_string(g, "classname", "");
     if !s.eq_ignore_ascii_case("worldspawn") {
@@ -353,7 +501,13 @@ pub fn sp_worldspawn(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<()> {
 
     let world = ENTITYNUM_WORLD as usize;
     imp.gentity_mut(world).s.number = ENTITYNUM_WORLD;
+    imp.gentity_mut(world).r.owner_num = ENTITYNUM_NONE;
     g.ents[world].classname = "worldspawn".to_owned();
+
+    let none = ENTITYNUM_NONE as usize;
+    imp.gentity_mut(none).s.number = ENTITYNUM_NONE;
+    imp.gentity_mut(none).r.owner_num = ENTITYNUM_NONE;
+    g.ents[none].classname = "nothing".to_owned();
 
     // see if we want a warmup time
     imp.set_configstring(CS_WARMUP, "");
