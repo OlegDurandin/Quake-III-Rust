@@ -20,9 +20,9 @@ compatible so original assets, servers and clients interoperate.
 | `q3-server`  | server/*                             | done: runs retail qagame.qvm; clients connect, spawn, play; bots via q3-botlib |
 | `q3-botlib`  | botlib/*                             | done: AAS (load incl. stripped 1.32 files, routing, reachability, movement prediction), AI (chat, goals, movement, weapons, weights, characters, EA), script parser; retail bots play on q3dm17 |
 | `q3-client`  | client/* (incl. sound mixer)         | done (headless): cl_main, parse, netchan, input, keys, console, scrn, cgame + ui VM interfaces, RoQ cinematics; `dedicated 0` connects to a local server over loopback and runs the retail cgame/ui QVMs with the null renderer/sound |
-| `q3-renderer`| renderer/*                           | todo (OpenGL via glutin/glow) |
+| `q3-renderer`| renderer/*                           | done: OpenGL 1.x fixed-function (own qgl bindings), shaders, images (tga/jpg/bmp/pcx), BSP world + PVS, patches, md3/md4 models, sky, flares, fonts, marks, shadows; the retail cgame draws q3dm17 in a window |
 | `q3-platform`| unix/, macosx/, sdl/ (ioq3)          | window + GL context (`GlWindow`: NSOpenGL legacy 2.1 on macOS, glutin compatibility elsewhere), winit input → key/char/mouse events, mouse grab (`IN_Frame`), winit event loop runner; `glwindow` smoke bin. Sound output (cpal) todo |
-| `quake3`     | binary                               | dedicated server, or client + local server (`dedicated 0`: winit owns the main thread, window + input via q3-platform, null renderer until phase 7); `q3probe` test client |
+| `quake3`     | binary                               | dedicated server, or client + local server (`dedicated 0`: winit owns the main thread, window + input via q3-platform, renderer q3-renderer); `q3probe` test client |
 | `q3-game`, `q3-cgame`, `q3-ui` | game/, cgame/, q3_ui/ | phase 2: native Rust modules |
 
 Conventions:
@@ -40,9 +40,9 @@ Conventions:
 4. **Server** — sv_* with game QVM; dedicated server runs a map. ✅
 5. **Botlib** — AAS, AI, chat, weights, script parser. ✅
 6. **Client** — cl_*, cgame/ui QVM interfaces, input, console. ✅ (headless; drawing needs phase 7)
-7. **Renderer** — tr_* (shaders, bsp, md3, curves, sky, flares, fonts).
+7. **Renderer** — tr_* (shaders, bsp, md3, curves, sky, flares, fonts). ✅
 8. **Sound** — snd_* mixer, wav/adpcm, cpal output.
-9. **Platform + binary** — winit window/input, GL context, main loop.
+9. **Platform + binary** — winit window/input, GL context, main loop. ✅ (sound output with phase 8)
 10. **Game modules in Rust** — game, cgame, ui (replace QVMs; QVM stays for mods).
 
 ## Verification

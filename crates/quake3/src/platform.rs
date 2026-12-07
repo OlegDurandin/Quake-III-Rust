@@ -7,7 +7,7 @@
 
 use std::ffi::c_void;
 
-use q3_client::refapi::{NullRenderer, Renderer};
+use q3_client::refapi::Renderer;
 use q3_common::cvar::{Cvars, flags};
 use q3_platform::{Input, InputFrame, PlatformWindow, SharedWindow};
 use q3_renderer::glimp::{GlWindow, VideoMode};
@@ -37,7 +37,7 @@ const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 /// calls `set_mode` itself from `BeginRegistration` (`GLimp_Init`), which
 /// runs inside the event loop, and `swap_buffers` from `EndFrame`.
 pub fn create_renderer(window: Box<dyn GlWindow>) -> (Box<dyn Renderer>, Option<Box<dyn GlWindow>>) {
-    (Box::new(NullRenderer::default()), Some(window))
+    (Box::new(q3_renderer::TrRenderer::new(window)), None)
 }
 
 /// `R_GetModeInfo`: the size of `r_mode` (-1: `r_customwidth` x

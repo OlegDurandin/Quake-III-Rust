@@ -25,7 +25,8 @@ Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
 | ✅ | `q3-server` + `quake3` — dedicated server running the retail `qagame.qvm`; clients connect and play |
 | ✅ | `q3-botlib` — bot library: AAS navigation and bot AI; retail bots play on the Rust server |
 | ✅ | `q3-client` — client: connection, snapshots, input, console, cgame / ui VM interfaces, RoQ cinematics (headless until the renderer) |
-| ⏳ | renderer, sound, platform, game / cgame / ui |
+| ✅ | `q3-renderer` + `q3-platform` — OpenGL renderer and window/input: the game runs in a window |
+| ⏳ | sound, game / cgame / ui in Rust |
 
 ## Building
 
