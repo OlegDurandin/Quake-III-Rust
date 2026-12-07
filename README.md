@@ -1,5 +1,7 @@
 # Quake-III-Rust
 
+[![CI](https://github.com/OlegDurandin/Quake-III-Rust/actions/workflows/ci.yml/badge.svg)](https://github.com/OlegDurandin/Quake-III-Rust/actions/workflows/ci.yml)
+
 A 100% Rust rewrite of the Quake III Arena engine and game code.
 
 **Original:** [id-Software/Quake-III-Arena](https://github.com/id-Software/Quake-III-Arena)

@@ -621,6 +621,7 @@ impl Generator {
     }
 
     /// `CM_PatchCollideFromGrid`.
+    #[allow(clippy::wrong_self_convention)] // keeps the C name; fills `self`
     fn from_grid(&mut self, grid: &Grid) -> Q3Result<()> {
         const EN_TOP: usize = 0;
         const EN_RIGHT: usize = 1;
@@ -722,9 +723,7 @@ impl Generator {
                     if self.facets.len() == MAX_FACETS {
                         crate::drop_error!("MAX_FACETS");
                     }
-                    let mut facet = Facet::default();
-                    facet.surface_plane = here[1];
-                    facet.num_borders = 3;
+                    let mut facet = Facet { surface_plane: here[1], num_borders: 3, ..Default::default() };
                     facet.border_planes[0] = borders[EN_BOTTOM];
                     facet.border_no_adjust[0] = no_adjust[EN_BOTTOM];
                     facet.border_planes[1] = borders[EN_LEFT];

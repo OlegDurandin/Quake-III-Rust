@@ -19,7 +19,7 @@ impl Md4 {
         self.buffer.extend_from_slice(data);
         let full = self.buffer.len() / 64 * 64;
         let blocks: Vec<u8> = self.buffer.drain(..full).collect();
-        for block in blocks.chunks_exact(64) {
+        for block in blocks.as_chunks::<64>().0.iter() {
             self.transform(block);
         }
     }
@@ -91,7 +91,7 @@ pub fn md4(data: &[u8]) -> [u8; 16] {
 }
 
 fn fold(digest: [u8; 16]) -> u32 {
-    digest.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).fold(0, |a, b| a ^ b)
+    digest.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).fold(0, |a, b| a ^ b)
 }
 
 /// `Com_BlockChecksum`: the four digest words xor'ed together.

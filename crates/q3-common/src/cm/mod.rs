@@ -394,7 +394,7 @@ impl ClipMap {
             crate::drop_error!("Map with no shaders");
         }
         self.shaders = data
-            .chunks_exact(72)
+            .as_chunks::<72>().0.iter()
             .map(|c| Shader {
                 name: latin1::decode_cstr(&c[..64]),
                 surface_flags: le_i32(c, 64),
@@ -413,11 +413,13 @@ impl ClipMap {
         if count > MAX_SUBMODELS as usize {
             crate::drop_error!("MAX_SUBMODELS exceeded");
         }
-        for (i, c) in data.chunks_exact(40).enumerate() {
-            let mut m = Model::default();
-            // spread the mins / maxs by a pixel
-            m.mins = le_vec3(c, 0) - Vec3::splat(1.0);
-            m.maxs = le_vec3(c, 12) + Vec3::splat(1.0);
+        for (i, c) in data.as_chunks::<40>().0.iter().enumerate() {
+            let mut m = Model {
+                // spread the mins / maxs by a pixel
+                mins: le_vec3(c, 0) - Vec3::splat(1.0),
+                maxs: le_vec3(c, 12) + Vec3::splat(1.0),
+                ..Default::default()
+            };
             if i > 0 {
                 // make a "leaf" just to hold the model's brushes and surfaces
                 let first_surface = le_i32(c, 24);
@@ -445,7 +447,7 @@ impl ClipMap {
             crate::drop_error!("Map has no nodes");
         }
         self.nodes = data
-            .chunks_exact(36)
+            .as_chunks::<36>().0.iter()
             .map(|c| -> Q3Result<Node> {
                 Ok(Node {
                     plane: index(le_i32(c, 0), self.num_planes, "node plane")?,
@@ -460,7 +462,7 @@ impl ClipMap {
     fn load_brushes(&mut self, l: &Lumps) -> Q3Result<()> {
         let (data, count) = l.get(LUMP_BRUSHES, 12)?;
         self.brushes = Vec::with_capacity(count + BOX_BRUSHES);
-        for c in data.chunks_exact(12) {
+        for c in data.as_chunks::<12>().0.iter() {
             let first_side = le_i32(c, 0);
             let num_sides = le_i32(c, 4);
             let shader_num = le_i32(c, 8);
@@ -493,7 +495,7 @@ impl ClipMap {
             crate::drop_error!("Map with no leafs");
         }
         let mut num_areas = 0;
-        for c in data.chunks_exact(48) {
+        for c in data.as_chunks::<48>().0.iter() {
             let leaf = Leaf {
                 cluster: le_i32(c, 0),
                 area: le_i32(c, 4),
@@ -525,7 +527,7 @@ impl ClipMap {
             crate::drop_error!("Map with no planes");
         }
         self.planes = data
-            .chunks_exact(16)
+            .as_chunks::<16>().0.iter()
             .map(|c| {
                 let normal = le_vec3(c, 0);
                 Plane {
@@ -545,7 +547,7 @@ impl ClipMap {
     /// `CMod_LoadLeafBrushes`. One extra slot is reserved for the box brush.
     fn load_leaf_brushes(&mut self, l: &Lumps) -> Q3Result<()> {
         let (data, count) = l.get(LUMP_LEAFBRUSHES, 4)?;
-        self.leafbrushes = data.chunks_exact(4).map(|c| le_i32(c, 0)).collect();
+        self.leafbrushes = data.as_chunks::<4>().0.iter().map(|c| le_i32(c, 0)).collect();
         self.num_leaf_brushes = count;
         self.leafbrushes.resize(count + BOX_BRUSHES, 0);
         Ok(())
@@ -554,7 +556,7 @@ impl ClipMap {
     /// `CMod_LoadLeafSurfaces`.
     fn load_leaf_surfaces(&mut self, l: &Lumps) -> Q3Result<()> {
         let (data, _) = l.get(LUMP_LEAFSURFACES, 4)?;
-        self.leafsurfaces = data.chunks_exact(4).map(|c| le_i32(c, 0)).collect();
+        self.leafsurfaces = data.as_chunks::<4>().0.iter().map(|c| le_i32(c, 0)).collect();
         Ok(())
     }
 
@@ -562,7 +564,7 @@ impl ClipMap {
     fn load_brush_sides(&mut self, l: &Lumps) -> Q3Result<()> {
         let (data, count) = l.get(LUMP_BRUSHSIDES, 8)?;
         self.brushsides = Vec::with_capacity(count + BOX_SIDES);
-        for c in data.chunks_exact(8) {
+        for c in data.as_chunks::<8>().0.iter() {
             let plane = index(le_i32(c, 0), self.num_planes, "brush side plane")?;
             let shader_num = le_i32(c, 4);
             if shader_num < 0 || shader_num as usize >= self.shaders.len() {
@@ -618,7 +620,7 @@ impl ClipMap {
         let (verts, num_verts) = l.get(LUMP_DRAWVERTS, 44)?;
         self.surfaces = Vec::with_capacity(count);
 
-        for s in surfs.chunks_exact(104) {
+        for s in surfs.as_chunks::<104>().0.iter() {
             if le_i32(s, 8) != MST_PATCH {
                 self.surfaces.push(None); // ignore other surfaces
                 continue;

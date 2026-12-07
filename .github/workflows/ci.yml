@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # cpal -> alsa-sys links ALSA (found via pkg-config). winit and glutin
+      # dlopen X11 / Wayland / xkbcommon / EGL / GLX at runtime; the dev
+      # packages are installed so build scripts and any linked paths work.
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libasound2-dev \
+            libx11-dev libx11-xcb-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev \
+            libegl1-mesa-dev libgl1-mesa-dev
+
+      - name: Build
+        run: cargo build --workspace --all-targets
+
+      # the retail baseq3 data is absent in CI: data-dependent tests skip
+      - name: Test
+        run: cargo test --workspace
+
+      # warnings are not fatal yet
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets

@@ -255,10 +255,10 @@ impl<H> CommandRegistry<H> {
     pub fn list(&self, filter: Option<&str>) {
         let mut n = 0;
         for name in self.names() {
-            if let Some(f) = filter {
-                if !q3_shared::strings::filter(f, name, false) {
-                    continue;
-                }
+            if let Some(f) = filter
+                && !q3_shared::strings::filter(f, name, false)
+            {
+                continue;
             }
             com_printf!("{}\n", name);
             n += 1;

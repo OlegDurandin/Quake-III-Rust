@@ -408,10 +408,10 @@ impl Cvars {
             l += len;
         }
         self.set2(&args[1], Some(&combined), false);
-        if extra_flag != 0 {
-            if let Some(v) = self.find(&args[1]) {
-                v.add_flags(extra_flag);
-            }
+        if extra_flag != 0
+            && let Some(v) = self.find(&args[1])
+        {
+            v.add_flags(extra_flag);
         }
     }
 
@@ -430,10 +430,10 @@ impl Cvars {
         let mut n = 0;
         for var in self.iter() {
             n += 1;
-            if let Some(p) = pattern {
-                if !q3_shared::strings::filter(p, var.name(), false) {
-                    continue;
-                }
+            if let Some(p) = pattern
+                && !q3_shared::strings::filter(p, var.name(), false)
+            {
+                continue;
             }
             let f = var.flags();
             let flag = |bit: u32, c: char| if f & bit != 0 { c } else { ' ' };

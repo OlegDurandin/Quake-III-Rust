@@ -394,13 +394,15 @@ impl ClipMap {
             return;
         }
 
-        if enter_frac < leave_frac && enter_frac > -1.0 && enter_frac < tw.trace.fraction {
-            if let (Some(plane), Some(side)) = (clipplane, leadside) {
-                tw.trace.fraction = enter_frac.max(0.0);
-                tw.trace.plane = *plane;
-                tw.trace.surface_flags = side.surface_flags;
-                tw.trace.contents = brush.contents;
-            }
+        if enter_frac < leave_frac
+            && enter_frac > -1.0
+            && enter_frac < tw.trace.fraction
+            && let (Some(plane), Some(side)) = (clipplane, leadside)
+        {
+            tw.trace.fraction = enter_frac.max(0.0);
+            tw.trace.plane = *plane;
+            tw.trace.surface_flags = side.surface_flags;
+            tw.trace.contents = brush.contents;
         }
     }
 
@@ -837,6 +839,7 @@ impl ClipMap {
     }
 
     /// `CM_BoxTrace`.
+    #[allow(clippy::too_many_arguments)] // mirrors the C signature
     pub fn box_trace(
         &mut self,
         start: Vec3,
@@ -928,8 +931,10 @@ mod tests {
 
     #[test]
     fn corner_offsets() {
-        let mut tw = TraceWork::default();
-        tw.size = [Vec3::new(-1.0, -2.0, -3.0), Vec3::new(1.0, 2.0, 3.0)];
+        let mut tw = TraceWork {
+            size: [Vec3::new(-1.0, -2.0, -3.0), Vec3::new(1.0, 2.0, 3.0)],
+            ..Default::default()
+        };
         for (bits, o) in tw.offsets.iter_mut().enumerate() {
             for axis in 0..3 {
                 o[axis] = tw.size[(bits >> axis) & 1][axis];
