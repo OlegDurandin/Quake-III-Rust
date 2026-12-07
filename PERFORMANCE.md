@@ -52,7 +52,7 @@ Times are milliseconds. Each cell gives the median of three per-run means except
 | 1920×1080 | worst ms | 18.104 | 32.842 | 20.903 |
 | 1920×1080 | S_Update ms | 0.042 | 0.072 | 0.026 |
 
-At 1280×960 the three final Rust maxima were 58.73, 70.94 and 22.00 ms. The two largest occurred between the third and fourth active ticks. The average improved; the early-frame stall remains unresolved.
+At 1280×960 the three final Rust maxima were 58.73, 70.94 and 22.00 ms. The two largest occurred between the third and fourth active ticks. The follow-up below tracks the early-frame stall to initial AppKit event delivery.
 
 | Server on q3dm17 | C QVM | Rust before | Rust after |
 |---|---:|---:|---:|
@@ -78,7 +78,7 @@ The native server produced the same sequence of 17 kills in every Rust trial. Cl
 
 - R_DrawElements had 222 allocator-leaf samples beneath it before the change and 78 afterwards in whole-demo Time Profiler recordings (3,354 and 2,916 main-thread samples). R_DrawStripElements allocated a nested vector of strip indices for each draw. It now walks borrowed runs of input triangles and emits the same GL elements in the same order. Strip grouping, winding, discrete array elements and the public strip collection helper retain their behavior.
 - The scalar 16-bit mixer accounted for work under the inlined paint_channel dispatch (95 self samples before, 16 afterwards). S_PaintChannelFrom16 now applies gains to contiguous source and destination slices inside each sound chunk. This removes the chunk-boundary branch per stereo pair and allows the compiler to vectorize the integer loop. Doppler interpolation and accumulation order are unchanged.
-- The supplied macOS C SDL backend installs no-op compiled-array hooks to select a single glDrawElements call when the extension is missing. Under identical default cvars Rust actually issues glArrayElement strips. Forcing r_primitives 2 at 1280×960 gave 352.6 FPS in the timed Rust build and 411.3 in C. It changed 14 of the 15 Rust screenshots relative to their accepted baselines (up to 975 pixels per frame). The shipping path keeps its previous image.
+- The supplied macOS C SDL backend installs no-op compiled-array hooks to select a single glDrawElements call when the extension is missing. Under identical default cvars Rust actually issues glArrayElement strips. Forcing r_primitives 2 at 1280×960 gave 352.6 FPS in the timed Rust build and 411.3 in C. It changed 14 of the 15 Rust screenshots relative to their accepted baselines (up to 975 pixels per frame). This measurement used the strip default at the time. The follow-up below compares both paths against C on the same snapshots.
 - The QVM interpreter had 776 of 3,354 main-thread self samples in the initial Rust client profile. VM_CallInterpreted had 582 of 2,244 in C. On the Rust QVM server the interpreter accounted for 2,164 of 3,158 self samples (68.5%). Rust retains operand-stack, program-stack and address checks; several C diagnostics are conditional on DEBUG_VM. Reading shared entities also copies values out of the VM on the Rust side. The measurements attribute time to the interpreter as a whole. Individual checks were not timed separately.
 - Additional scoped timings locate the slower q3ctf1 collision load in CMod_LoadPatches (6.228 ms Rust, 1.620 ms C). Reading the BSP took 7.935 vs 7.959 ms and its checksum took 3.773 vs 3.220 ms. On q3dm17 patch construction took 1.135 vs 0.444 ms. No collision algorithm was changed.
 
@@ -87,3 +87,219 @@ The native server produced the same sequence of 17 kills in every Rust trial. Cl
 All 15 captures in four, q3dm6, q3ctf2 and q3dm19 are byte-identical to their pre-optimization Rust images. The comparison with C therefore has the same per-frame SSIM, including 0.999684–0.999988 on the twelve original samples. An independent comparison of 1,132 retail JPEGs found exact RGBA agreement with the C decoder. On the three audio recordings, all before/after Rust WAVs are byte-identical. The ioquake3-adjusted C control matches all 2,179,642 stereo pairs. The original C 1.32 comparison reproduces the previous differences exactly. The retail_game_parity differential test matched its recorded difference digests on all nine scenarios. The ten-package release test set passed all 386 tests.
 
 Run the graphics and audio checks using [the replay harness](crates/q3-renderer/tests/demo/README.md). Local run artifacts include the [per-trial timings](target/mac-perf/measurements.csv), [unmodified binary FPS](target/mac-perf/stock-fps.txt), [C and Rust profiling builds](target/mac-perf/build-probes.py), [scenario runner](target/mac-perf/run.py), [CTF route trace](target/mac-perf/seed1.log), and [pixel comparison](target/mac-perf/gl-pixels.txt).
+
+## Apple Silicon renderer and macOS follow-up
+
+### Timedemo after changing the default draw path
+
+Five fresh launches per engine and drawable alternated the supplied C build,
+the previous Rust default (strips), and the new Rust default (indexed
+triangles). All 30 runs used four.dm_68, 1,260 active ticks, fixedtime 50,
+retail cgame, a clean profile, and swap interval zero. FPS is the median
+of five per-run averages. The last two columns distinguish a typical run's
+worst interval from the single slowest frame observed across all five runs.
+
+| Drawable | Engine | Mean FPS | Mean frame, ms | Median worst, ms | Slowest observed, ms |
+|---|---|---:|---:|---:|---:|
+| 1280×960 | C | 416.4 | 2.401 | 15.15 | 29.14 |
+| 1280×960 | Rust before | 283.6 | 3.526 | 22.27 | 50.50 |
+| 1280×960 | Rust after | 342.6 | 2.919 | 20.39 | 22.07 |
+| 1920×1080 | C | 365.3 | 2.737 | 13.64 | 14.57 |
+| 1920×1080 | Rust before | 271.6 | 3.682 | 22.67 | 25.29 |
+| 1920×1080 | Rust after | 308.8 | 3.238 | 20.98 | 31.31 |
+
+The Rust average improved 20.8% at 1280×960 and 13.7% at 1920×1080.
+At 1280×960 the longest interval between ticks 3 and 4 was 50.50 ms
+before and 6.05 ms after the window startup change. At 1920×1080 the
+single slowest Rust interval was longer in the new build, on frame 22.
+The median per-run worst interval improved in both resolutions.
+[Per-run FPS and worst frame numbers](target/mac-followup/fps-quiet/trials.csv).
+
+### Drawing and image parity
+
+The default `r_primitives 0` dispatch in both engines depends on the compiled
+vertex array entry points. The macOS C SDL backend installs no-op lock/unlock
+functions when CVA is unavailable. The Rust backend now mirrors that choice,
+so `R_DrawElements` submits the original index array in one `glDrawElements`
+call. The explicit strip and discrete modes remain available.
+
+Changing only the submission path in C reproduced the Rust pixel changes.
+On q3dm6, the affected 304, 239 and 91 pixel positions and signed RGB deltas
+matched exactly between engines. Sampling the named snapshot matters here.
+The harness rejects any run in which client input interrupted playback.
+
+Controls in the C renderer separated submission, topology and batching
+on the same three q3dm6 frames. Splitting indexed GL_TRIANGLES calls at
+exactly the strip boundaries changed zero pixels. Issuing each triangle
+as a separate three-index GL_TRIANGLE_STRIP also changed zero. Keeping the
+connected strips and switching them to glDrawElements changed 302, 236
+and 91 pixels against the indexed triangle list. Keeping GL_TRIANGLES
+and switching to glBegin/glArrayElement changed only 2, 3 and 0 pixels.
+Together these two effects reproduce all 304, 239 and 91 differences.
+The large component comes from rasterizing connected strips in this GL
+driver. Triangle order, winding and shader state are preserved. Rotating
+the three list indices of odd triangles did not reproduce the strip
+result. [Controlled primitive comparisons](target/mac-followup/submission-controls.txt).
+
+A second control recompiled individual C renderer files with
+`-ffp-contract=off`. On four frame 40, changing only tr_main.c reproduced
+all 2,149 residual pixel differences of the indexed Rust build. The arm64
+object rounds the second product of a matrix row first, then accumulates with
+FMADD. Rust now follows that order in myGlMultMatrix and R_RotateForViewer on
+Apple Silicon. Per-draw pixel readback also identified differences in decal
+clipping, MD3 tag and mesh interpolation, normal normalization, and texture
+stage arithmetic. These renderer functions now use the same rounding as their
+native C counterparts. The game and VM retain separate multiplies and adds.
+
+The adjusted C column includes clamp-to-edge sampling, the ioquake3 height
+LOD table copy, the bounds-safe backward-edge LOD lookup, and the ioquake3
+double-precision shader clock and time-dependent texture operations. It
+keeps the original C collision code and compiler flags.
+
+| Demo | Frame | Snapshot | Original C SSIM before | Original C SSIM after | Pixels differing from C | Pixels differing from adjusted C |
+|---|---:|---:|---:|---:|---:|---:|
+| four | 40 | 19961 | 0.999803 | 1.000000 | 0 | 0 |
+| four | 160 | 20081 | 0.999920 | 1.000000 | 2 | 0 |
+| four | 320 | 20241 | 0.999830 | 0.999997 | 405 | 0 |
+| four | 640 | 20561 | 0.999886 | 0.999996 | 577 | 0 |
+| four | 960 | 20881 | 0.999956 | 1.000000 | 11 | 0 |
+| four | 1200 | 21121 | 0.999860 | 0.999916 | 4665 | 0 |
+| q3dm6 | 40 | 54 | 0.999964 | 1.000000 | 1 | 0 |
+| q3dm6 | 160 | 174 | 0.999959 | 1.000000 | 1 | 0 |
+| q3dm6 | 320 | 334 | 0.999988 | 0.999999 | 87 | 0 |
+| q3ctf2 | 40 | 54 | 0.999806 | 0.999866 | 2201 | 0 |
+| q3ctf2 | 160 | 174 | 0.999684 | 0.999767 | 2845 | 1 |
+| q3ctf2 | 320 | 334 | 0.999765 | 0.999829 | 3855 | 0 |
+| q3dm19 | 40 | 83 | 0.999766 | 0.999846 | 1691 | 0 |
+| q3dm19 | 160 | 203 | 0.999981 | 1.000000 | 2 | 0 |
+| q3dm19 | 320 | 363 | 0.999052 | 0.999052 | 733 | 0 |
+
+On four frame 1200, clamp-to-edge accounts for 4,664 differing pixels
+around the plasma sprite. In q3ctf2 the two C LOD fixes account for 1,949
+of the 2,201 differing pixels on frame 40. The shader clock explains the
+remaining discrepancy on frame 320 when the other renderer corrections are
+applied. Relative to the supplied C binary, 14 SSIM scores improved and one
+held steady. One frame matches exactly.
+
+The adjusted renderer matches 14 frames byte for byte. The remaining pixel
+is the red channel at (631, 485) on q3ctf2 frame 160, snapshot 174. A shotgun
+trace through a curved surface returns a fraction of 0.006607567426 in C and
+0.006607566494 in Rust. This shifts the impact 0.000244140625 units along X.
+Readback after every draw first locates the visible change in
+`gfx/damage/bullet_mrk`. Disabling FP contraction only in `CM_TracePointThroughPatchCollide`
+in the C reference reproduces the Rust pixel.
+The production collision routine keeps its previous arithmetic. With both
+renderer and collision arithmetic aligned, all 15 RGB images match byte for
+byte. [C control log](target/mac-followup/parity-collision-control.txt).
+
+The [capture directory](target/mac-followup/pictures-final) contains both
+TGA inputs and the heat map for each comparison against the supplied C binary.
+The independent JPEG comparison matched all 1,132 decoded RGBA buffers.
+The mixer matched all 2,179,642 stereo pairs against the ioquake3 sound control.
+
+### Map collision geometry
+
+Times are medians of three release runs, measured around CMod_LoadPatches
+including CM_PatchCollideFromGrid, in milliseconds.
+
+| Map | C | Rust before | Rust after |
+|---|---:|---:|---:|
+| q3ctf1 | 1.685 | 6.245 | 2.031 |
+| q3dm17 | 0.451 | 1.107 | 0.541 |
+
+The Rust generator used to clear full 129×129 point and plane-index grids
+for each patch. It now allocates active point columns, extends them when
+subdivision requires it, and stores plane indices only for existing cells.
+ChopWindingInPlace uses bounded stack scratch space. A direct before/after
+comparison serialized the bounds, plane float bits, sign bits, facet indices
+and border flags of all 6,806 patches in 36 retail BSPs. All 11,364,992 bytes
+matched. The nine `retail_game_parity` scenario digests also passed.
+
+### Window startup
+
+Event-loop probes put the 57.93 ms gap between active frames 3 and 4 outside
+the engine. The third frame returned at 9.58 ms relative to the first tick.
+AppKit delivered focus at 28.69 ms, redraw at 37.41 ms and visibility at
+63.53 ms; the fourth frame began at 65.56 ms. The GUI now lets AppKit dispatch
+the initial window event before executing command-line demo or map startup.
+The dedicated server executes its startup commands immediately. In ten
+1280×960 launches the largest frame 3-to-4 interval went from 57.93 ms to
+11.57 ms. These measurements do not impose an upper bound on later frames.
+
+### Platform validation
+
+Both supported retail pak layouts booted with the package working directory
+set to `/` and an isolated user profile. LaunchServices also opened the
+signed bundle and produced a 1280×960 capture. With a 2× display, `r_mode 3`
+reported 1280×960. Toggling fullscreen and restarting video reported
+3024×1898. Switching back to windowed 512×360 points produced a 1024×720
+TGA. AppKit miniaturization, restoration, and switching focus delivered the
+expected window notifications. Only actual miniaturization set com_minimized
+and muted the mixer with s_muteWhenMinimized enabled. The mouse became inactive on focus loss and
+active again on focus return. The application menu's Quit action, its
+Cmd+Q equivalent, and the window close button each ran CL_Shutdown, closed
+audio and ran RE_Shutdown. A synthetic physical backquote with Russian
+layout text opened the console and `echo Привет` round-tripped. A native
+Player Settings run rendered Ёжик and saved it in the name cvar.
+
+An AppKit test sent wheel, pixel-scroll and mouse-button events directly
+to the packaged window. Horizontal-only line scrolling originally fired
+MWHEELUP because Rust's signum returns 1 for positive zero. The SDL code
+tests for strictly positive or negative Y. After the fix the horizontal
+gesture produced no command, one line down produced MWHEELDOWN, and two
+eight-point Retina trackpad events together produced one MWHEELUP. Mouse
+clicks reached their binding with in_mouse on and stopped with it off.
+These events used the native window/input stack with software-generated
+input. Focus switching used AppKit hide/unhide without a physical Cmd+Tab
+gesture.
+
+Allocation stack logging traced a leaked CFString to CPAL 0.15's
+CoreAudio device name lookup inside SNDDMA_Init. The macOS backend now
+logs the system default and the CoreAudio driver without requesting the
+name property. A separate probe opened and closed the real output device
+12 times per build. Apple leaks reported six unreachable CFStrings
+(384 bytes with stack logging enabled) before the change and zero leaks
+after it. [Audio allocation comparison](target/mac-followup/audio-reopen).
+
+With protocol 68 the native Multiplayer menu received 906 server entries
+from master.ioquake3.org, of which 82 returned a positive ping during the
+sample. directory.ioquake3.org returned 906/106 and master.quake3arena.com
+984/142. The first two configured defaults follow the adjacent ioquake3
+source. A controlled master and game endpoint recorded `getservers 68 empty
+full` followed by `getinfo xxx` and displayed one server with a measured
+ping. The public counts depend on server availability and query duration.
+
+### Dedicated server endurance on macOS
+
+The packaged release ran q3dm17 on a dedicated UDP server with eight
+skill-4 bots, sv_pure 1, and both match limits disabled. A separate
+windowed client joined through 127.0.0.1 with com_maxfps 20. The harness
+sampled RSS and requested server status once per minute. For this run the
+client disabled mouse capture and used a test-only AppKit event observer.
+
+At 18:22:39 the first window received a Quit Apple event and exited with
+code 0. Dock logged sending event 30145 and the client logged receiving
+the same event. The records do not identify what triggered Dock to send it.
+The harness reconnected a new client by UDP and kept the original server
+running. The two window processes have separate memory histories.
+[Quit event records](target/mac-followup/endurance-verified/quit-origin.log).
+
+The final sample was at 3,605.12 seconds of active monotonic time. The
+machine slept during the run, so wall time was longer. All 61 server
+status reports listed all eight named bots. A network player appeared in
+59 reports, with gaps at startup and reconnection. There were 2,259 kills.
+Neither window log nor the server log reported a panic, fatal error or
+connection timeout. The harness terminated both processes after the last
+status report.
+
+| Process | Minute 5 footprint | Minute 30 | Minute 58 | Apple leaks |
+|---|---:|---:|---:|---|
+| Dedicated server | 15.0 MiB | 15.2 MiB | 15.3 MiB | 0 bytes at 5 and 58 |
+| First window | 143.1 MiB | — | — | 14,432 bytes at 5 |
+| Reconnected window | — | 142.7 MiB | 145.1 MiB | 14,272 bytes in 287 objects at both 30 and 58 |
+
+Window samples include AppKit/AppIntents service allocations and an event
+observer in the test harness. The second window's reported unreachable
+bytes stayed constant across the two measurements. This run covers one
+hour on a single server and two client sessions. [Server and client logs,
+RSS, vmmap and leaks](target/mac-followup/endurance-verified).

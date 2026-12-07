@@ -114,6 +114,11 @@ pub struct Sfx {
 #[derive(Clone)]
 pub struct SoundCvars {
     pub s_volume: CvarRef,
+    pub s_muted: CvarRef,
+    pub s_mute_when_minimized: CvarRef,
+    pub s_mute_when_unfocused: CvarRef,
+    pub com_minimized: CvarRef,
+    pub com_unfocused: CvarRef,
     pub s_musicvolume: CvarRef,
     pub s_separation: CvarRef,
     pub s_doppler: CvarRef,
@@ -127,6 +132,11 @@ pub struct SoundCvars {
 impl SoundCvars {
     pub fn register(cvars: &mut Cvars) -> SoundCvars {
         SoundCvars {
+            s_muted: cvars.get("s_muted", "0", flags::ROM),
+            s_mute_when_minimized: cvars.get("s_muteWhenMinimized", "0", flags::ARCHIVE),
+            s_mute_when_unfocused: cvars.get("s_muteWhenUnfocused", "0", flags::ARCHIVE),
+            com_minimized: cvars.get("com_minimized", "0", flags::ROM),
+            com_unfocused: cvars.get("com_unfocused", "0", flags::ROM),
             s_volume: cvars.get("s_volume", "0.8", flags::ARCHIVE),
             s_musicvolume: cvars.get("s_musicvolume", "0.25", flags::ARCHIVE),
             s_separation: cvars.get("s_separation", "0.5", flags::ARCHIVE),
@@ -981,7 +991,7 @@ impl Sound {
         if !self.started || self.muted || rate <= 0 || self.dma.speed <= 0 {
             return;
         }
-        let s_volume = self.cv().s_volume.value();
+        let s_volume = if self.cv().s_muted.is_set() { 0.0 } else { self.cv().s_volume.value() };
         let mut int_volume = (256.0 * volume * s_volume) as i32;
 
         if self.rawend < self.soundtime {

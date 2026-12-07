@@ -424,6 +424,7 @@ pub struct ClientStatic {
     // rendering info
     pub glconfig: refapi::GlConfig,
     pub char_set_shader: i32,
+    pub cyrillic_shader: i32,
     pub white_shader: i32,
     pub console_shader: i32,
 }

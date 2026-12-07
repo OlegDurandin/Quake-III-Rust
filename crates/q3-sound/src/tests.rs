@@ -96,6 +96,24 @@ fn rig(files: &[(&str, Vec<u8>)], samples: i32) -> Rig {
     Rig { snd, com, buf, pos, _dir: dir }
 }
 
+#[test]
+fn window_mute_follows_focus_and_minimize_settings() {
+    use q3_client::sound::SoundSystem;
+    let mut r = rig(&[], 8192);
+    for (focus_lost, minimized, mute_focus, mute_minimized, expected) in [
+        ("1", "1", "0", "0", 0), ("1", "0", "1", "0", 1),
+        ("0", "0", "1", "0", 0), ("0", "1", "0", "1", 1),
+        ("0", "0", "0", "1", 0),
+    ] {
+        for (name, value) in [("com_unfocused", focus_lost), ("com_minimized", minimized),
+            ("s_muteWhenUnfocused", mute_focus), ("s_muteWhenMinimized", mute_minimized)] {
+            r.com.cvars.set(name, value);
+        }
+        r.snd.update_frame(&mut r.com);
+        assert_eq!(r.com.cvars.variable_integer("s_muted"), expected);
+    }
+}
+
 fn stereo(buf: &[u8]) -> Vec<(i16, i16)> {
     buf.as_chunks::<4>()
         .0

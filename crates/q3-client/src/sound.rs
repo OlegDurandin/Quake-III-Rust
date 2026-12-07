@@ -41,6 +41,10 @@ pub trait SoundSystem {
     fn update_entity_position(&mut self, entity_num: i32, origin: Vec3) -> Q3Result<()>;
     /// `S_Update`: mixes the next chunk.
     fn update(&mut self);
+    /// `S_Update` from CL_Frame, including ioquake3's window mute policy.
+    fn update_frame(&mut self, _com: &mut Common) {
+        self.update();
+    }
     fn disable_sounds(&mut self);
     fn begin_registration(&mut self, com: &mut Common) -> Q3Result<()>;
     fn register_sound(&mut self, com: &mut Common, sample: &str, compressed: bool) -> Q3Result<i32>;

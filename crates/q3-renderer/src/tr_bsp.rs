@@ -767,7 +767,9 @@ impl Loader<'_> {
         // PATCH_STITCHING
         r_stitch_all_patches(&mut surfaces);
         r_fix_shared_vertex_lod_error(&mut surfaces);
-        // R_MovePatchSurfacesToHunk: the grids are owned already
+        // R_MovePatchSurfacesToHunk: the grids are owned already. ioq3 fix:
+        // preserve heightLodError as well as widthLodError in the final mesh.
+        // The 1.32 height-table memcpy mistakenly writes back to its source.
 
         com_printf!(
             "...loaded {num_faces} faces, {num_meshes} meshes, {num_tri_surfs} trisurfs, {num_flares} flares\n"

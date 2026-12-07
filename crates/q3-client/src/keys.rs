@@ -404,7 +404,7 @@ impl Field {
         if ch < 32 {
             return false;
         }
-        let c = char::from_u32(ch as u32 & 0xff).unwrap_or('.');
+        let Some(c) = char::from_u32(ch as u32) else { return false };
         if overstrike {
             if self.cursor == MAX_EDIT_LINE - 2 {
                 return false;
@@ -946,7 +946,18 @@ impl ClCtx<'_> {
         if catchers & KEYCATCH_CONSOLE != 0 {
             self.cl.keys.field_char_event(false, key);
         } else if catchers & KEYCATCH_UI != 0 {
-            self.call_ui(&[UI_KEY_EVENT, key | K_CHAR_FLAG, 1])?;
+            // Retail UI_KEY_EVENT has an eight-bit character payload.
+            // Keep the extension below K_CHAR_FLAG and local to the native UI.
+            let payload = if key < 256 {
+                key
+            } else if self.cl.uivm.as_ref().is_some_and(|ui| ui.is_native())
+                && let Some(slot) = char::from_u32(key as u32).and_then(q3_shared::charset::cyrillic_slot)
+            {
+                256 + i32::from(slot)
+            } else {
+                return Ok(());
+            };
+            self.call_ui(&[UI_KEY_EVENT, payload | K_CHAR_FLAG, 1])?;
         } else if catchers & KEYCATCH_MESSAGE != 0 {
             self.cl.keys.field_char_event(true, key);
         } else if self.cl.cls.state == ConnState::Disconnected {

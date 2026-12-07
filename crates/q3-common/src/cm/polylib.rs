@@ -77,14 +77,17 @@ impl Winding {
     /// `None` when the winding is clipped away completely.
     pub fn chop(self, normal: Vec3, dist: f32, epsilon: f32) -> Q3Result<Option<Winding>> {
         let n = self.p.len();
-        let mut dists = Vec::with_capacity(n + 1);
-        let mut sides = Vec::with_capacity(n + 1);
+        if n > MAX_POINTS_ON_WINDING {
+            crate::drop_error!("ClipWinding: MAX_POINTS_ON_WINDING");
+        }
+        let mut dists = [0.0; MAX_POINTS_ON_WINDING + 1];
+        let mut sides = [0; MAX_POINTS_ON_WINDING + 1];
         let mut counts = [0; 3];
 
         // determine sides for each point
-        for p in &self.p {
+        for (i, p) in self.p.iter().enumerate() {
             let dot = p.dot(normal) - dist;
-            dists.push(dot);
+            dists[i] = dot;
             let side = if dot > epsilon {
                 SIDE_FRONT
             } else if dot < -epsilon {
@@ -92,11 +95,11 @@ impl Winding {
             } else {
                 SIDE_ON
             };
-            sides.push(side);
+            sides[i] = side;
             counts[side] += 1;
         }
-        sides.push(sides[0]);
-        dists.push(dists[0]);
+        sides[n] = sides[0];
+        dists[n] = dists[0];
 
         if counts[SIDE_FRONT] == 0 {
             return Ok(None);

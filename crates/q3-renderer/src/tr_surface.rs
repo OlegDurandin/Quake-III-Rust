@@ -17,6 +17,7 @@ use q3_shared::math::{
 use crate::qfiles::{MD3_XYZ_SCALE, Md3Surface, Md3XyzNormal};
 use crate::qgl::{GL_LINES, GL_TRIANGLE_STRIP};
 use crate::tr_flares::FlareKey;
+use crate::native_math::{render_mul_add, render_normalize_fast};
 use crate::{
     FUNCTABLE_MASK, FUNCTABLE_SIZE, GLS_DEFAULT, GLS_DSTBLEND_ONE, GLS_SRCBLEND_ONE, MAX_GRID_SIZE,
     ModelData, SHADER_MAX_INDEXES, SHADER_MAX_VERTEXES, ShaderCommands, SrfSurfaceFace,
@@ -45,7 +46,7 @@ fn decode_md3_normal(sin_table: &[f32; FUNCTABLE_SIZE], normal: i16) -> [f32; 3]
 fn vector_array_normalize(normals: &mut [[f32; 4]]) {
     for n in normals {
         let mut v = Vec3::new(n[0], n[1], n[2]);
-        v.normalize_fast();
+        render_normalize_fast(&mut v);
         n[..3].copy_from_slice(&v.0);
     }
 }
@@ -97,7 +98,7 @@ fn lerp_mesh_vertexes(
             // interpolate the xyz
             let out = &mut tess.xyz[base + j];
             for k in 0..3 {
-                out[k] = ov.xyz[k] as f32 * old_xyz_scale + nv.xyz[k] as f32 * new_xyz_scale;
+                out[k] = render_mul_add(ov.xyz[k] as f32, old_xyz_scale, nv.xyz[k] as f32 * new_xyz_scale);
             }
 
             // FIXME: interpolate lat/long instead?
@@ -105,7 +106,7 @@ fn lerp_mesh_vertexes(
             let uo = decode_md3_normal(sin_table, ov.normal);
             let out = &mut tess.normal[base + j];
             for k in 0..3 {
-                out[k] = uo[k] * old_normal_scale + un[k] * new_normal_scale;
+                out[k] = render_mul_add(uo[k], old_normal_scale, un[k] * new_normal_scale);
             }
         }
         vector_array_normalize(&mut tess.normal[base..base + num_verts]);

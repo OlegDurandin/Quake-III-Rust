@@ -75,6 +75,18 @@ impl SoundSystem for Sound {
     fn update(&mut self) {
         Sound::update(self);
     }
+    /// `S_Update`. ioq3 fix: mute the mix on focus/minimize according to
+    /// the archived switches while keeping music and channel time running.
+    fn update_frame(&mut self, com: &mut Common) {
+        if let Some(cv) = &self.cvars {
+            let mute = (cv.s_mute_when_unfocused.is_set() && cv.com_unfocused.is_set())
+                || (cv.s_mute_when_minimized.is_set() && cv.com_minimized.is_set());
+            if mute != cv.s_muted.is_set() {
+                com.cvars.set("s_muted", if mute { "1" } else { "0" });
+            }
+        }
+        Sound::update(self);
+    }
     fn disable_sounds(&mut self) {
         Sound::disable_sounds(self);
     }

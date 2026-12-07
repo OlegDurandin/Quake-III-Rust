@@ -523,6 +523,16 @@ impl TrRenderer {
         } else {
             com_printf!("...GL_EXT_compiled_vertex_array not found\n");
         }
+        // The macOS C SDL backend supplies no-op locking hooks here.
+        // Locking is optional, but R_DrawElements uses their presence to
+        // select indexed triangles on Apple's OpenGL compatibility driver.
+        #[cfg(target_os = "macos")]
+        if gl.compiled_vertex_array.is_none() {
+            unsafe extern "system" fn lock(_: i32, _: i32) {}
+            unsafe extern "system" fn unlock() {}
+            gl.compiled_vertex_array = Some(CompiledVertexArrayFns { lock_arrays: lock, unlock_arrays: unlock });
+        }
+
     }
 
     /// `GLW_InitGamma`: hardware gamma is supported if the platform takes

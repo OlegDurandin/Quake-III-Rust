@@ -183,6 +183,7 @@ impl Grid {
 
     /// `CM_TransposeGrid`: swaps the rows and columns in place.
     fn transpose(&mut self) {
+        self.points.resize(self.width.max(self.height) * MAX_GRID_SIZE, Vec3::ZERO);
         if self.width > self.height {
             for i in 0..self.height {
                 for j in i + 1..self.width {
@@ -247,6 +248,7 @@ impl Grid {
             if self.width + 2 > MAX_GRID_SIZE {
                 crate::drop_error!("CM_SubdivideGridColumns: grid exceeds MAX_GRID_SIZE");
             }
+            self.points.resize((self.width + 2) * MAX_GRID_SIZE, Vec3::ZERO);
             for j in 0..self.height {
                 let (prev, mid, next) = (self.p(i, j), self.p(i + 1, j), self.p(i + 2, j));
                 // make room for two additional columns: i+1 is replaced,
@@ -326,12 +328,15 @@ fn snap_vector(normal: &mut Vec3) {
 }
 
 /// Grid of plane numbers for the two triangles of each grid cell.
-struct GridPlanes(Vec<[i32; 2]>);
+struct GridPlanes {
+    cells: Vec<[i32; 2]>,
+    height: usize,
+}
 
 impl GridPlanes {
     #[inline]
     fn get(&self, i: usize, j: usize) -> [i32; 2] {
-        self.0[i * MAX_GRID_SIZE + j]
+        self.cells[i * self.height + j]
     }
 }
 
@@ -629,12 +634,15 @@ impl Generator {
         const EN_LEFT: usize = 3;
 
         // find the planes for each triangle of the grid
-        let mut gp = GridPlanes(vec![[0; 2]; MAX_GRID_SIZE * MAX_GRID_SIZE]);
+        let mut gp = GridPlanes {
+            cells: Vec::with_capacity((grid.width - 1) * (grid.height - 1)),
+            height: grid.height - 1,
+        };
         for i in 0..grid.width - 1 {
             for j in 0..grid.height - 1 {
                 let t0 = self.find_plane(grid.p(i, j), grid.p(i + 1, j), grid.p(i + 1, j + 1))?;
                 let t1 = self.find_plane(grid.p(i + 1, j + 1), grid.p(i, j + 1), grid.p(i, j))?;
-                gp.0[i * MAX_GRID_SIZE + j] = [t0, t1];
+                gp.cells.push([t0, t1]);
             }
         }
 
@@ -764,7 +772,7 @@ impl PatchCollide {
             height,
             wrap_width: false,
             wrap_height: false,
-            points: vec![Vec3::ZERO; MAX_GRID_SIZE * MAX_GRID_SIZE],
+            points: vec![Vec3::ZERO; width * MAX_GRID_SIZE],
         };
         for i in 0..width {
             for j in 0..height {

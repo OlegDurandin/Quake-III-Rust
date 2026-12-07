@@ -25,6 +25,7 @@
 use q3_shared::com_printf;
 use q3_shared::math::{Vec3, q_rsqrt};
 
+use crate::native_math::{render_dot, render_mul_add, render_normalize_fast};
 use crate::{
     Deform, DeformStage, EntityRef, FUNCTABLE_MASK, FUNCTABLE_SIZE, GenFunc, SHADER_MAX_VERTEXES,
     TexModInfo, TrGlobals, TrRenderer, WaveForm, myftol,
@@ -88,8 +89,8 @@ pub fn wave_value(
 pub fn calc_transform_tex_coords(tmi: &TexModInfo, st: &mut [[f32; 2]]) {
     for c in st {
         let (s, t) = (c[0], c[1]);
-        c[0] = s * tmi.matrix[0][0] + t * tmi.matrix[1][0] + tmi.translate[0];
-        c[1] = s * tmi.matrix[0][1] + t * tmi.matrix[1][1] + tmi.translate[1];
+        c[0] = render_mul_add(s, tmi.matrix[0][0], t * tmi.matrix[1][0]) + tmi.translate[0];
+        c[1] = render_mul_add(s, tmi.matrix[0][1], t * tmi.matrix[1][1]) + tmi.translate[1];
     }
 }
 
@@ -178,8 +179,8 @@ pub fn calc_turbulent_tex_coords(
         let i1 = (((v[1] as f64 * 1.0 / 128.0 * 0.125 + now) * FUNCTABLE_SIZE as f64) as i64)
             as usize
             & FUNCTABLE_MASK;
-        c[0] = s + sin_table[i0] * wf.amplitude;
-        c[1] = t + sin_table[i1] * wf.amplitude;
+        c[0] = render_mul_add(sin_table[i0], wf.amplitude, s);
+        c[1] = render_mul_add(sin_table[i1], wf.amplitude, t);
     }
 }
 
@@ -193,15 +194,15 @@ pub fn calc_environment_tex_coords(
 ) {
     for ((c, v), n) in st.iter_mut().zip(xyz).zip(normal) {
         let mut viewer = view_origin - Vec3::new(v[0], v[1], v[2]);
-        viewer.normalize_fast();
+        render_normalize_fast(&mut viewer);
 
         let n = Vec3::new(n[0], n[1], n[2]);
-        let d = n.dot(viewer);
+        let d = render_dot(n, viewer);
 
         let reflected = Vec3::new(
-            n[0] * 2.0 * d - viewer[0],
-            n[1] * 2.0 * d - viewer[1],
-            n[2] * 2.0 * d - viewer[2],
+            render_mul_add(n[0] * 2.0, d, -viewer[0]),
+            render_mul_add(n[1] * 2.0, d, -viewer[1]),
+            render_mul_add(n[2] * 2.0, d, -viewer[2]),
         );
 
         c[0] = (0.5 + reflected[1] as f64 * 0.5) as f32;
@@ -983,14 +984,14 @@ impl TrRenderer {
         let tess = &mut *self.tess;
         for i in 0..tess.num_vertexes {
             let normal = v3(&tess.normal[i]);
-            let incoming = normal.dot(light_dir);
+            let incoming = render_dot(normal, light_dir);
             if incoming <= 0.0 {
                 tess.svars.colors[i] = ambient_light_int;
                 continue;
             }
             let c = &mut tess.svars.colors[i];
             for k in 0..3 {
-                let j = myftol(ambient_light[k] + incoming * directed_light[k]).min(255);
+                let j = myftol(render_mul_add(incoming, directed_light[k], ambient_light[k])).min(255);
                 c[k] = j as u8;
             }
             c[3] = 255;

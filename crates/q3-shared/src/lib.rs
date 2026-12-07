@@ -2,6 +2,7 @@
 //!
 //! Port of `code/game/q_shared.h`, `q_shared.c` and `q_math.c`.
 
+pub mod charset;
 pub mod game;
 pub mod info;
 pub mod latin1;

@@ -18,6 +18,7 @@ use q3_shared::math::{
     rotate_point_around_vector,
 };
 
+use crate::native_math::{render_dot, render_mul_add};
 use crate::{
     CULL_CLIP, CULL_IN, CULL_OUT, CullType, DRAWSURF_MASK, DrawSurf, EntityRef, MAX_DRAWSURFS,
     MAX_SHADERS, ModelData, OrientationR, QSORT_ENTITYNUM_SHIFT, QSORT_FOGNUM_SHIFT,
@@ -39,10 +40,9 @@ pub fn my_gl_mult_matrix(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     let mut out = [0.0f32; 16];
     for i in 0..4 {
         for j in 0..4 {
-            out[i * 4 + j] = a[i * 4] * b[j]
-                + a[i * 4 + 1] * b[4 + j]
-                + a[i * 4 + 2] * b[8 + j]
-                + a[i * 4 + 3] * b[12 + j];
+            let xy = render_mul_add(a[i * 4], b[j], a[i * 4 + 1] * b[4 + j]);
+            let xyz = render_mul_add(a[i * 4 + 2], b[8 + j], xy);
+            out[i * 4 + j] = render_mul_add(a[i * 4 + 3], b[12 + j], xyz);
         }
     }
     out
@@ -85,7 +85,7 @@ pub fn r_rotate_for_entity(ent: &TrRefEntity, view_parms: &ViewParms) -> Orienta
     };
 
     for i in 0..3 {
-        or.view_origin[i] = delta.dot(or.axis[i]) * axis_length;
+        or.view_origin[i] = render_dot(delta, or.axis[i]) * axis_length;
     }
     or
 }
@@ -385,7 +385,7 @@ impl TrRenderer {
             m[r] = vp.ori.axis[r][0];
             m[4 + r] = vp.ori.axis[r][1];
             m[8 + r] = vp.ori.axis[r][2];
-            m[12 + r] = -origin[0] * m[r] + -origin[1] * m[4 + r] + -origin[2] * m[8 + r];
+            m[12 + r] = render_dot(-origin, vp.ori.axis[r]);
         }
         m[15] = 1.0;
 
@@ -1111,6 +1111,19 @@ mod tests {
         id[15] = 1.0;
         assert_eq!(my_gl_mult_matrix(&id, &S_FLIP_MATRIX), S_FLIP_MATRIX);
         assert_eq!(my_gl_mult_matrix(&S_FLIP_MATRIX, &id), S_FLIP_MATRIX);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn matrix_preserves_arm64_c_rounding() {
+        let mut a = [0.0; 16];
+        let mut b = [0.0; 16];
+        a[0] = 1.0 + f32::EPSILON;
+        a[1] = -1.0;
+        b[0] = 1.0 - f32::EPSILON;
+        b[4] = 1.0;
+        // Exact bits from the macOS release build of myGlMultMatrix.
+        assert_eq!(my_gl_mult_matrix(&a, &b)[0].to_bits(), 0xa880_0000);
     }
 
     #[test]

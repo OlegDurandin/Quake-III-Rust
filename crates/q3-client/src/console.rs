@@ -34,7 +34,7 @@ const PM_INTERMISSION: i32 = 5;
 /// `COLOR_WHITE` as a color index.
 const WHITE: u16 = 7;
 /// A blank cell: a white space.
-const BLANK: u16 = (WHITE << 8) | b' ' as u16;
+const BLANK: u16 = (WHITE << 13) | b' ' as u16;
 
 // vmMain commands (cg_public.h)
 const CG_CROSSHAIR_PLAYER: i32 = 4;
@@ -63,7 +63,7 @@ pub struct ConCvars {
 #[derive(Debug)]
 pub struct Console {
     pub initialized: bool,
-    /// Characters with their color index in the high byte.
+    /// Glyph code in the low 13 bits and the three-bit console color above it.
     pub text: Vec<u16>,
     /// Line where the next message will be printed.
     pub current: i32,
@@ -124,7 +124,7 @@ impl Console {
 
     /// Line `l` as plain text, trailing blanks removed.
     pub fn line_text(&self, l: i32) -> String {
-        let s: String = self.line(l).iter().map(|&c| char::from((c & 0xff) as u8)).collect();
+        let s: String = self.line(l).iter().map(|&c| char::from_u32(u32::from(c & 0x1fff)).unwrap_or('.')).collect();
         s.trim_end_matches(' ').to_owned()
     }
 
@@ -152,7 +152,7 @@ impl Console {
         // ioq3 fix: characters are unsigned, so Latin-1 text above 127
         // doesn't sign-extend into the color byte
         let chars: Vec<u16> =
-            txt.chars().map(|c| if (c as u32) < 256 { c as u16 } else { b'.' as u16 }).collect();
+            txt.chars().map(|c| if (c as u32) < 256 || q3_shared::charset::cyrillic_slot(c).is_some() { c as u16 } else { b'.' as u16 }).collect();
         let mut color = WHITE;
         let mut i = 0;
         while i < chars.len() {
@@ -175,7 +175,7 @@ impl Console {
                 _ => {
                     // display character and advance
                     let y = self.current.rem_euclid(self.totallines);
-                    self.text[(y * self.linewidth + self.x) as usize] = (color << 8) | c;
+                    self.text[(y * self.linewidth + self.x) as usize] = (color << 13) | c;
                     self.x += 1;
                     if self.x >= self.linewidth {
                         self.linefeed(skipnotify, realtime);
@@ -294,7 +294,7 @@ impl Console {
         }
         // skip empty lines
         let mut l = self.current - self.totallines + 1;
-        while l <= self.current && self.line(l).iter().all(|&c| c & 0xff == b' ' as u16) {
+        while l <= self.current && self.line(l).iter().all(|&c| c & 0x1fff == b' ' as u16) {
             l += 1;
         }
         let mut out = String::new();
@@ -308,7 +308,7 @@ impl Console {
 
 /// The color of a console cell.
 fn cell_color(c: u16) -> usize {
-    ((c >> 8) & 7) as usize
+    ((c >> 13) & 7) as usize
 }
 
 impl ClCtx<'_> {
@@ -387,7 +387,7 @@ impl ClCtx<'_> {
         }
         com_printf!("Dumped console text to {}.\n", filename);
         let text = self.cl.con.dump_text();
-        self.com.fs.write_file(&filename, &q3_shared::latin1::encode(&text));
+        self.com.fs.write_file(&filename, &q3_shared::latin1::encode_local_text(&text));
     }
 
     /// `Con_ToggleConsole_f`.
@@ -515,14 +515,14 @@ impl ClCtx<'_> {
             let line = self.cl.con.line(i).to_vec();
             let xadjust = self.cl.con.xadjust as i32;
             for (x, &c) in line.iter().enumerate() {
-                if c & 0xff == b' ' as u16 {
+                if c & 0x1fff == b' ' as u16 {
                     continue;
                 }
                 if cell_color(c) != current_color {
                     current_color = cell_color(c);
                     self.cl.re.set_color(Some(G_COLOR_TABLE[current_color]));
                 }
-                self.scr_draw_small_char(x_offset + xadjust + (x as i32 + 1) * SMALLCHAR_WIDTH, v, (c & 0xff) as i32);
+                self.scr_draw_small_char(x_offset + xadjust + (x as i32 + 1) * SMALLCHAR_WIDTH, v, (c & 0x1fff) as i32);
             }
             v += SMALLCHAR_HEIGHT;
         }
@@ -615,14 +615,14 @@ impl ClCtx<'_> {
             if current - row < totallines {
                 let line = self.cl.con.line(row).to_vec();
                 for (x, &c) in line.iter().enumerate() {
-                    if c & 0xff == b' ' as u16 {
+                    if c & 0x1fff == b' ' as u16 {
                         continue;
                     }
                     if cell_color(c) != current_color {
                         current_color = cell_color(c);
                         self.cl.re.set_color(Some(G_COLOR_TABLE[current_color]));
                     }
-                    self.scr_draw_small_char(xadjust + (x as i32 + 1) * SMALLCHAR_WIDTH, y, (c & 0xff) as i32);
+                    self.scr_draw_small_char(xadjust + (x as i32 + 1) * SMALLCHAR_WIDTH, y, (c & 0x1fff) as i32);
                 }
             }
             // else past the scrollback wrap point
@@ -855,7 +855,10 @@ mod tests {
         assert_eq!(c.times[l as usize % NUM_CON_TIMES], 100);
         // Latin-1 text keeps its byte
         c.print("caf\u{e9}\n", 0);
-        assert_eq!(c.line(c.current - 1)[3] & 0xff, 0xe9);
+        assert_eq!(c.line(c.current - 1)[3] & 0x1fff, 0xe9);
+        c.print("^2Ёжик\n", 0);
+        assert_eq!(c.line_text(c.current - 1), "Ёжик");
+        assert_eq!(cell_color(c.line(c.current - 1)[1]), 2);
     }
 
     #[test]

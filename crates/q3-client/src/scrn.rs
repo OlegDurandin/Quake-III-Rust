@@ -84,7 +84,7 @@ pub fn big_string_width(s: &str) -> i32 {
 
 /// The characters of `s` with the color escapes resolved: `(color index
 /// or None, char)` pairs as `SCR_DrawStringExt` walks them.
-fn colored_chars(s: &str) -> Vec<(Option<usize>, u8)> {
+fn colored_chars(s: &str) -> Vec<(Option<usize>, i32)> {
     let chars: Vec<char> = s.chars().collect();
     let mut out = Vec::with_capacity(chars.len());
     let mut i = 0;
@@ -95,7 +95,7 @@ fn colored_chars(s: &str) -> Vec<(Option<usize>, u8)> {
             continue;
         }
         let c = chars[i] as u32;
-        out.push((None, if c < 256 { c as u8 } else { b'.' }));
+        out.push((None, c as i32));
         i += 1;
     }
     out
@@ -304,27 +304,31 @@ impl ClCtx<'_> {
 
     /// `SCR_DrawChar`: a char at the 640x480 virtual screen size.
     fn scr_draw_char(&mut self, x: i32, y: i32, size: f32, ch: i32) {
-        let ch = ch & 255;
         if ch == ' ' as i32 || (y as f32) < -size {
             return;
         }
         let (ax, ay, aw, ah) = self.scr_adjust_from_640(x as f32, y as f32, size, size);
+        let (ch, shader) = match char::from_u32(ch as u32).and_then(q3_shared::charset::cyrillic_slot) {
+            Some(slot) => (i32::from(slot), self.cl.cls.cyrillic_shader),
+            None => (ch & 255, self.cl.cls.char_set_shader),
+        };
         let frow = (ch >> 4) as f32 * 0.0625;
         let fcol = (ch & 15) as f32 * 0.0625;
-        let shader = self.cl.cls.char_set_shader;
         self.cl.re.draw_stretch_pic(ax, ay, aw, ah, fcol, frow, fcol + 0.0625, frow + 0.0625, shader);
     }
 
     /// `SCR_DrawSmallChar`: small chars are drawn at native screen
     /// resolution.
     pub fn scr_draw_small_char(&mut self, x: i32, y: i32, ch: i32) {
-        let ch = ch & 255;
         if ch == ' ' as i32 || y < -SMALLCHAR_HEIGHT {
             return;
         }
+        let (ch, shader) = match char::from_u32(ch as u32).and_then(q3_shared::charset::cyrillic_slot) {
+            Some(slot) => (i32::from(slot), self.cl.cls.cyrillic_shader),
+            None => (ch & 255, self.cl.cls.char_set_shader),
+        };
         let frow = (ch >> 4) as f32 * 0.0625;
         let fcol = (ch & 15) as f32 * 0.0625;
-        let shader = self.cl.cls.char_set_shader;
         self.cl.re.draw_stretch_pic(
             x as f32,
             y as f32,
@@ -347,7 +351,7 @@ impl ClCtx<'_> {
         let mut xx = x;
         for &(esc, c) in &chars {
             if esc.is_none() {
-                self.scr_draw_char(xx + 2, y + 2, size, c as i32);
+                self.scr_draw_char(xx + 2, y + 2, size, c);
                 xx += size as i32;
             }
         }
@@ -364,7 +368,7 @@ impl ClCtx<'_> {
                     }
                 }
                 None => {
-                    self.scr_draw_char(xx, y, size, c as i32);
+                    self.scr_draw_char(xx, y, size, c);
                     xx += size as i32;
                 }
             }
@@ -387,7 +391,7 @@ impl ClCtx<'_> {
                     }
                 }
                 None => {
-                    self.scr_draw_small_char(xx, y, c as i32);
+                    self.scr_draw_small_char(xx, y, c);
                     xx += SMALLCHAR_WIDTH;
                 }
             }
@@ -412,6 +416,6 @@ mod tests {
         assert_eq!(big_string_width("^1a^7bc"), 48);
         assert_eq!(big_string_width(""), 0);
         let c = colored_chars("^3x^^");
-        assert_eq!(c, [(Some(3), 0), (None, b'x'), (None, b'^'), (None, b'^')]);
+        assert_eq!(c, [(Some(3), 0), (None, 120), (None, 94), (None, 94)]);
     }
 }

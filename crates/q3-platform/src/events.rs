@@ -13,7 +13,7 @@ pub enum SysEventKind {
     /// keyboard's auto-repeat (`CL_KeyEvent` counts them; ioq3 drops them
     /// when nothing catches keys, so held keys don't retrigger binds).
     Key { key: i32, down: bool, repeat: bool },
-    /// `SE_CHAR`: a typed character (Latin-1).
+    /// `SE_CHAR`: a typed character from the active keyboard layout.
     Char(i32),
     /// `SE_MOUSE`: relative mouse motion while the mouse is grabbed.
     Mouse { dx: i32, dy: i32 },

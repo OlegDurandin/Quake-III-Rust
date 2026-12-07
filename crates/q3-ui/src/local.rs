@@ -431,41 +431,46 @@ pub struct MenuCommon {
     pub ownerdraw: Option<ItemDrawFn>,
 }
 
-/// `mfield_t`: an edit line. The buffer is the C byte array (Latin-1,
-/// NUL-terminated); [`MField::text`] / [`MField::set_text`] convert.
+/// `mfield_t`: a NUL-terminated edit line. Native fields also hold the
+/// extra Cyrillic glyphs, with cursor and scroll positions measured in glyphs.
 #[derive(Debug, Clone)]
 pub struct MField {
     pub cursor: i32,
     pub scroll: i32,
     pub width_in_chars: i32,
-    pub buffer: [u8; MAX_EDIT_LINE],
+    pub buffer: Box<[char; MAX_EDIT_LINE]>,
     pub maxchars: i32,
 }
 
 impl Default for MField {
     fn default() -> Self {
-        MField { cursor: 0, scroll: 0, width_in_chars: 0, buffer: [0; MAX_EDIT_LINE], maxchars: 0 }
+        MField { cursor: 0, scroll: 0, width_in_chars: 0, buffer: Box::new(['\0'; MAX_EDIT_LINE]), maxchars: 0 }
     }
 }
 
 impl MField {
     /// `strlen( buffer )`.
     pub fn len(&self) -> usize {
-        self.buffer.iter().position(|&b| b == 0).unwrap_or(MAX_EDIT_LINE)
+        self.buffer.iter().position(|&b| b == '\0').unwrap_or(MAX_EDIT_LINE)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.buffer[0] == 0
+        self.buffer[0] == '\0'
     }
 
     /// The buffer as a string.
     pub fn text(&self) -> String {
-        q3_shared::latin1::decode_cstr(&self.buffer)
+        self.buffer[..self.len()].iter().collect()
     }
 
     /// `Q_strncpyz( buffer, s, sizeof(buffer) )`.
     pub fn set_text(&mut self, s: &str) {
-        q3_shared::latin1::encode_into(s, &mut self.buffer);
+        let mut count = 0;
+        for c in s.chars().take(MAX_EDIT_LINE - 1).take_while(|&c| c != '\0') {
+            self.buffer[count] = c;
+            count += 1;
+        }
+        self.buffer[count] = '\0';
     }
 }
 
@@ -677,6 +682,7 @@ pub struct UiStatic {
     pub menu_back_shader: QHandle,
     pub menu_back_no_logo_shader: QHandle,
     pub charset: QHandle,
+    pub charset_cyrillic: QHandle,
     pub charset_prop: QHandle,
     pub charset_prop_glow: QHandle,
     pub charset_prop_b: QHandle,

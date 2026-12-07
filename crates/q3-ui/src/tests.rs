@@ -531,6 +531,14 @@ fn menu_field_key_filters() {
     let mut key = K_ENTER;
     mfield::menu_field_key(&mut imp, 104, &mut item, &mut key);
     assert_eq!(key, K_TAB);
+    item.generic.flags = 0;
+    for c in "Ёж".chars() {
+        let slot = i32::from(q3_shared::charset::cyrillic_slot(c).unwrap());
+        let mut key = K_CHAR_FLAG | (256 + slot);
+        mfield::menu_field_key(&mut imp, 104, &mut item, &mut key);
+    }
+    assert_eq!(item.field().text(), "7Ёж");
+    assert_eq!(item.field().cursor, 3);
 }
 
 /// A menu with every widget, for the generic key handling.

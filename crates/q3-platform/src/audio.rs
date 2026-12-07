@@ -197,6 +197,11 @@ impl SoundDevice for CpalDevice {
                 *self.shared.lock() = vec![0; samples * RING_SAMPLE_BYTES];
                 self.shared.pos.store(0, Ordering::Release);
                 if let Some(stream) = self.open(&device, format, &config) {
+                    // SNDDMA_Init reports the driver. On macOS, CPAL 0.15's
+                    // name() also allocates a Core Audio CFString it never releases.
+                    #[cfg(target_os = "macos")]
+                    let name = "system default (CoreAudio)";
+                    #[cfg(not(target_os = "macos"))]
                     let name = device.name().unwrap_or_default();
                     com_printf!("OK\n");
                     com_printf!(

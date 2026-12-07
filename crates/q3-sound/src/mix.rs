@@ -364,7 +364,7 @@ impl Sound {
     /// transfers them to the device.
     pub(crate) fn paint_channels(&mut self, endtime: i32) {
         let Some(cv) = self.cvars.clone() else { return };
-        self.snd_vol = (cv.s_volume.value() * 255.0) as i32;
+        self.snd_vol = if cv.s_muted.is_set() { 0 } else { (cv.s_volume.value() * 255.0) as i32 };
         let snd_vol = self.snd_vol;
 
         while self.paintedtime < endtime {

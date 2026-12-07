@@ -556,9 +556,10 @@ impl Server {
         let zombietime = cv.get("sv_zombietime", "2", TEMP);
         cv.get("nextmap", "", TEMP);
 
-        let master_defaults = ["master.quake3arena.com", "", "", "", ""];
+        // ioq3 fix: register both default directories.
+        let master_defaults = ["master.quake3arena.com", "directory.ioquake3.org", "", "", ""];
         let master = (0..MAX_MASTER_SERVERS)
-            .map(|i| cv.get(&format!("sv_master{}", i + 1), master_defaults[i], ARCHIVE))
+            .map(|i| cv.get(&format!("sv_master{}", i + 1), master_defaults[i], if i < 2 { 0 } else { ARCHIVE }))
             .collect();
         let reconnectlimit = cv.get("sv_reconnectlimit", "3", 0);
         let showloss = cv.get("sv_showloss", "0", 0);

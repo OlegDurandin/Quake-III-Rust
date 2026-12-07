@@ -1139,6 +1139,7 @@ pub fn menu_default_key(ui: &mut Ui, imp: &mut dyn UiImport, menu: MenuId, mut k
 /// `Menu_Cache`.
 pub fn menu_cache(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     let uis = &mut ui.uis;
+    uis.charset_cyrillic = imp.r_register_shader_no_mip(q3_shared::charset::CYRILLIC_SHADER)?;
     uis.charset = imp.r_register_shader_no_mip("gfx/2d/bigchars")?;
     uis.charset_prop = imp.r_register_shader_no_mip("menu/art/font1_prop.tga")?;
     uis.charset_prop_glow = imp.r_register_shader_no_mip("menu/art/font1_prop_glo.tga")?;

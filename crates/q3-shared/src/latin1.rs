@@ -25,6 +25,25 @@ pub fn encode(s: &str) -> Vec<u8> {
     s.chars().map(char_to_byte).collect()
 }
 
+/// Local configuration and console dumps keep the retail encoding whenever
+/// possible. Mark UTF-8 explicitly so legacy Latin-1 files stay unambiguous.
+pub fn encode_local_text(s: &str) -> Vec<u8> {
+    if s.chars().all(|c| u32::from(c) <= 255) {
+        return encode(s);
+    }
+    let mut bytes = Vec::with_capacity(3 + s.len());
+    bytes.extend_from_slice(b"\xef\xbb\xbf");
+    bytes.extend_from_slice(s.as_bytes());
+    bytes
+}
+
+pub fn decode_local_text(bytes: &[u8]) -> String {
+    if let Some(text) = bytes.strip_prefix(b"\xef\xbb\xbf").and_then(|b| std::str::from_utf8(b).ok()) {
+        return text.to_owned();
+    }
+    decode(bytes)
+}
+
 /// Encodes into `buf` as a NUL-terminated string, truncating like
 /// `Q_strncpyz`. Does nothing if `buf` is empty.
 pub fn encode_into(s: &str, buf: &mut [u8]) {
@@ -54,6 +73,13 @@ mod tests {
     fn round_trip() {
         let bytes: Vec<u8> = (1..=255).collect();
         assert_eq!(encode(&decode(&bytes)), bytes);
+    }
+
+    #[test]
+    fn local_config_round_trip() {
+        assert_eq!(encode_local_text("café"), b"caf\xe9");
+        assert_eq!(decode_local_text(b"caf\xc3\xa9"), "cafÃ©");
+        assert_eq!(decode_local_text(&encode_local_text("имя Ёж")), "имя Ёж");
     }
 
     #[test]

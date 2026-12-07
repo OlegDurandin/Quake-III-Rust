@@ -80,6 +80,7 @@ pub mod tr_image_pcx;
 pub mod tr_image_tga;
 pub mod tr_init;
 pub mod tr_light;
+mod native_math;
 pub mod tr_main;
 pub mod tr_marks;
 pub mod tr_mesh;

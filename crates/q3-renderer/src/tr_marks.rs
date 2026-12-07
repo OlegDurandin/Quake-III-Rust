@@ -5,6 +5,7 @@ use q3_client::refapi::MarkFragment;
 use q3_shared::math::{Vec3, add_point_to_bounds, clear_bounds};
 use q3_shared::surfaceflags::{CONTENTS_FOG, SURF_NOIMPACT, SURF_NOMARKS};
 
+use crate::native_math::{render_cross, render_dot, render_mul_add, render_normalize_fast};
 use crate::{CONTENTS_NODE, SIDE_BACK, SIDE_FRONT, SIDE_ON, SurfaceData, TrRenderer, World};
 
 /// `MAX_VERTS_ON_POLY`.
@@ -40,7 +41,7 @@ fn r_chop_poly_behind_plane(
 
     // determine sides for each point
     for (i, p) in input.iter().enumerate() {
-        let dot = p.dot(normal) - dist;
+        let dot = render_dot(*p, normal) - dist;
         dists[i] = dot;
         sides[i] = if dot > epsilon {
             SIDE_FRONT
@@ -88,7 +89,7 @@ fn r_chop_poly_behind_plane(
 
         let mut clip = Vec3::ZERO;
         for j in 0..3 {
-            clip[j] = p1[j] + dot * (p2[j] - p1[j]);
+            clip[j] = render_mul_add(dot, p2[j] - p1[j], p1[j]);
         }
         out[num_out] = clip;
         num_out += 1;
@@ -222,7 +223,7 @@ fn r_box_surfaces_r(
                     let s = f.plane.box_on_side(mins, maxs);
                     if s == 1 || s == 2 {
                         surf.view_count = view_count;
-                    } else if f.plane.normal.dot(dir) as f64 > -0.5 {
+                    } else if render_dot(f.plane.normal, dir) as f64 > -0.5 {
                         // don't add faces that make sharp angles with the
                         // projection direction
                         surf.view_count = view_count;
@@ -281,17 +282,17 @@ impl TrRenderer {
         for i in 0..num_points {
             let v1 = points[(i + 1) % num_points] - points[i];
             let v2 = points[i] - (points[i] + projection);
-            let mut n = v1.cross(v2);
-            n.normalize_fast();
-            dists.push(n.dot(points[i]));
+            let mut n = render_cross(v1, v2);
+            render_normalize_fast(&mut n);
+            dists.push(render_dot(n, points[i]));
             normals.push(n);
         }
         // near and far clipping planes for the projection
         normals.push(projection_dir);
-        dists.push(projection_dir.dot(points[0]) - 32.0);
+        dists.push(render_dot(projection_dir, points[0]) - 32.0);
         let back = Vec3::ZERO - projection_dir;
         normals.push(back);
-        dists.push(back.dot(points[0]) - 20.0);
+        dists.push(render_dot(back, points[0]) - 20.0);
 
         let Some(world) = self.tr.world.as_deref_mut() else {
             return 0;
@@ -342,9 +343,9 @@ impl TrRenderer {
                                 // check the normal of this triangle
                                 let v1 = clip_points[0][0] - clip_points[0][1];
                                 let v2 = clip_points[0][2] - clip_points[0][1];
-                                let mut normal = v1.cross(v2);
-                                normal.normalize_fast();
-                                if (normal.dot(projection_dir) as f64) < limit {
+                                let mut normal = render_cross(v1, v2);
+                                render_normalize_fast(&mut normal);
+                                if (render_dot(normal, projection_dir) as f64) < limit {
                                     // add the fragments of this triangle
                                     r_add_mark_fragments(
                                         3,
@@ -363,7 +364,7 @@ impl TrRenderer {
                 }
                 SurfaceData::Face(surf) => {
                     // check the normal of this face
-                    if surf.plane.normal.dot(projection_dir) as f64 > -0.5 {
+                    if render_dot(surf.plane.normal, projection_dir) as f64 > -0.5 {
                         continue;
                     }
                     for tri in surf.indices.as_chunks::<3>().0 {

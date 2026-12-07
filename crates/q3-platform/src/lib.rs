@@ -45,6 +45,8 @@ pub trait PlatformApp {
     /// [`with_active_event_loop`] so the renderer can create the window.
     /// Returns false to leave the event loop.
     fn frame(&mut self) -> bool;
+    /// AppKit can terminate directly from its application menu.
+    fn exiting(&mut self) {}
 }
 
 struct Runner<'a, A: PlatformApp> {
@@ -58,9 +60,11 @@ impl<A: PlatformApp> ApplicationHandler for Runner<'_, A> {
         self.started = true;
     }
 
-    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let time = self.app.milliseconds();
-        if let Some(input) = self.app.input() {
+        if let Some(input) = self.app.input()
+            && input.owns_window(id)
+        {
             input.handle_window_event(&event, time);
         }
     }
@@ -70,6 +74,10 @@ impl<A: PlatformApp> ApplicationHandler for Runner<'_, A> {
         if let Some(input) = self.app.input() {
             input.handle_device_event(&event, time);
         }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.app.exiting();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {

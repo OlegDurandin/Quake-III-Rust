@@ -46,7 +46,7 @@ pub fn mfield_draw(
     }
     let start = prestep.clamp(0, MAX_EDIT_LINE as i32) as usize;
     let end = (prestep + draw_len).clamp(start as i32, MAX_EDIT_LINE as i32) as usize;
-    let s = q3_shared::latin1::decode_cstr(&edit.buffer[start..end]);
+    let s: String = edit.buffer[start..end].iter().take_while(|&&c| c != '\0').collect();
 
     uis.draw_string(imp, x, y, &s, style, color);
 
@@ -82,10 +82,10 @@ pub fn mfield_draw(
 /// `MField_Paste`.
 pub fn mfield_paste(imp: &mut dyn UiImport, edit: &mut MField) {
     // the C buffer holds 63 characters
-    let paste: Vec<u8> = q3_shared::latin1::encode(&imp.get_clipboard_data());
+    let paste = imp.get_clipboard_data();
 
     // send as if typed, so insert / overstrike works properly
-    for &c in paste.iter().take(63).take_while(|&&c| c != 0) {
+    for c in paste.chars().take(63).take_while(|&c| c != '\0') {
         mfield_char_event(imp, edit, c as i32);
     }
 }
@@ -216,7 +216,7 @@ pub fn mfield_char_event(imp: &mut dyn UiImport, edit: &mut MField, ch: i32) {
         edit.buffer.copy_within(c..=len as usize, c + 1);
     }
 
-    edit.buffer[edit.cursor as usize] = ch as u8;
+    edit.buffer[edit.cursor as usize] = char::from_u32(ch as u32).unwrap_or('?');
     if edit.maxchars == 0 || edit.cursor < edit.maxchars - 1 {
         edit.cursor += 1;
     }
@@ -226,13 +226,13 @@ pub fn mfield_char_event(imp: &mut dyn UiImport, edit: &mut MField, ch: i32) {
     }
 
     if edit.cursor == len + 1 {
-        edit.buffer[edit.cursor as usize] = 0;
+        edit.buffer[edit.cursor as usize] = '\0';
     }
 }
 
 /// `MField_Clear`.
 pub fn mfield_clear(edit: &mut MField) {
-    edit.buffer[0] = 0;
+    edit.buffer[0] = '\0';
     edit.cursor = 0;
     edit.scroll = 0;
 }
@@ -319,6 +319,9 @@ pub fn menu_field_key(imp: &mut dyn UiImport, buzz_sound: SfxHandle, m: &mut Men
         _ => {
             if keycode & K_CHAR_FLAG != 0 {
                 keycode &= !K_CHAR_FLAG;
+                if let Some(c) = keycode.checked_sub(256).and_then(|n| u8::try_from(n).ok()).and_then(q3_shared::charset::cyrillic_char) {
+                    keycode = c as i32;
+                }
                 let flags = m.generic.flags;
                 let is = |f: fn(&u8) -> bool| (0..256).contains(&keycode) && f(&(keycode as u8));
 
@@ -326,7 +329,7 @@ pub fn menu_field_key(imp: &mut dyn UiImport, buzz_sound: SfxHandle, m: &mut Men
                     keycode -= ('a' as i32) - ('A' as i32);
                 } else if flags & QMF_LOWERCASE != 0 && is(u8::is_ascii_uppercase) {
                     keycode -= ('A' as i32) - ('a' as i32);
-                } else if flags & QMF_NUMBERSONLY != 0 && is(u8::is_ascii_alphabetic) {
+                } else if flags & QMF_NUMBERSONLY != 0 && (is(u8::is_ascii_alphabetic) || keycode > 255) {
                     return buzz_sound;
                 }
 

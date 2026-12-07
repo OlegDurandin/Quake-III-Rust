@@ -489,11 +489,14 @@ impl UiStatic {
                 continue;
             }
 
-            let ch = byte(chars[i]);
-            if ch != b' ' {
+            let (ch, shader) = match q3_shared::charset::cyrillic_slot(chars[i]) {
+                Some(slot) => (slot, self.charset_cyrillic),
+                None => (byte(chars[i]), self.charset),
+            };
+            if chars[i] != ' ' {
                 let frow = (ch >> 4) as f32 * 0.0625;
                 let fcol = (ch & 15) as f32 * 0.0625;
-                imp.r_draw_stretch_pic(ax, ay, aw, ah, fcol, frow, fcol + 0.0625, frow + 0.0625, self.charset);
+                imp.r_draw_stretch_pic(ax, ay, aw, ah, fcol, frow, fcol + 0.0625, frow + 0.0625, shader);
             }
 
             ax += aw;
@@ -544,7 +547,7 @@ impl UiStatic {
 
     /// `UI_DrawChar`.
     pub fn draw_char(&self, imp: &mut dyn UiImport, x: i32, y: i32, ch: i32, style: i32, color: Vec4) {
-        let c = char::from(ch as u8);
+        let c = char::from_u32(ch as u32).unwrap_or('?');
         self.draw_string(imp, x, y, c.encode_utf8(&mut [0; 4]), style, color);
     }
 

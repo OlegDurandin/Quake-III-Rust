@@ -25,6 +25,7 @@ use crate::window::GlContext;
 
 unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> c_int;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
 const RTLD_LAZY: c_int = 1;
@@ -108,7 +109,7 @@ impl NsGlContext {
         ctx.makeCurrentContext();
         ctx.update(mtm);
 
-        // SAFETY: a constant path; the handle is never closed
+        // SAFETY: a constant path; Drop releases the reference after the last swap
         let lib = unsafe { dlopen(OPENGL_FRAMEWORK.as_ptr(), RTLD_LAZY) };
         if lib.is_null() {
             return Err("can't load OpenGL.framework".into());
@@ -154,5 +155,7 @@ impl Drop for NsGlContext {
     fn drop(&mut self) {
         NSOpenGLContext::clearCurrentContext();
         self.ctx.clearDrawable();
+        // SAFETY: this context owns one successful dlopen reference.
+        unsafe { dlclose(self.lib) };
     }
 }

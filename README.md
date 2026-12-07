@@ -51,6 +51,31 @@ cargo run -p q3-common --example q3probe -- 127.0.0.1:27960
 
 ## Running
 
+### macOS on Apple Silicon
+
+From the checkout, build the Finder application and launch it with
+
+```sh
+bash scripts/build-app.sh
+open target/Quake3-Rust.app
+```
+
+Put your retail `pak0.pk3` through `pak8.pk3` in
+`~/Library/Application Support/Quake3/baseq3/`, or put a `baseq3/` directory
+beside `Quake3-Rust.app`. The app uses the Application Support directory for
+writable data in both layouts. The bundle contains the arm64 executable and an
+original icon. It targets macOS 11 or later and is ad-hoc signed locally.
+
+In windowed mode the video dimensions are in points. On a 2× Retina display,
+`r_mode 3` gives a 1280×960 drawable. To request 1920×1080, set `r_mode -1`,
+`r_customwidth 960` and `r_customheight 540`, then run `vid_restart`.
+The physical backquote key opens the console across keyboard layouts. The
+console and native menu fields support Russian input. Network text and QVM
+menu input retain the retail byte encoding. To mute sound when switching apps
+or minimizing, set `s_muteWhenUnfocused 1` or `s_muteWhenMinimized 1`.
+
+### Command-line launch
+
 Point `fs_basepath` at the directory containing `baseq3/pak*.pk3`.
 
 ```sh

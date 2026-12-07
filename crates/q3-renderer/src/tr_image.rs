@@ -828,6 +828,15 @@ impl TrRenderer {
     /// (`.tga` falls back to `.jpg`). `Ok(None)` if the file isn't found;
     /// format errors are ERR_DROP, as in C.
     pub fn r_load_image(&mut self, com: &mut Common, name: &str) -> Q3Result<Option<RawImage>> {
+        if name == q3_shared::charset::CYRILLIC_SHADER {
+            // Original 5x7 Cyrillic strokes in the same 16x16 cell grid as bigchars.
+            let glyphs = include_bytes!("cyrillic.bitmap");
+            let mut data = vec![255; 256 * 256 * 4];
+            for (pixel, rgba) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                rgba[3] = if glyphs.get(pixel / 8).is_some_and(|b| b & (128 >> (pixel % 8)) != 0) { 255 } else { 0 };
+            }
+            return Ok(Some(RawImage { data, width: 256, height: 256 }));
+        }
         let len = name.len();
         if len < 5 || !name.is_char_boundary(len - 4) {
             return Ok(None);

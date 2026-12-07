@@ -676,6 +676,7 @@ impl ClCtx<'_> {
         // this sets up the renderer and calls R_Init
         self.cl.cls.glconfig = self.cl.re.begin_registration(self.com)?;
         // load character sets
+        self.cl.cls.cyrillic_shader = self.cl.re.register_shader_no_mip(self.com, q3_shared::charset::CYRILLIC_SHADER)?;
         self.cl.cls.char_set_shader = self.cl.re.register_shader(self.com, "gfx/2d/bigchars")?;
         self.cl.cls.white_shader = self.cl.re.register_shader(self.com, "white")?;
         self.cl.cls.console_shader = self.cl.re.register_shader(self.com, "console")?;
@@ -2032,7 +2033,7 @@ impl ClCtx<'_> {
         // update the screen
         self.scr_update_screen()?;
         // update audio
-        self.cl.snd.update();
+        self.cl.snd.update_frame(self.com);
         // advance local effects for next frame
         self.scr_run_cinematic()?;
         self.con_run_console();
@@ -2285,22 +2286,20 @@ impl ClCtx<'_> {
         }
     }
 
-    /// `CL_GlobalServers_f`: `globalservers <master# 0-1> <protocol>
-    /// [keywords]` asks every known master server: the built in ones plus
-    /// `sv_master2..5`.
+    /// `CL_GlobalServers_f`. ioq3 fix: source zero queries all configured
+    /// masters, and 1 through 5 select a single master for the global list.
+    /// The retail UI's former MPlayer source still uses its separate list.
     fn global_servers_cmd(&mut self) {
         let args = self.com.args.clone();
-        if args.argc() < 3 {
-            com_printf!("usage: globalservers <master# 0-1> <protocol> [keywords]\n");
+        let master = atoi(args.argv(1));
+        if args.argc() < 3 || !(0..=CL_NUM_SV_MASTERS as i32).contains(&master) {
+            com_printf!("usage: globalservers <master# 0-5> <protocol> [keywords]\n");
             return;
         }
 
-        self.cl.cls.master_num = atoi(args.argv(1));
-        com_printf!("Requesting servers from the master...\n");
-
-        // reset the list, waiting for response; -1 is used to distinguish a
-        // "no response"
-        if self.cl.cls.master_num == 1 {
+        let retail_mplayer = master == 1 && self.cl.uivm.as_ref().is_some_and(|ui| !ui.is_native());
+        self.cl.cls.master_num = i32::from(retail_mplayer);
+        if retail_mplayer {
             self.cl.cls.mplayer_servers.clear();
             self.cl.cls.ping_update_source = AS_MPLAYER;
         } else {
@@ -2319,10 +2318,10 @@ impl ClCtx<'_> {
             command.push_str(" demo");
         }
 
-        let mut masters = vec![MASTER_SERVER_NAME.to_owned(), MASTER_SERVER_NAME2.to_owned()];
-        for i in 2..=CL_NUM_SV_MASTERS {
-            masters.push(self.com.cvars.variable_string(&format!("sv_master{i}")));
-        }
+        let masters: Vec<_> = (1..=CL_NUM_SV_MASTERS)
+            .filter(|&i| master == 0 || retail_mplayer || i == master as usize)
+            .map(|i| self.com.cvars.variable_string(&format!("sv_master{i}")))
+            .collect();
 
         let mut sent = 0;
         for (i, m) in masters.iter().enumerate() {

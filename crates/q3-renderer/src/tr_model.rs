@@ -10,6 +10,7 @@ use q3_common::error::Q3Result;
 use q3_shared::math::Vec3;
 use q3_shared::{MAX_QPATH, com_dprintf, com_printf};
 
+use crate::native_math::{render_dot, render_mul_add};
 use crate::qfiles::{
     MD3_FRAME_SIZE, MD3_HEADER_SIZE, MD3_IDENT, MD3_MAX_LODS, MD3_SHADER_SIZE, MD3_ST_SIZE,
     MD3_SURFACE_SIZE, MD3_TAG_SIZE, MD3_TRIANGLE_SIZE, MD3_VERSION, MD3_XYZ_NORMAL_SIZE, MD4_IDENT,
@@ -778,13 +779,16 @@ impl TrRenderer {
         let back_lerp = 1.0f32 - frac;
         let mut tag = Orientation::default();
         for i in 0..3 {
-            tag.origin[i] = start.origin[i] * back_lerp + end.origin[i] * front_lerp;
+            tag.origin[i] = render_mul_add(start.origin[i], back_lerp, end.origin[i] * front_lerp);
             for a in 0..3 {
-                tag.axis[a][i] = start.axis[a][i] * back_lerp + end.axis[a][i] * front_lerp;
+                tag.axis[a][i] = render_mul_add(start.axis[a][i], back_lerp, end.axis[a][i] * front_lerp);
             }
         }
         for a in &mut tag.axis {
-            a.normalize();
+            let length = render_dot(*a, *a).sqrt();
+            if length != 0.0 {
+                *a *= 1.0 / length;
+            }
         }
         Some(tag)
     }

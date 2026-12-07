@@ -153,7 +153,7 @@ fn ui_cd_key_menu_init(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     let field = ui.menus[MenuId::CdKey].items[idx].field_mut();
     field.set_text(&key);
     if !valid {
-        field.buffer[0] = 0;
+        field.buffer[0] = '\0';
     }
     Ok(())
 }

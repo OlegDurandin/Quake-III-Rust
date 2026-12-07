@@ -46,6 +46,10 @@ pub struct Input {
     /// Whether the pointer is currently grabbed and hidden.
     grabbed: bool,
     focused: bool,
+    first_window_event: bool,
+    occluded: bool,
+    minimized: bool,
+    mouse_enabled: bool,
     cursor_inside: bool,
     /// Sub-pixel motion carried to the next event.
     motion_frac: (f64, f64),
@@ -63,10 +67,24 @@ impl Input {
             mouse_active: false,
             grabbed: false,
             focused: true,
+            first_window_event: false,
+            occluded: false,
+            minimized: false,
+            mouse_enabled: true,
             cursor_inside: false,
             motion_frac: (0.0, 0.0),
             wheel_pixels: 0.0,
         }
+    }
+
+    pub(crate) fn owns_window(&self, id: winit::window::WindowId) -> bool {
+        self.window.get().is_some_and(|window| window.id() == id)
+    }
+
+    /// Let AppKit order the initial window before starting a command-line
+    /// map or demo. A hidden or closing window must also make progress.
+    pub fn window_ready(&self) -> bool {
+        !cfg!(target_os = "macos") || self.first_window_event || self.window.get().is_none()
     }
 
     /// `Sys_GetEvent`: the next queued event.
@@ -84,7 +102,20 @@ impl Input {
     /// loading, and when the window loses the focus; the ui and cgame read
     /// relative motion, so they keep it.
     pub fn frame(&mut self, st: &InputFrame) {
-        let release = (!st.fullscreen && st.console_down) || (!st.fullscreen && st.loading) || !self.focused;
+        // AppKit sends occlusion notifications both for miniaturization
+        // and for a window covered by another app. SDL only sets
+        // com_minimized for a window actually minimized to the Dock.
+        let minimized = if cfg!(target_os = "macos") && (self.occluded || !self.focused || self.minimized) {
+            self.window.get().and_then(|w| w.is_minimized()).unwrap_or(self.occluded)
+        } else {
+            self.occluded
+        };
+        if minimized != self.minimized {
+            self.minimized = minimized;
+            self.queue.push(0, SysEventKind::Minimized(minimized));
+        }
+        self.mouse_enabled = st.mouse_enabled;
+        let release = self.occluded || (!st.fullscreen && st.console_down) || (!st.fullscreen && st.loading) || !self.focused;
         if release || !st.mouse_enabled {
             self.deactivate_mouse(st.fullscreen);
         } else {
@@ -153,12 +184,15 @@ impl Input {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.ctrl_down = m.state().control_key(),
-            WindowEvent::MouseInput { state, button, .. } => {
+            WindowEvent::MouseInput { state, button, .. } if self.mouse_enabled || *state == ElementState::Released => {
+                // Release a button held across a change to in_mouse.
                 let down = *state == ElementState::Pressed;
                 self.queue.push(time, SysEventKind::Key { key: mouse_button_to_q3(*button), down, repeat: false });
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. } if self.mouse_enabled => {
                 let clicks = match *delta {
+                    // IN_ProcessEvents only emits wheel keys for a vertical delta.
+                    MouseScrollDelta::LineDelta(_, 0.0) => (0, 0),
                     MouseScrollDelta::LineDelta(_, y) => (y.signum() as i32, 1),
                     MouseScrollDelta::PixelDelta(p) => {
                         self.wheel_pixels += p.y;
@@ -175,7 +209,10 @@ impl Input {
                     }
                 }
             }
-            WindowEvent::CloseRequested => self.queue.push(time, SysEventKind::Quit),
+            WindowEvent::CloseRequested => {
+                self.first_window_event = true;
+                self.queue.push(time, SysEventKind::Quit);
+            }
             WindowEvent::Resized(size) => {
                 let (width, height) = (size.width as i32, size.height as i32);
                 self.queue.push(time, SysEventKind::Resize { width, height });
@@ -188,7 +225,14 @@ impl Input {
                 }
                 self.queue.push(time, SysEventKind::Focus(*f));
             }
-            WindowEvent::Occluded(o) => self.queue.push(time, SysEventKind::Minimized(*o)),
+            WindowEvent::Occluded(o) => {
+                self.first_window_event = true;
+                self.occluded = *o;
+                if *o {
+                    self.deactivate_mouse(false);
+                }
+            }
+            WindowEvent::RedrawRequested => self.first_window_event = true,
             WindowEvent::CursorEntered { .. } => self.cursor_inside = true,
             WindowEvent::CursorLeft { .. } => self.cursor_inside = false,
             _ => {}
@@ -260,9 +304,9 @@ pub fn key_events(
     out
 }
 
-/// The printable Latin-1 characters of typed text.
+/// Characters supported by the retail atlas and the native Cyrillic atlas.
 fn text_chars(text: &str) -> impl Iterator<Item = i32> + '_ {
-    text.chars().map(|c| c as i32).filter(|&c| (32..=255).contains(&c) && c != 127)
+    text.chars().filter(|&c| (' '..='ÿ').contains(&c) && c != '\x7f' || q3_shared::charset::cyrillic_slot(c).is_some()).map(|c| c as i32)
 }
 
 #[cfg(test)]
@@ -285,8 +329,11 @@ mod tests {
         assert_eq!(ev(Some(a), true, Some("A"), false), vec![key(a, true), SysEventKind::Char('A' as i32)]);
         assert_eq!(ev(Some(a), false, None, false), vec![key(a, false)]);
         // a key without a number can still type (dead keys, other layouts)
+        assert_eq!(ev(Some('a' as i32), true, Some("ф"), false),
+            vec![key('a' as i32, true), SysEventKind::Char('ф' as i32)]);
+        assert_eq!(ev(Some(CONSOLE_KEY), true, Some("ё"), false), vec![key(CONSOLE_KEY, true)]);
         assert_eq!(ev(None, true, Some("é"), false), vec![SysEventKind::Char(0xe9)]);
-        // characters outside Latin-1 and control characters are dropped
+        // Unsupported glyphs and control characters are dropped
         assert_eq!(ev(None, true, Some("\u{3b1}\r\t"), false), vec![]);
         assert_eq!(ev(Some(K_ENTER), true, Some("\r"), false), vec![key(K_ENTER, true)]);
         assert_eq!(ev(Some(K_SHIFT), true, None, false), vec![key(K_SHIFT, true)]);
@@ -300,6 +347,34 @@ mod tests {
         assert_eq!(ev(Some(K_BACKSPACE), true, Some("\u{8}"), false), vec![key(K_BACKSPACE, true), SysEventKind::Char(8)]);
         // ctrl with other keys types nothing
         assert_eq!(ev(Some('1' as i32), true, Some("1"), true), vec![key('1' as i32, true)]);
+    }
+
+    #[test]
+    fn trackpad_scroll_wheel_buttons_and_in_mouse() {
+        use winit::event::{DeviceId, MouseButton, TouchPhase};
+        let wheel = |delta| WindowEvent::MouseWheel { device_id: DeviceId::dummy(), delta, phase: TouchPhase::Moved };
+        let button = |state| WindowEvent::MouseInput { device_id: DeviceId::dummy(), state, button: MouseButton::Left };
+        let mut input = Input::new(SharedWindow::default());
+        let take = |input: &mut Input| std::iter::from_fn(|| input.get_event().map(|e| e.kind)).collect::<Vec<_>>();
+        let half = wheel(MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, WHEEL_PIXELS_PER_CLICK / 2.0)));
+        input.handle_window_event(&half, 1);
+        assert!(take(&mut input).is_empty());
+        input.handle_window_event(&half, 2);
+        assert_eq!(take(&mut input), [key(K_MWHEELUP, true), key(K_MWHEELUP, false)]);
+        let down = wheel(MouseScrollDelta::LineDelta(0.0, -1.0));
+        input.handle_window_event(&wheel(MouseScrollDelta::LineDelta(1.0, 0.0)), 3);
+        assert!(take(&mut input).is_empty());
+        input.handle_window_event(&down, 3);
+        assert_eq!(take(&mut input), [key(K_MWHEELDOWN, true), key(K_MWHEELDOWN, false)]);
+        input.handle_window_event(&button(ElementState::Pressed), 4);
+        assert_eq!(take(&mut input), [key(q3_client::keys::K_MOUSE1, true)]);
+        input.frame(&InputFrame { mouse_enabled: false, nograb: false, fullscreen: false, console_down: false, loading: false });
+        input.handle_window_event(&button(ElementState::Released), 5);
+        assert_eq!(take(&mut input), [key(q3_client::keys::K_MOUSE1, false)]);
+        input.handle_window_event(&button(ElementState::Pressed), 6);
+        input.handle_window_event(&down, 7);
+        input.handle_device_event(&DeviceEvent::MouseMotion { delta: (8.0, 3.0) }, 8);
+        assert!(take(&mut input).is_empty());
     }
 
     #[test]

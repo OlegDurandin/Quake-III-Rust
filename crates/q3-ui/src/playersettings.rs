@@ -122,6 +122,10 @@ fn player_settings_draw_name(ui: &mut Ui, imp: &mut dyn UiImport, r: ItemRef) ->
 
     // draw at bottom also using proportional font
     let name: String = txt.iter().take(31).collect();
+    if name.chars().any(|c| q3_shared::charset::cyrillic_slot(c).is_some()) {
+        ui.uis.draw_string(imp, 320, 440, &name, UI_CENTER | UI_BIGFONT, TEXT_COLOR_NORMAL);
+        return Ok(());
+    }
     let name = clean_str(&name);
     ui.uis.draw_proportional_string(imp, 320, 440, &name, UI_CENTER | UI_BIGFONT, TEXT_COLOR_NORMAL);
     Ok(())

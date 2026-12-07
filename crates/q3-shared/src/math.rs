@@ -214,11 +214,17 @@ pub fn q_crandom(seed: &mut i32) -> f32 {
     2.0 * (q_random(seed) - 0.5)
 }
 
+/// Initial bit estimate used by both the native and QVM forms of `Q_rsqrt`.
+#[inline]
+pub fn q_rsqrt_estimate(number: f32) -> f32 {
+    let i = 0x5f37_59df_i32.wrapping_sub((number.to_bits() as i32) >> 1);
+    f32::from_bits(i as u32)
+}
+
 /// `Q_rsqrt`: the famous fast inverse square root (one Newton step).
 pub fn q_rsqrt(number: f32) -> f32 {
     let x2 = number * 0.5;
-    let i = 0x5f37_59df_i32.wrapping_sub((number.to_bits() as i32) >> 1);
-    let y = f32::from_bits(i as u32);
+    let y = q_rsqrt_estimate(number);
     y * (1.5 - x2 * y * y)
 }
 
