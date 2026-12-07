@@ -300,17 +300,10 @@ impl Huff {
 
     /// Sends the prefix code for `node` (`send`), root first.
     fn send(&self, node: usize, buf: &mut [u8], bit: &mut usize) {
-        let mut path = [0u8; MAX_NODES];
-        let mut len = 0;
-        let mut n = node;
-        while self.nodes[n].parent != NONE {
-            let p = self.nodes[n].parent;
-            path[len] = u8::from(self.nodes[p].right == n);
-            len += 1;
-            n = p;
-        }
-        for &b in path[..len].iter().rev() {
-            put_bit(buf, *bit, b);
+        let parent = self.nodes[node].parent;
+        if parent != NONE {
+            self.send(parent, buf, bit);
+            put_bit(buf, *bit, u8::from(self.nodes[parent].right == node));
             *bit += 1;
         }
     }
@@ -344,14 +337,16 @@ pub fn compress(data: &mut Vec<u8>, offset: usize) {
     if data.len() <= offset {
         return;
     }
-    let input = data[offset..].to_vec();
+    let input = &data[offset..];
     let size = input.len();
     let mut huff = Huff::new();
-    let mut seq = vec![0u8; 65536];
+    // At most 256 branch bits plus eight literal bits per symbol.
+    let capacity = size.saturating_mul(33).saturating_add(3).min(65536);
+    let mut seq = vec![0u8; capacity];
     seq[0] = (size >> 8) as u8;
     seq[1] = size as u8;
     let mut bit = 16;
-    for &ch in &input {
+    for &ch in input {
         huff.transmit(ch as usize, &mut seq, &mut bit);
         huff.add_ref(ch);
     }
@@ -366,7 +361,7 @@ pub fn decompress(data: &mut Vec<u8>, offset: usize, max_size: usize) {
     if data.len() <= offset + 1 {
         return;
     }
-    let input = data[offset..].to_vec();
+    let input = &data[offset..];
     let size = input.len();
     let mut cch = input[0] as usize * 256 + input[1] as usize;
     cch = cch.min(max_size.saturating_sub(offset));
@@ -378,11 +373,11 @@ pub fn decompress(data: &mut Vec<u8>, offset: usize, max_size: usize) {
             seq.push(0);
             break;
         }
-        let mut ch = huff.receive(&input, &mut bit);
+        let mut ch = huff.receive(input, &mut bit);
         if ch == NYT {
             ch = 0;
             for _ in 0..8 {
-                ch = (ch << 1) + get_bit(&input, bit) as usize;
+                ch = (ch << 1) + get_bit(input, bit) as usize;
                 bit += 1;
             }
         }

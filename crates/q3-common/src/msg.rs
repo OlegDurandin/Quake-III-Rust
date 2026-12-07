@@ -41,10 +41,51 @@ static MSG_HDATA: [u32; 256] = [
     768, 1040, 745, 952, 805, 1073, 740, 1013, 805, 1008, 796, 996, 1057, 11457, 13504,
 ];
 
-/// The static tree shared by every message (`msgHuff`). Compressor and
-/// decompressor trees are identical, so one is enough.
-fn msg_huff() -> &'static Huff {
-    static HUFF: OnceLock<Huff> = OnceLock::new();
+/// Prefixes of the immutable MSG_initHuffman tree, least significant bit first.
+struct MessageCodes {
+    encode: [(u16, u8); 256],
+    decode: Box<[(u16, u8)]>,
+}
+
+impl MessageCodes {
+    /// Huff_offsetTransmit for the fixed message tree.
+    #[inline]
+    fn transmit(&self, ch: u8, data: &mut [u8], bit: &mut usize) {
+        let (prefix, len) = self.encode[ch as usize];
+        let offset = *bit & 7;
+        let count = (offset + len as usize).div_ceil(8);
+        let packed = u32::from(prefix) << offset;
+        let byte = *bit >> 3;
+        if let Some(window) = data.get_mut(byte..byte + count) {
+            let previous = if offset == 0 { 0 } else { window[0] };
+            window.copy_from_slice(&packed.to_le_bytes()[..count]);
+            window[0] |= previous;
+        } else {
+            for i in 0..len {
+                huffman::put_bit(data, *bit + i as usize, (prefix >> i) as u8);
+            }
+        }
+        *bit += usize::from(len);
+    }
+
+    /// Huff_offsetReceive for the fixed message tree. Missing bits read as zero.
+    #[inline]
+    fn receive(&self, data: &[u8], bit: &mut usize) -> u16 {
+        let byte = *bit >> 3;
+        let packed = if let Some(bytes) = data.get(byte..byte + 3) {
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0])
+        } else {
+            u32::from_le_bytes(std::array::from_fn(|i| data.get(byte + i).copied().unwrap_or(0)))
+        };
+        let idx = (packed >> (*bit & 7)) as usize & (self.decode.len() - 1);
+        let (ch, len) = self.decode[idx];
+        *bit += usize::from(len);
+        ch
+    }
+}
+
+fn msg_huff() -> &'static MessageCodes {
+    static HUFF: OnceLock<MessageCodes> = OnceLock::new();
     HUFF.get_or_init(|| {
         let mut h = Huff::new();
         for (i, &n) in MSG_HDATA.iter().enumerate() {
@@ -52,7 +93,23 @@ fn msg_huff() -> &'static Huff {
                 h.add_ref(i as u8);
             }
         }
-        h
+        let encode = std::array::from_fn(|ch| {
+            let mut buf = [0; 2];
+            let mut len = 0;
+            h.transmit_known(ch as u8, &mut buf, &mut len);
+            assert!(len <= 16);
+            (u16::from_le_bytes(buf), len as u8)
+        });
+        // Include NYT, which can occur while decoding a damaged packet.
+        let width = encode.iter().map(|&(_, n)| n).max().unwrap() + 1;
+        assert!(width <= 16);
+        let decode = (0..1u32 << width).map(|prefix| {
+            let mut bit = 0;
+            let ch = h.receive(&prefix.to_le_bytes(), &mut bit);
+            assert!(bit <= usize::from(width));
+            (ch as u16, bit as u8)
+        }).collect();
+        MessageCodes { encode, decode }
     })
 }
 
@@ -185,10 +242,14 @@ impl Msg {
             }
             bits -= nbits;
         }
+        if bits == 0 {
+            self.cursize = (self.bit >> 3) + 1;
+            return;
+        }
         let huff = msg_huff();
         let mut i = 0;
         while i < bits {
-            huff.transmit_known((value & 0xff) as u8, &mut self.data, &mut self.bit);
+            huff.transmit((value & 0xff) as u8, &mut self.data, &mut self.bit);
             value >>= 8;
             i += 8;
         }
@@ -197,6 +258,12 @@ impl Msg {
 
     /// `MSG_ReadBits`: negative `bits` sign-extends the result.
     pub fn read_bits(&mut self, bits: i32) -> i32 {
+        if bits == 1 && !self.oob {
+            let value = huffman::get_bit(&self.data, self.bit);
+            self.bit += 1;
+            self.readcount = (self.bit >> 3) + 1;
+            return i32::from(value);
+        }
         let sgn = bits < 0;
         let mut bits = bits.unsigned_abs();
         let mut value: u32 = 0;
@@ -590,7 +657,9 @@ impl Msg {
         let zero = EntityState::default();
         let from = from.unwrap_or(&zero);
         let fields = &ENTITY_STATE_FIELDS;
-        let lc = fields.iter().rposition(|f| f.get(from) != f.get(to)).map_or(0, |i| i + 1);
+        let old = entity_words(from);
+        let new = entity_words(to);
+        let lc = old.iter().zip(&new).rposition(|(a, b)| a != b).map_or(0, |i| i + 1);
 
         if lc == 0 {
             // nothing at all changed
@@ -608,8 +677,7 @@ impl Msg {
         self.write_bits(1, 1); // we have a delta
         self.write_byte(lc as i32); // # of changes
 
-        for f in &fields[..lc] {
-            let (a, b) = (f.get(from), f.get(to));
+        for ((f, a), b) in fields[..lc].iter().zip(old).zip(new) {
             if a == b {
                 self.write_bits(0, 1); // no change
                 continue;
@@ -820,8 +888,20 @@ macro_rules! net_fields {
 
 const GBITS: i32 = GENTITYNUM_BITS as i32;
 
-/// Field order of `entityStateFields`, sorted by change frequency.
-pub static ENTITY_STATE_FIELDS: [NetField<EntityState>; 51] = net_fields![EntityState;
+// Keep the wire order in one declaration. Extracting the raw comparison
+// words together avoids two indirect getter calls per field.
+macro_rules! entity_fields {
+    ($( ($($path:tt)+) => $bits:expr ),* $(,)?) => {
+        /// Field order of `entityStateFields`, sorted by change frequency.
+        pub static ENTITY_STATE_FIELDS: [NetField<EntityState>; 51] =
+            net_fields![EntityState; $( ($($path)+) => $bits ),*];
+        fn entity_words(state: &EntityState) -> [i32; 51] {
+            [$( Bits::to_raw(&state.$($path)+) ),*]
+        }
+    };
+}
+
+entity_fields![
     (pos.tr_time) => 32,
     (pos.tr_base[0]) => 0,
     (pos.tr_base[1]) => 0,

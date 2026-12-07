@@ -224,6 +224,17 @@ impl Vm {
                 return Err(ComError::fatal(format!("{name}: bad branch target at instruction {i}")));
             }
         }
+        // Preserve the second instruction as an independent jump target. A
+        // fall-through local/constant word load needs only one dispatch.
+        for i in 1..out.len() {
+            if out[i].op == Op::Load4 {
+                out[i - 1].op = match out[i - 1].op {
+                    Op::Local => Op::LocalLoad4,
+                    Op::Const => Op::ConstLoad4,
+                    other => other,
+                };
+            }
+        }
         Ok(out)
     }
 
@@ -260,6 +271,7 @@ impl Vm {
     // ---------------------------------------------------------------------
     // memory access for system call handlers
 
+    #[inline]
     fn range(&self, addr: i32, len: usize) -> Q3Result<std::ops::Range<usize>> {
         let base = (addr as u32 & self.data_mask) as usize;
         match base.checked_add(len) {
@@ -287,6 +299,7 @@ impl Vm {
     }
 
     /// `len` bytes at VM address `addr` (`VM_ArgPtr`), bounds checked.
+    #[inline]
     pub fn slice(&self, addr: i32, len: usize) -> Q3Result<&[u8]> {
         let r = self.range(addr, len)?;
         Ok(&self.data[r])
@@ -348,7 +361,7 @@ impl Vm {
     #[inline]
     fn load4(&self, addr: i32) -> i32 {
         let a = (addr as u32 & self.data_mask) as usize;
-        i32::from_le_bytes([self.data[a], self.data[a + 1], self.data[a + 2], self.data[a + 3]])
+        i32::from_le_bytes(self.data[a..a + 4].try_into().unwrap())
     }
 
     #[inline]
@@ -516,6 +529,14 @@ impl Vm {
                 }
                 Op::Const => push!(arg),
                 Op::Local => push!(arg.wrapping_add(ps)),
+                Op::LocalLoad4 => {
+                    push!(self.load4(arg.wrapping_add(ps)));
+                    pc += 1;
+                }
+                Op::ConstLoad4 => {
+                    push!(self.load4(arg));
+                    pc += 1;
+                }
                 Op::Jump => {
                     let target = pop!();
                     if target < 0 || target as usize >= code.len() {

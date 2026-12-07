@@ -185,3 +185,48 @@ fn oob_header_then_bitstream() {
     assert_eq!(payload.read_long(), 42);
     assert_eq!(payload.read_string(), "cmd");
 }
+
+#[test]
+fn recorded_demo_baseline_wire_stream() {
+    use crate::protocol::svc;
+    let demo = include_bytes!("../../../q3-renderer/tests/demo/fixtures/q3dm6.dm_68");
+    let len = i32::from_le_bytes(demo[4..8].try_into().unwrap()) as usize;
+    let bytes = &demo[8..8 + len];
+    let mut input = Msg::from_bytes(bytes, MAX_MSGLEN);
+    let mut output = Msg::new(MAX_MSGLEN);
+    output.write_long(input.read_long());
+    assert_eq!(input.read_byte(), svc::GAMESTATE);
+    output.write_byte(svc::GAMESTATE);
+    output.write_long(input.read_long());
+    let mut baselines = 0;
+    loop {
+        let cmd = input.read_byte();
+        output.write_byte(cmd);
+        match cmd {
+            svc::CONFIGSTRING => {
+                output.write_short(input.read_short());
+                output.write_big_string(&input.read_big_string());
+            }
+            svc::BASELINE => {
+                let n = input.read_bits(GENTITYNUM_BITS as i32);
+                let state = input.read_delta_entity(&EntityState::default(), n).unwrap();
+                output.write_delta_entity(None, Some(&state), true).unwrap();
+                baselines += 1;
+            }
+            svc::EOF => break,
+            _ => panic!("unexpected gamestate command {cmd}"),
+        }
+    }
+    output.write_long(input.read_long());
+    output.write_long(input.read_long());
+    assert_eq!(input.read_byte(), svc::EOF);
+    output.write_byte(svc::EOF);
+    assert!(baselines > 20);
+    assert_eq!(&output.data[..output.cursize], bytes);
+    let mut packed = bytes.to_vec();
+    crate::huffman::compress(&mut packed, 0);
+    let hash = packed.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    assert_eq!(hash, 13_459_377_549_542_608_733);
+    crate::huffman::decompress(&mut packed, 0, MAX_MSGLEN);
+    assert_eq!(packed, bytes);
+}

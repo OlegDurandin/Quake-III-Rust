@@ -23,7 +23,8 @@ use q3_shared::game::{
     SVF_BOT, SVF_BROADCAST, SVF_CLIENTMASK, SVF_NOCLIENT, SVF_NOTSINGLECLIENT, SVF_PORTAL, SVF_SINGLECLIENT,
 };
 use q3_shared::math::Vec3;
-use q3_shared::state::PlayerState;
+use q3_shared::state::{EntityState, PlayerState, Pod};
+use q3_shared::game::SharedEntity;
 use q3_shared::{GENTITYNUM_BITS, MAX_GENTITIES, MAX_MAP_AREA_BYTES, com_dprintf, com_printf};
 
 use crate::{Client, ClientSnapshot, ClientState, Ctx, PACKET_BACKUP, PACKET_MASK, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_RATE_DELAYED, Server, ServerState, svc};
@@ -154,8 +155,10 @@ pub(crate) fn rate_msec(server_cvars: &crate::ServerCvars, cvars: &mut Cvars, cl
 }
 
 /// Entity numbers gathered for one snapshot (`snapshotEntityNumbers_t`).
-#[derive(Default)]
-struct EntityNumbers(Vec<i32>);
+struct EntityNumbers {
+    numbers: [i32; MAX_SNAPSHOT_ENTITIES],
+    len: usize,
+}
 
 impl Ctx<'_> {
     /// `SV_AddEntToSnapshot`.
@@ -168,8 +171,9 @@ impl Ctx<'_> {
         }
         e.snapshot_counter = counter;
         // when full, silently discard entities
-        if nums.0.len() < MAX_SNAPSHOT_ENTITIES {
-            nums.0.push(number);
+        if nums.len < MAX_SNAPSHOT_ENTITIES {
+            nums.numbers[nums.len] = number;
+            nums.len += 1;
         }
     }
 
@@ -195,40 +199,50 @@ impl Ctx<'_> {
         let visible = |l: i32| l >= 0 && pvs.get((l >> 3) as usize).is_some_and(|b| b & (1 << (l & 7)) != 0);
 
         for e in 0..self.sv.sv.game_data.num_entities {
-            let mut ent = self.gentity(e)?;
+            let (linked, number, flags, single_client) = if let Some(native) = &self.sv.sv.game_data.native {
+                let ent = native.entities.get(e as usize)
+                    .ok_or_else(|| q3_common::error::ComError::drop("SV_GentityNum: bad snapshot entity"))?;
+                (ent.r.linked, ent.s.number, ent.r.sv_flags, ent.r.single_client)
+            } else {
+                // In the VM the shared prefix may be unaligned. Check the same full
+                // extent as gentity, then read only fields needed for visibility.
+                let addr = self.sv.sv.game_data.entity_addr(e);
+                let bytes = self.vm()?.slice(addr, size_of::<SharedEntity>())?;
+                let word = |at| i32::read_from(&bytes[at..]).unwrap();
+                (word(std::mem::offset_of!(SharedEntity, r.linked)), word(std::mem::offset_of!(SharedEntity, s.number)),
+                 word(std::mem::offset_of!(SharedEntity, r.sv_flags)), word(std::mem::offset_of!(SharedEntity, r.single_client)))
+            };
 
             // entities that aren't linked in are never sent
-            if ent.r.linked == 0 {
+            if linked == 0 {
                 continue;
             }
-            if ent.s.number != e {
+            if number != e {
                 com_dprintf!("FIXING ENT->S.NUMBER!!!\n");
-                ent.s.number = e;
-                self.set_gentity(e, &ent)?;
+                self.update_gentity(e, |ent| ent.s.number = e)?;
             }
 
             // flags that limit who sees the entity
-            let flags = ent.r.sv_flags;
             if flags & SVF_NOCLIENT != 0 {
                 continue;
             }
-            if flags & SVF_SINGLECLIENT != 0 && ent.r.single_client != frame.ps.client_num {
+            if flags & SVF_SINGLECLIENT != 0 && single_client != frame.ps.client_num {
                 continue;
             }
-            if flags & SVF_NOTSINGLECLIENT != 0 && ent.r.single_client == frame.ps.client_num {
+            if flags & SVF_NOTSINGLECLIENT != 0 && single_client == frame.ps.client_num {
                 continue;
             }
             if flags & SVF_CLIENTMASK != 0 {
                 if frame.ps.client_num >= 32 {
                     q3_common::drop_error!("SVF_CLIENTMASK: clientNum >= 32");
                 }
-                if !ent.r.single_client & (1 << frame.ps.client_num) != 0 {
+                if !single_client & (1 << frame.ps.client_num) != 0 {
                     continue;
                 }
             }
 
             let sv_ent = e as usize;
-            let se = self.sv.sv.sv_entities[sv_ent];
+            let se = &self.sv.sv.sv_entities[sv_ent];
             // don't add an entity twice through portals
             if se.snapshot_counter == self.sv.sv.snapshot_counter {
                 continue;
@@ -236,7 +250,7 @@ impl Ctx<'_> {
 
             // broadcast entities are always sent
             if flags & SVF_BROADCAST != 0 {
-                self.add_ent_to_snapshot(sv_ent, ent.s.number, nums);
+                self.add_ent_to_snapshot(sv_ent, e, nums);
                 continue;
             }
 
@@ -269,10 +283,11 @@ impl Ctx<'_> {
                 }
             }
 
-            self.add_ent_to_snapshot(sv_ent, ent.s.number, nums);
+            self.add_ent_to_snapshot(sv_ent, e, nums);
 
             // a portal entity adds everything visible from its camera
             if flags & SVF_PORTAL != 0 {
+                let ent = self.gentity(e)?;
                 if ent.s.generic1 != 0 {
                     let dir = ent.s.origin - origin;
                     let g = ent.s.generic1 as f32;
@@ -322,12 +337,13 @@ impl Ctx<'_> {
 
         // add all the entities directly visible to the eye, which may
         // include portal entities that merge other viewpoints
-        let mut nums = EntityNumbers::default();
+        let mut nums = EntityNumbers { numbers: [0; MAX_SNAPSHOT_ENTITIES], len: 0 };
         self.add_entities_visible_from_point(org, &mut frame, &mut nums)?;
 
         // portals may have added entities out of order
-        nums.0.sort_unstable();
-        if nums.0.windows(2).any(|w| w[0] == w[1]) {
+        let numbers = &mut nums.numbers[..nums.len];
+        numbers.sort_unstable();
+        if numbers.windows(2).any(|w| w[0] == w[1]) {
             q3_common::drop_error!("SV_QsortEntityStates: duplicated entity");
         }
 
@@ -339,10 +355,19 @@ impl Ctx<'_> {
         // copy the entity states out
         frame.num_entities = 0;
         frame.first_entity = self.sv.next_snapshot_entities;
-        for &n in &nums.0 {
-            let ent = self.gentity(n)?;
-            let slot = (self.sv.next_snapshot_entities % self.sv.num_snapshot_entities) as usize;
-            self.sv.snapshot_entities[slot] = ent.s;
+        let mut slot = frame.first_entity.checked_rem(self.sv.num_snapshot_entities).unwrap_or(0) as usize;
+        for &n in numbers.iter() {
+            let state = if let Some(native) = &self.sv.sv.game_data.native {
+                native.entities[n as usize].s
+            } else {
+                let addr = self.sv.sv.game_data.entity_addr(n);
+                self.vm()?.read_pod::<EntityState>(addr)?
+            };
+            self.sv.snapshot_entities[slot] = state;
+            slot += 1;
+            if slot == self.sv.num_snapshot_entities as usize {
+                slot = 0;
+            }
             self.sv.next_snapshot_entities += 1;
             // this should never hit, map should always be restarted first
             if self.sv.next_snapshot_entities >= 0x7FFF_FFFE {

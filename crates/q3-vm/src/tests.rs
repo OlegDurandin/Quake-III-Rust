@@ -59,6 +59,22 @@ fn arithmetic_and_args() {
 }
 
 #[test]
+fn jump_into_predecoded_word_load() {
+    // The jump lands on LOAD4 with address 4 already on the stack.
+    let code = [
+        (Op::Enter, 8),
+        (Op::Const, 4),
+        (Op::Const, 5),
+        (Op::Jump, 0),
+        (Op::Const, 0),
+        (Op::Load4, 0),
+        (Op::Leave, 8),
+    ];
+    let mut vm = Vm::load("t", &assemble(&code, &[13, 27], BSS)).unwrap();
+    assert_eq!(vm.call(&mut no_syscalls, &[]).unwrap(), 27);
+}
+
+#[test]
 fn branches_and_floats() {
     // returns 1 if float arg a > 2.5 else 0
     let code = [

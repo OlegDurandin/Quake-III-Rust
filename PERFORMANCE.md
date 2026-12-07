@@ -303,3 +303,153 @@ observer in the test harness. The second window's reported unreachable
 bytes stayed constant across the two measurements. This run covers one
 hour on a single server and two client sessions. [Server and client logs,
 RSS, vmmap and leaks](target/mac-followup/endurance-verified).
+
+## Follow-up on the eight M2 Pro targets
+
+Release builds used the workspace profile on AC. The comparison uses the same retail cgame.qvm, window drawable, OpenGL geometry mode, assets and paired workloads as the preceding series. The old raw run is `target/bench/runs/mac-m2-pro`. The new run is `target/bench/runs/speed-m2pro`. Background CPU use by separate simulations was visible on this shared machine. Changes in absolute times across the two series include the effect of this load.
+
+| Нагрузка | Rust до | Rust после | C после | Rust / C после | Цель |
+|---|---:|---:|---:|---:|---:|
+| SV_BuildClientSnapshot, нс | 6,391.3 | 1,419.8 | 1,197.8 | 1.19× | ≤ 1.5× |
+| tga, нс | 44,706.5 | 5,492.4 | 6,702.3 | 0.82× | ≤ 1.5× |
+| delta_entity_64, нс | 74,694.9 | 23,990.0 | 32,997.8 | 0.73× | ≤ 1.3× |
+| jpg, нс | 1,912,660.1 | 1,005,112.6 | 746,554.7 | 1.35× | ≤ 1.5× |
+| S_PaintChannels_512, нс | 888.2 | 206.5 | 527.0 | 0.39× | ≤ 1.2× |
+| adaptive_Huffman_256, нс | 23,465.7 | 21,036.5 | 15,483.6 | 1.36× | ≤ 1.2× |
+| four 1280×960, FPS | 426.5 | 459.2 | 510.1 | -10.0% | ≥ −5% |
+| Худший кадр, мс | 15.5 | 16.0 | 8.5 | +88.5% | ≤ 11 мс |
+
+### Changes measured
+
+- **Server snapshots.** Before the change, copying the entire shared entity for visibility accounted for 53 of the 86 main-thread samples inside snapshot construction. Visibility now reads the link, number, flags and client fields after validating the extent of the shared prefix. Only selected entities copy their state into the snapshot ring, with one remainder calculation for the initial slot. Portal recursion still uses the portal's full data. The list of selected entity numbers uses a fixed local array, as in C.
+- **TGA.** After validating the uncompressed payload, the loader visits rows in reverse order. It reserves the final output, writes typed pixels directly and flattens the allocation. On 32-bit BGRA the conversion combines a halfword rotation with two masks. On the same retail input the isolated thread-CPU probe took 5.80–5.82 µs with this expression and 27.3–42.9 µs when assembling four separate byte lanes. RLE packets keep their cross-row handling.
+- **Delta and Huffman.** Entity fields are read directly in wire order. The fixed, trained protocol tree generates encoding and decoding tables once. Its decoder includes the NYT leaf and the original zero-fill behavior at end of input. The adaptive compressor retains the mutable tree and the same weight ordering. It emits prefixes on return from parent recursion and sizes its temporary byte buffer to a bound on the encoded size. Two isolated trials with compact 16-bit node links and with a fixed arena gave overlapping or slower CPU times. Neither layout was adopted. The remaining cost is dominated by maintaining the changing tree, especially increment and rank swaps.
+- **JPEG.** The measured texture uses the retail floating-point IJG port. The entropy reader caches bits, the canonical Huffman decoder looks ahead eight bits, and the chroma upsampler reuses weighted neighboring samples across a row. The fallback library and floating-point IDCT are unchanged.
+- **Audio.** The mixer reads the required cvars, copies consecutive raw sample pairs across at most one ring wrap and clamps consecutive stereo pairs directly into the device buffer. The benchmark covers the raw channel. The three demo recordings also exercise positional sounds.
+- **Client.** Texture binding now borrows the active stage bundle, including its animation table. It no longer clones texture modifications at each bind. The interpreter predecodes a local or constant address followed by a word load. The load remains available at its original instruction number for direct jumps. VM memory, operand stack and program counter checks remain active. No new unsafe block or release profile change was introduced.
+
+### Time Profiler
+
+The client columns include startup and playback of `four`. Percentages are main-thread self samples. The server columns include only stacks containing `build_client_snapshot` in the q3dm17 microbenchmark. Sampling windows differ in length, so counts across columns cannot be interpreted as speedups. The raw traces are under `target/speed/`.
+
+**Client**
+
+| Rank | Before | Self | After | Self |
+|---:|---|---:|---|---:|
+| 1 | `<q3_vm::Vm>::interpret` | 25.6% (831) | `<q3_vm::Vm>::interpret` | 23.2% (715) |
+| 2 | `iokit_user_client_trap` | 7.0% (227) | `iokit_user_client_trap` | 7.4% (228) |
+| 3 | `mach_msg2_trap` | 2.9% (93) | `mach_msg2_trap` | 3.4% (106) |
+| 4 | `miniz_oxide::inflate::core::decompress_fast` | 2.0% (66) | `q3_sound::mix::paint_channel` | 2.2% (68) |
+| 5 | `q3_sound::mix::paint_channel` | 1.9% (63) | `miniz_oxide::inflate::core::decompress_fast` | 2.1% (66) |
+| 6 | `__CFRunLoopDoTimer` | 1.7% (55) | `__CFRunLoopDoTimer` | 1.9% (58) |
+| 7 | `q3_renderer::tr_image_jpg::retail::decode_block` | 1.6% (51) | `objc_msgSend` | 1.6% (48) |
+| 8 | `objc_msgSend` | 1.3% (43) | `__semwait_signal` | 1.5% (46) |
+| 9 | `q3_renderer::tr_image_jpg::retail::decode::{closure#1}` | 1.3% (42) | `<q3_common::huffman::Huff>::increment` | 1.1% (34) |
+| 10 | `<deduplicated_symbol>` | 1.1% (36) | `__recvfrom` | 1.1% (34) |
+
+**Snapshot**
+
+| Rank | Before | Self | After | Self |
+|---:|---|---:|---|---:|
+| 1 | `_platform_memmove` | 61.6% (53) | `<q3_server::Ctx>::add_entities_visible_from_point` | 46.5% (243) |
+| 2 | `<q3_server::Ctx>::add_entities_visible_from_point` | 11.6% (10) | `<q3_server::Ctx>::build_client_snapshot` | 39.0% (204) |
+| 3 | `<q3_server::Ctx>::gentity` | 8.1% (7) | `<q3_common::cm::ClipMap>::areas_connected` | 4.0% (21) |
+| 4 | `<q3_vm::Vm>::slice` | 5.8% (5) | `<q3_common::cm::ClipMap>::point_leafnum` | 2.9% (15) |
+| 5 | `<q3_server::Ctx>::build_client_snapshot` | 3.5% (3) | `<q3_server::Ctx>::add_ent_to_snapshot` | 1.5% (8) |
+| 6 | `<q3_common::cm::ClipMap>::areas_connected` | 3.5% (3) | `slice::Windows::try_fold (duplicate check)` | 1.3% (7) |
+| 7 | `DYLD-STUB$$memcpy` | 2.3% (2) | `_platform_memmove` | 1.0% (5) |
+| 8 | `slice::Windows::try_fold (duplicate check)` | 1.2% (1) | `_malloc_zone_malloc` | 0.8% (4) |
+| 9 | `__rustc::__rdl_alloc` | 1.2% (1) | `_free` | 0.6% (3) |
+| 10 | `__rustc::__rdl_realloc` | 1.2% (1) | `<q3_common::cm::ClipMap>::leaf_cluster` | 0.6% (3) |
+
+Export a trace with `xcrun xctrace export --input file.trace --xpath '/trace-toc/run/data/table[@schema="time-profile"]' --output file.xml`. Run `/usr/bin/python3 benchmarks/profile_summary.py file.xml` and add `--scope build_client_snapshot` for the server table.
+
+On active frame 40 of four, temporary counters at the renderer's GL dispatch functions and in the gamma pass recorded 773 calls in C and 778 in Rust. Both issued 51 glDrawElements and 63 glBindTexture calls. The saved per-draw trace also agrees on shader order, vertex and index counts, with 40 distinct shaders and 10,371 submitted indices. The counters include compiled-array extension dispatches, which can resolve to no-ops on macOS. Counting the core and ARB variants together, Rust issued one additional active-texture selection, one glGetIntegerv, one glEnable, one glDisable and one glCullFace. The gamma pass explicitly queries and restores the active unit and disables the clip plane. These counts locate state differences but do not measure their individual cost. [Dispatch counts](target/speed/gltrace/counts.tsv), [C draw trace](target/mac-followup/draws/four-40-C.txt), [Rust draw trace](target/mac-followup/draws/four-40-Rust.txt).
+
+### Frames above 12 ms
+
+A separate instrumented client replayed four ten times at 1280×960 with the same QVM and `r_swapInterval 0`. Wall-clock marks split successive active ticks into snapshot processing, scene construction, backend work, drawable size lookup, gamma, buffer presentation, mixer and event-loop time. In 43 of the 48 intervals above 12 ms the longest stage was `NSOpenGLContext.flushBuffer`. In five it was the window/event-loop interval. The longest stage occupied a median 93% of the interval. The slowest frame in each of the ten replays was dominated by presentation. For example, frame 36 in replay 4 took 20.63 ms, with 19.57 ms in flushBuffer. In that run the shader pass for gamma and the mixer had already completed. These timings locate the wait at presentation. They do not distinguish driver queue backpressure from the compositor or display scheduling. This instrumented run was under shared-machine load and is diagnostic only. [Frame log](target/speed/detail-4.log).
+
+### Accuracy checks
+
+The recorded q3dm6 gamestate test decodes and rewrites the complete packet, including its delta entity baselines, and compares every byte with the demo. The adaptive compression digest of the packet was recorded before changing message encoding. All 15 new Rust TGA captures match the preceding Rust captures byte for byte at the same snapshots. Against the adjusted C renderer the only discrepant pixel remains q3ctf2 frame 160. The JPEG corpus matched all 1,132 C RGBA buffers, the mixer matched all 2,179,642 stereo pairs and patch geometry matched the complete serialized output on all 36 maps. The workspace passed 478 tests, including the nine-scenario retail game parity test. Clippy all-targets produced no additional warning categories or occurrences by source file compared with the previous full log.
+
+[Pictures](target/speed/pictures.log), [audio](target/speed/audio/audio.tsv), [JPEG](target/speed/jpeg.log), [patches](target/speed/cm.log), [workspace](target/speed/workspace-final.log), [Clippy](target/speed/clippy-final.log).
+
+### Release LTO control
+
+Ten alternating paired runs used the final, instrumented sources for four at 1280×960 with retail cgame.qvm. The second release binary changed only `CARGO_PROFILE_RELEASE_LTO=fat`. Both retained the existing codegen-units and panic strategy.
+
+| Release profile | FPS, median [min–max] | Worst ms, median [min–max] |
+|---|---:|---:|
+| workspace | 459.24 [445.47–467.14] | 16.11 [13.40–25.17] |
+| fat | 467.56 [449.14–475.43] | 15.76 [13.69–23.25] |
+
+Fat LTO changed median throughput by +1.81% in this control. The workspace defaults remain in effect. [Per-run JSON and logs](target/speed/lto).
+
+<details>
+<summary>Hot functions inside the five remaining microbenchmark workloads</summary>
+
+**TGA**
+
+| Rank | Before | Self | After | Self |
+|---:|---|---:|---|---:|
+| 1 | `q3_renderer::tr_image_tga::load_tga` | 92.4% (110) | `q3_renderer::tr_image_tga::load_tga` | 99.2% (833) |
+| 2 | `madvise` | 7.6% (9) | `mach_absolute_time` | 0.6% (5) |
+| 3 | `—` | — | `_xzm_segment_group_find_and_allocate_chunk` | 0.2% (2) |
+
+**JPEG**
+
+| Rank | Before | Self | After | Self |
+|---:|---|---:|---|---:|
+| 1 | `q3_renderer::tr_image_jpg::retail::decode::{closure#1}` | 46.9% (68) | `q3_renderer::tr_image_jpg::retail::rgb` | 24.0% (195) |
+| 2 | `q3_renderer::tr_image_jpg::retail::decode_block` | 24.8% (36) | `<q3_renderer::tr_image_jpg::retail::Huffman>::symbol` | 23.1% (188) |
+| 3 | `q3_renderer::tr_image_jpg::retail::decode` | 13.1% (19) | `q3_renderer::tr_image_jpg::retail::jpeg_idct_float` | 17.1% (139) |
+| 4 | `q3_renderer::tr_image_jpg::retail::jpeg_idct_float` | 11.0% (16) | `q3_renderer::tr_image_jpg::retail::chroma_row` | 15.5% (126) |
+| 5 | `q3_renderer::tr_image_jpg::retail::rgb` | 3.4% (5) | `q3_renderer::tr_image_jpg::retail::decode_block` | 14.1% (115) |
+| 6 | `_xzm_reclaim_mark_used` | 0.7% (1) | `q3_renderer::tr_image_jpg::retail::decode` | 5.5% (45) |
+| 7 | `—` | — | `madvise` | 0.5% (4) |
+| 8 | `—` | — | `__bzero` | 0.1% (1) |
+
+**Delta entities**
+
+| Rank | Before | Self | After | Self |
+|---:|---|---:|---|---:|
+| 1 | `<q3_common::msg::Msg>::write_bits` | 30.2% (26) | `<q3_common::msg::Msg>::read_bits` | 29.4% (211) |
+| 2 | `<q3_common::msg::Msg>::read_bits` | 20.9% (18) | `<q3_common::msg::Msg>::read_delta_entity` | 29.4% (211) |
+| 3 | `<q3_common::huffman::Huff>::send` | 18.6% (16) | `<q3_common::msg::Msg>::write_delta_entity` | 26.5% (190) |
+| 4 | `<q3_common::msg::Msg>::read_delta_entity` | 11.6% (10) | `<q3_common::msg::Msg>::write_bits` | 9.1% (65) |
+| 5 | `<q3_common::msg::Msg>::write_delta_entity` | 8.1% (7) | `_platform_memmove` | 3.5% (25) |
+| 6 | `_platform_memset` | 2.3% (2) | `<q3_common::msg::Msg>::write_float_field` | 1.1% (8) |
+| 7 | `<q3_common::msg::ENTITY_STATE_FIELDS::{closure#48} as core::ops::function::FnOnce<(&q3_shared::s…` | 2.3% (2) | `DYLD-STUB$$memcpy` | 0.6% (4) |
+| 8 | `<q3_common::msg::ENTITY_STATE_FIELDS::{closure#50} as core::ops::function::FnOnce<(&q3_shared::s…` | 1.2% (1) | `<q3_common::msg::ENTITY_STATE_FIELDS::{closure#101} as core::ops::function::FnOnce<(&mut q3_shar…` | 0.3% (2) |
+| 9 | `<q3_common::msg::ENTITY_STATE_FIELDS::{closure#12} as core::ops::function::FnOnce<(&q3_shared::s…` | 1.2% (1) | `<q3_common::msg::ENTITY_STATE_FIELDS::{closure#49} as core::ops::function::FnOnce<(&mut q3_share…` | 0.3% (2) |
+| 10 | `<q3_common::msg::ENTITY_STATE_FIELDS::{closure#6} as core::ops::function::FnOnce<(&q3_shared::st…` | 1.2% (1) | `—` | — |
+
+**Stereo mixer**
+
+| Rank | Before | Self | After | Self |
+|---:|---|---:|---|---:|
+| 1 | `q3_sound::mix::transfer_paint_buffer` | 68.2% (45) | `q3_sound::mix::transfer_paint_buffer` | 50.0% (354) |
+| 2 | `<q3_sound::dma::Sound>::paint_channels` | 31.8% (21) | `_platform_memmove` | 26.4% (187) |
+| 3 | `—` | — | `<q3_sound::dma::Sound>::paint_channels` | 22.2% (157) |
+| 4 | `—` | — | `DYLD-STUB$$memcpy` | 0.7% (5) |
+| 5 | `—` | — | `<q3_sound::device::NullDevice as q3_sound::device::SoundDevice>::paint` | 0.6% (4) |
+| 6 | `—` | — | `<q3_sound::dma::Sound>::paint_channels::{closure#0}` | 0.1% (1) |
+
+**Adaptive Huffman**
+
+| Rank | Before | Self | After | Self |
+|---:|---|---:|---|---:|
+| 1 | `<q3_common::huffman::Huff>::increment` | 53.1% (77) | `<q3_common::huffman::Huff>::increment` | 66.3% (554) |
+| 2 | `<q3_common::huffman::Huff>::send` | 17.2% (25) | `<q3_common::huffman::Huff>::send` | 14.1% (118) |
+| 3 | `q3_common::huffman::decompress` | 11.0% (16) | `q3_common::huffman::decompress` | 7.4% (62) |
+| 4 | `<q3_common::huffman::Huff>::add_ref` | 6.2% (9) | `<q3_common::huffman::Huff>::add_ref` | 5.5% (46) |
+| 5 | `_platform_memset` | 4.1% (6) | `<q3_common::huffman::Huff>::swaplist` | 2.0% (17) |
+| 6 | `<q3_common::huffman::Huff>::swaplist` | 1.4% (2) | `<q3_common::huffman::Huff>::transmit` | 1.9% (16) |
+| 7 | `mach_absolute_time` | 1.4% (2) | `mach_absolute_time` | 0.8% (7) |
+| 8 | `madvise` | 1.4% (2) | `_platform_memset` | 0.7% (6) |
+| 9 | `mach_vm_reclaim_try_cancel` | 0.7% (1) | `q3_common::huffman::compress` | 0.2% (2) |
+| 10 | `mach_vm_reclaim_try_enter` | 0.7% (1) | `_xzm_xzone_malloc_small_freelist` | 0.2% (2) |
+
+</details>

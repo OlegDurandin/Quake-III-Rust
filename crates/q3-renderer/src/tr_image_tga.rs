@@ -62,21 +62,26 @@ pub fn load_tga(name: &str, buf: &[u8]) -> Q3Result<RawImage> {
         drop_error!("LoadTGA: header too short ({name})");
     }
     let bpp = pixel_size as usize / 8;
-    let mut rgba = vec![0u8; columns * rows * 4];
-
-    if image_type == 2 || image_type == 3 {
-        // uncompressed RGB or grey scale
-        if p + columns * rows * bpp > buf.len() {
+    let rgba = if image_type == 2 || image_type == 3 {
+        let size = columns * rows * bpp;
+        let Some(source) = buf.get(p..p + size) else {
             drop_error!("LoadTGA: file truncated ({name})");
-        }
-        for row in (0..rows).rev() {
-            let out = &mut rgba[row * columns * 4..(row + 1) * columns * 4];
-            for px in out.as_chunks_mut::<4>().0 {
-                px.copy_from_slice(&read_pixel(&buf[p..], pixel_size));
-                p += bpp;
+        };
+        let mut pixels = Vec::with_capacity(columns * rows);
+        for row in source.rchunks_exact(columns * bpp) {
+            match pixel_size {
+                32 => pixels.extend(row.as_chunks::<4>().0.iter().map(|&pixel| {
+                    let bgra = u32::from_le_bytes(pixel);
+                    // The halfword rotation exchanges blue and red. Green and alpha stay in place.
+                    ((bgra & 0xff00_ff00) | (bgra.rotate_left(16) & 0x00ff_00ff)).to_le_bytes()
+                })),
+                24 => pixels.extend(row.as_chunks::<3>().0.iter().map(|&[b, g, r]| [r, g, b, 255])),
+                _ => pixels.extend(row.iter().map(|&gray| [gray, gray, gray, 255])),
             }
         }
+        pixels.into_flattened()
     } else {
+        let mut rgba = vec![0u8; columns * rows * 4];
         // run-length encoded RGB
         if pixel_size == 8 {
             drop_error!("LoadTGA: illegal pixel_size '{pixel_size}' in file '{name}'");
@@ -125,7 +130,8 @@ pub fn load_tga(name: &str, buf: &[u8]) -> Q3Result<RawImage> {
             }
             row -= 1;
         }
-    }
+        rgba
+    };
 
     if attributes & 0x20 != 0 {
         com_printf!("WARNING: '{name}' TGA file header declares top-down image, ignoring\n");

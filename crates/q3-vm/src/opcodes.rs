@@ -63,6 +63,9 @@ pub enum Op {
     Mulf,
     Cvif,
     Cvfi,
+    // Interpreter-only, never decoded from an opcode byte.
+    LocalLoad4,
+    ConstLoad4,
 }
 
 const ALL: [Op; 60] = [

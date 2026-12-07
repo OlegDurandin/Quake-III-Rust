@@ -6,21 +6,27 @@ use super::{RawImage, ZIGZAG};
 
 struct Bits<'a> {
     input: &'a [u8],
-    byte: u8,
+    buffer: u32,
     left: u8,
 }
 
 impl Bits<'_> {
-    fn bit(&mut self) -> Option<i32> {
-        if self.left == 0 {
-            self.byte = *self.input.split_off_first()?;
-            if self.byte == 255 && *self.input.split_off_first()? != 0 {
-                return None;
-            }
-            self.left = 8;
+    #[inline]
+    fn fill(&mut self, n: u8) -> Option<()> {
+        while self.left < n {
+            let (&byte, rest) = self.input.split_first()?;
+            self.input = if byte == 255 { rest.strip_prefix(&[0])? } else { rest };
+            self.buffer = (self.buffer << 8) | u32::from(byte);
+            self.left += 8;
         }
-        self.left -= 1;
-        Some(i32::from((self.byte >> self.left) & 1))
+        Some(())
+    }
+
+    #[inline]
+    fn take(&mut self, n: u8) -> Option<i32> {
+        self.fill(n)?;
+        self.left -= n;
+        Some(((self.buffer >> self.left) & ((1 << n) - 1)) as i32)
     }
 
     /// `HUFF_EXTEND`.
@@ -28,10 +34,7 @@ impl Bits<'_> {
         if n == 0 {
             return Some(0);
         }
-        let mut v = 0;
-        for _ in 0..n {
-            v = (v << 1) + self.bit()?;
-        }
+        let v = self.take(n)?;
         Some(if v < 1 << (n - 1) {
             v + 1 - (1 << n)
         } else {
@@ -40,19 +43,46 @@ impl Bits<'_> {
     }
 }
 
-#[derive(Default)]
 struct Huffman<'a> {
     counts: &'a [u8],
     symbols: &'a [u8],
+    short: [(u8, u8); 256],
 }
 
-impl Huffman<'_> {
+impl<'a> Huffman<'a> {
+    /// `jpeg_make_d_derived_tbl`: fill the eight-bit lookahead table.
+    fn new(counts: &'a [u8], symbols: &'a [u8]) -> Self {
+        let mut short = [(0, 0); 256];
+        let mut start = 0;
+        let mut cursor = 0;
+        for (i, &count) in counts.iter().take(8).enumerate() {
+            let repeats = 128 >> i;
+            for &symbol in &symbols[start..start + usize::from(count)] {
+                let Some(entries) = short.get_mut(cursor..cursor + repeats) else {
+                    return Self { counts, symbols, short: [(0, 0); 256] };
+                };
+                entries.fill(((i + 1) as u8, symbol));
+                cursor += repeats;
+            }
+            start += usize::from(count);
+        }
+        Self { counts, symbols, short }
+    }
+
     /// `jpeg_huff_decode`: decode a canonical Huffman code, MSB first.
     fn symbol(&self, bits: &mut Bits<'_>) -> Option<u8> {
+        if bits.fill(8).is_some() {
+            let index = (bits.buffer >> (bits.left - 8)) as u8;
+            let (len, symbol) = self.short[usize::from(index)];
+            if len != 0 {
+                bits.left -= len;
+                return Some(symbol);
+            }
+        }
         let mut code = 0;
         let mut start = 0;
         for &count in self.counts {
-            code = 2 * code + bits.bit()?;
+            code = 2 * code + bits.take(1)?;
             if code < i32::from(count) {
                 return self.symbols.get(start + code as usize).copied();
             }
@@ -166,21 +196,24 @@ fn decode_block(
 }
 
 /// `h2v2_fancy_upsample` (jdsample.c), with edge replication.
-fn chroma(plane: &[u8], stride: usize, width: usize, height: usize, x: usize, y: usize) -> i32 {
-    let cx = x / 2;
+fn chroma_row(plane: &[u8], stride: usize, height: usize, y: usize, out: &mut [u8]) {
+    let width = out.len().div_ceil(2);
     let cy = y / 2;
-    let nx = if x % 2 == 0 {
-        cx.saturating_sub(1)
-    } else {
-        (cx + 1).min(width - 1)
-    };
-    let ny = if y % 2 == 0 {
-        cy.saturating_sub(1)
-    } else {
-        (cy + 1).min(height - 1)
-    };
-    let sum = |x| 3 * i32::from(plane[cy * stride + x]) + i32::from(plane[ny * stride + x]);
-    (3 * sum(cx) + sum(nx) + if x % 2 == 0 { 8 } else { 7 }) >> 4
+    let ny = if y % 2 == 0 { cy.saturating_sub(1) } else { (cy + 1).min(height - 1) };
+    let near = &plane[cy * stride..][..width];
+    let far = &plane[ny * stride..][..width];
+    let mut sums = near.iter().zip(far).map(|(&a, &b)| 3 * u16::from(a) + u16::from(b));
+    let mut current = sums.next().unwrap();
+    let mut prev = current;
+    for dst in out.chunks_mut(2) {
+        let next = sums.next().unwrap_or(current);
+        dst[0] = ((3 * current + prev + 8) >> 4) as u8;
+        if let Some(right) = dst.get_mut(1) {
+            *right = ((3 * current + next + 7) >> 4) as u8;
+        }
+        prev = current;
+        current = next;
+    }
 }
 
 /// `ycc_rgb_convert` (jdcolor.c).
@@ -202,8 +235,8 @@ pub(super) fn decode(mut input: &[u8]) -> Option<RawImage> {
         return None;
     }
     let mut quant: [Option<[f32; 64]>; 4] = [None; 4];
-    let mut dc: [Huffman; 4] = Default::default();
-    let mut ac: [Huffman; 4] = Default::default();
+    let mut dc: [Huffman; 4] = std::array::from_fn(|_| Huffman::new(&[], &[]));
+    let mut ac: [Huffman; 4] = std::array::from_fn(|_| Huffman::new(&[], &[]));
     let mut size = None;
     let mut restart_interval = 0;
     let mut q = [0; 3];
@@ -229,10 +262,7 @@ pub(super) fn decode(mut input: &[u8]) -> Option<RawImage> {
                     if len > 256 {
                         return None;
                     }
-                    let table = Huffman {
-                        counts,
-                        symbols: segment.split_off(..len)?,
-                    };
+                    let table = Huffman::new(counts, segment.split_off(..len)?);
                     let tables = match id >> 4 {
                         0 => &mut dc,
                         1 => &mut ac,
@@ -279,7 +309,7 @@ pub(super) fn decode(mut input: &[u8]) -> Option<RawImage> {
                 ];
                 let mut bits = Bits {
                     input,
-                    byte: 0,
+                    buffer: 0,
                     left: 0,
                 };
                 let mut last = [0; 3];
@@ -317,17 +347,20 @@ pub(super) fn decode(mut input: &[u8]) -> Option<RawImage> {
                 if !bits.input.starts_with(&[255, 217]) {
                     return None;
                 }
-                let mut data = Vec::with_capacity(w * h * 4);
-                for y in 0..h {
-                    for x in 0..w {
-                        let c = |i: usize| {
-                            if luma_side == 1 {
-                                i32::from(planes[i][y * stride + x])
-                            } else {
-                                chroma(&planes[i], stride / 2, w.div_ceil(2), h.div_ceil(2), x, y)
-                            }
-                        };
-                        data.extend_from_slice(&rgb(planes[0][y * stride + x], c(1), c(2)));
+                let mut data = vec![0; w * h * 4];
+                let mut cb = vec![0; w];
+                let mut cr = vec![0; w];
+                for (y, row) in data.chunks_exact_mut(w * 4).enumerate() {
+                    let luminance = &planes[0][y * stride..][..w];
+                    let (blue, red) = if luma_side == 1 {
+                        (&planes[1][y * stride..][..w], &planes[2][y * stride..][..w])
+                    } else {
+                        chroma_row(&planes[1], stride / 2, h.div_ceil(2), y, &mut cb);
+                        chroma_row(&planes[2], stride / 2, h.div_ceil(2), y, &mut cr);
+                        (&cb[..], &cr[..])
+                    };
+                    for (((out, &lum), &b), &r) in row.as_chunks_mut::<4>().0.iter_mut().zip(luminance).zip(blue).zip(red) {
+                        *out = rgb(lum, i32::from(b), i32::from(r));
                     }
                 }
                 return Some(RawImage {

@@ -20,7 +20,7 @@ use crate::{
     GLS_DEPTHMASK_TRUE, GLS_DSTBLEND_ONE, GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, GLS_POLYMODE_LINE,
     GLS_SRCBLEND_DST_COLOR, GLS_SRCBLEND_ONE, GLS_SRCBLEND_SRC_ALPHA, ImageIndex,
     SHADER_MAX_INDEXES, SHADER_MAX_VERTEXES, ShaderIndex, StageIterator, TexCoordGen, TexMod,
-    TextureBundle, TrRenderer, sort,
+    TrRenderer, sort,
 };
 
 /// `GLHW_PERMEDIA2` of `glHardwareType_t`.
@@ -199,7 +199,8 @@ impl TrRenderer {
     /// without a negative modulus. `videoMap` bundles can't run the
     /// cinematic (`ri.CIN_RunCinematic`, see the crate docs): they bind
     /// their scratch image (`image[0]`) as it is.
-    fn r_bind_animated_image(&mut self, bundle: &TextureBundle) {
+    fn r_bind_animated_image(&mut self, stage: usize, unit: usize) {
+        let bundle = &self.tr.shaders[self.tess.shader].stages[stage].bundle[unit];
         if bundle.is_video_map || bundle.num_image_animations <= 1 {
             self.gl_bind_opt(bundle.image[0]);
             return;
@@ -219,12 +220,6 @@ impl TrRenderer {
         index %= n;
 
         self.gl_bind_opt(bundle.image[index as usize]);
-    }
-
-    /// The texture bundle `b` of stage `stage` of `tess.shader` (cloned:
-    /// the `tex_mods` vector is small).
-    fn tess_bundle(&self, stage: usize, b: usize) -> TextureBundle {
-        self.tr.shaders[self.tess.shader].stages[stage].bundle[b].clone()
     }
 
     /// `DrawTris`: draws triangle outlines for debugging.
@@ -330,8 +325,7 @@ impl TrRenderer {
         unsafe {
             gl.tex_coord_pointer(2, qgl::GL_FLOAT, 0, self.tess.svars.texcoords[0].as_ptr().cast())
         };
-        let b0 = self.tess_bundle(stage, 0);
-        self.r_bind_animated_image(&b0);
+        self.r_bind_animated_image(stage, 0);
 
         //
         // lightmap/secondary pass
@@ -354,8 +348,7 @@ impl TrRenderer {
             gl.tex_coord_pointer(2, qgl::GL_FLOAT, 0, self.tess.svars.texcoords[1].as_ptr().cast())
         };
 
-        let b1 = self.tess_bundle(stage, 1);
-        self.r_bind_animated_image(&b1);
+        self.r_bind_animated_image(stage, 1);
 
         self.r_draw_tess_elements();
 
@@ -811,8 +804,7 @@ impl TrRenderer {
                 {
                     self.gl_bind(self.tr.white_image);
                 } else {
-                    let b0 = self.tess_bundle(stage, 0);
-                    self.r_bind_animated_image(&b0);
+                    self.r_bind_animated_image(stage, 0);
                 }
 
                 self.gl_state(state_bits)?;
@@ -975,8 +967,7 @@ impl TrRenderer {
         //
         // call special shade routine
         //
-        let b0 = self.tess_bundle(0, 0);
-        self.r_bind_animated_image(&b0);
+        self.r_bind_animated_image(0, 0);
         let result = self
             .gl_state(self.tr.shaders[self.tess.shader].stages[0].state_bits)
             .and_then(|()| {
@@ -1034,8 +1025,7 @@ impl TrRenderer {
         self.gl_select_texture(0)?;
 
         unsafe { gl.enable_client_state(qgl::GL_TEXTURE_COORD_ARRAY) };
-        let b0 = self.tess_bundle(0, 0);
-        self.r_bind_animated_image(&b0);
+        self.r_bind_animated_image(0, 0);
         unsafe { gl.tex_coord_pointer(2, qgl::GL_FLOAT, 16, self.tess.tex_coords.as_ptr().cast()) };
 
         //
@@ -1048,8 +1038,7 @@ impl TrRenderer {
         } else {
             self.gl_tex_env(qgl::GL_MODULATE)?;
         }
-        let b1 = self.tess_bundle(0, 1);
-        self.r_bind_animated_image(&b1);
+        self.r_bind_animated_image(0, 1);
         unsafe {
             gl.enable_client_state(qgl::GL_TEXTURE_COORD_ARRAY);
             // texCoords[0][1]: the lightmap coordinates, 2 floats in

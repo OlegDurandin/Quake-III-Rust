@@ -305,10 +305,18 @@ fn transfer_stereo16(paint: &[SamplePair], painted_time: i32, endtime: i32, dma:
             snd_linear_count = endtime - ls_paintedtime;
         }
         // write a linear blast of samples
-        for k in 0..snd_linear_count as usize {
-            let s = paint[p + k];
-            put16(buf, out + 2 * k, clamp16(s.left >> 8));
-            put16(buf, out + 2 * k + 1, clamp16(s.right >> 8));
+        let count = snd_linear_count as usize;
+        if let Some(dst) = buf.get_mut(out * 2..out * 2 + count * 4) {
+            for (dst, sample) in dst.as_chunks_mut::<4>().0.iter_mut().zip(&paint[p..p + count]) {
+                let [l0, l1] = (clamp16(sample.left >> 8) as i16).to_ne_bytes();
+                let [r0, r1] = (clamp16(sample.right >> 8) as i16).to_ne_bytes();
+                *dst = [l0, l1, r0, r1];
+            }
+        } else {
+            for (k, sample) in paint[p..p + count].iter().enumerate() {
+                put16(buf, out + 2 * k, clamp16(sample.left >> 8));
+                put16(buf, out + 2 * k + 1, clamp16(sample.right >> 8));
+            }
         }
         p += snd_linear_count as usize;
         ls_paintedtime += snd_linear_count;
@@ -363,7 +371,7 @@ impl Sound {
     /// the looping channels from `s_paintedtime` to `endtime` and
     /// transfers them to the device.
     pub(crate) fn paint_channels(&mut self, endtime: i32) {
-        let Some(cv) = self.cvars.clone() else { return };
+        let Some(cv) = &self.cvars else { return };
         self.snd_vol = if cv.s_muted.is_set() { 0 } else { (cv.s_volume.value() * 255.0) as i32 };
         let snd_vol = self.snd_vol;
 
@@ -384,15 +392,12 @@ impl Sound {
             } else {
                 // copy from the streaming sound source
                 let stop = end.min(self.rawend);
-                let mut i = painted;
-                while i < stop {
-                    paint[(i - painted) as usize] = self.rawsamples[(i as usize) & (MAX_RAW_SAMPLES - 1)];
-                    i += 1;
-                }
-                while i < end {
-                    paint[(i - painted) as usize] = SamplePair::default();
-                    i += 1;
-                }
+                let len = (stop - painted) as usize;
+                let start = painted as usize & (MAX_RAW_SAMPLES - 1);
+                let first = len.min(MAX_RAW_SAMPLES - start);
+                paint[..first].copy_from_slice(&self.rawsamples[start..start + first]);
+                paint[first..len].copy_from_slice(&self.rawsamples[..len - first]);
+                paint[len..].fill(SamplePair::default());
             }
 
             // paint in the channels

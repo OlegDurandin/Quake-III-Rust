@@ -13,6 +13,7 @@ use crate::Vm;
 
 impl Vm {
     /// Reads a `#[repr(C)]` value from VM memory.
+    #[inline]
     pub fn read_pod<T: Pod>(&self, addr: i32) -> Q3Result<T> {
         Ok(T::read_from(self.slice(addr, size_of::<T>())?).expect("length checked"))
     }
