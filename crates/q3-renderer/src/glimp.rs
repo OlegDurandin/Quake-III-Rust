@@ -54,6 +54,13 @@ pub trait GlWindow {
     fn set_gamma(&mut self, _red: &[u16; 256], _green: &[u16; 256], _blue: &[u16; 256]) -> bool {
         false
     }
+    /// True if the gamma of [`GlWindow::set_gamma`] only affects the
+    /// game's drawable, not the whole display (the C macOS build applies
+    /// it in a shader pass): `R_SetColorMappings` then allows overbright
+    /// bits in windowed mode too, as that build does (`Q3_GL_LINKED`).
+    fn windowed_gamma(&self) -> bool {
+        false
+    }
     /// `r_swapInterval`: vsync interval (0 = off), applied by `GLimp_Init`
     /// and whenever the cvar changes.
     fn set_swap_interval(&mut self, _interval: i32) {}

@@ -1014,14 +1014,17 @@ impl TrRenderer {
     /// `r_intensity` / `r_gamma` with `Cvar_Set`.
     pub fn r_set_color_mappings(&mut self, com: &mut Common) {
         // the overbright lighting needs hardware gamma, and is never used
-        // in windowed mode
+        // in windowed mode, unless the gamma only affects the game's
+        // drawable (the C macOS build's shader gamma: there the windowed
+        // check is compiled out under Q3_GL_LINKED)
+        let windowed_gamma = self.window.windowed_gamma();
         let cfg = &self.gl_config;
-        let mut bits = self.cvars.r_over_bright_bits.integer();
-        if cfg.device_supports_gamma == 0 || cfg.is_fullscreen == 0 {
-            bits = 0;
-        }
-        // allow 2 overbright bits in 24 bit, but only 1 in 16 bit
-        bits = bits.min(if cfg.color_bits > 16 { 2 } else { 1 }).max(0);
+        let bits = color_mapping_overbright_bits(
+            self.cvars.r_over_bright_bits.integer(),
+            cfg.device_supports_gamma != 0,
+            cfg.is_fullscreen != 0 || windowed_gamma,
+            cfg.color_bits,
+        );
         self.tr.overbright_bits = bits;
         self.tr.identity_light = 1.0 / (1 << bits) as f32;
         self.tr.identity_light_byte = (255.0 * self.tr.identity_light) as i32;
@@ -1268,6 +1271,18 @@ fn fog_image_data(fog_table: &[f32; FOG_TABLE_SIZE]) -> Vec<u8> {
 }
 
 /// `s_gammatable` for gamma `g` and `shift` overbright bits.
+/// The overbright part of `R_SetColorMappings`: `r_overBrightBits` needs
+/// hardware gamma and fullscreen (or gamma that only affects the game's
+/// drawable), 2 bits at most in 24 bit color, 1 in 16 bit.
+fn color_mapping_overbright_bits(cvar: i32, device_supports_gamma: bool, fullscreen: bool, color_bits: i32) -> i32 {
+    let mut bits = cvar;
+    if !device_supports_gamma || !fullscreen {
+        bits = 0;
+    }
+    // allow 2 overbright bits in 24 bit, but only 1 in 16 bit
+    bits.min(if color_bits > 16 { 2 } else { 1 }).max(0)
+}
+
 fn gamma_table(g: f32, shift: i32) -> [u8; 256] {
     std::array::from_fn(|i| {
         let mut inf = if g == 1.0 {
@@ -1301,6 +1316,21 @@ mod tests {
             color_mip_levels: false,
             device_supports_gamma: true,
         }
+    }
+
+    #[test]
+    fn overbright_bits_of_color_mappings() {
+        // retail defaults in a window without display-wide gamma: none
+        assert_eq!(color_mapping_overbright_bits(1, true, false, 24), 0);
+        // fullscreen, or the macOS shader gamma in a window
+        assert_eq!(color_mapping_overbright_bits(1, true, true, 24), 1);
+        assert_eq!(color_mapping_overbright_bits(1, false, true, 24), 0);
+        assert_eq!(color_mapping_overbright_bits(3, true, true, 24), 2);
+        assert_eq!(color_mapping_overbright_bits(3, true, true, 16), 1);
+        assert_eq!(color_mapping_overbright_bits(-1, true, true, 24), 0);
+        // one overbright bit doubles the gamma ramp
+        assert_eq!(gamma_table(1.0, 1)[100], 200);
+        assert_eq!(gamma_table(1.0, 1)[200], 255);
     }
 
     #[test]

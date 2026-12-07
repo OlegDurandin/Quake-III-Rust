@@ -16,6 +16,7 @@
 mod active;
 pub mod audio;
 pub mod events;
+mod gamma;
 mod gl_glutin;
 #[cfg(target_os = "macos")]
 mod gl_macos;

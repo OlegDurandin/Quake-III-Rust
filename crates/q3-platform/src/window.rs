@@ -80,6 +80,9 @@ pub struct PlatformWindow {
     swap_interval: i32,
     /// The drawable size the context was last told about.
     size: (u32, u32),
+    /// The shader gamma pass of the current context (`GLW_InitGamma`);
+    /// dropped before the context.
+    gamma: Option<crate::gamma::GammaPass>,
 }
 
 impl PlatformWindow {
@@ -90,7 +93,7 @@ impl PlatformWindow {
     }
 
     pub fn with_backend(window: SharedWindow, backend: GlBackend) -> Self {
-        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0) }
+        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None }
     }
 
     /// The window shared with the input code.
@@ -123,6 +126,7 @@ impl PlatformWindow {
     /// Creates the window (unless it can be kept) and the context.
     fn create(&mut self, el: &ActiveEventLoop, mode: &VideoMode) -> Result<(), String> {
         let attrs = self.attributes(el, mode);
+        self.gamma = None;
         match self.backend {
             #[cfg(target_os = "macos")]
             GlBackend::NsOpenGl => {
@@ -209,6 +213,11 @@ impl GlWindow for PlatformWindow {
         }
         if let Some(ctx) = &self.ctx {
             ctx.set_swap_interval(self.swap_interval);
+            // GLW_InitGamma (the C macOS build: shader based gamma)
+            self.gamma = crate::gamma::GammaPass::new(&|name| ctx.get_proc_address(name));
+            if self.gamma.is_some() {
+                com_printf!("...using shader based gamma\n");
+            }
         }
         let info = self.context_info()?;
         self.size = (info.width as u32, info.height as u32);
@@ -216,6 +225,23 @@ impl GlWindow for PlatformWindow {
             w.focus_window();
         }
         Some(info)
+    }
+
+    /// `GLimp_SetGamma` through the shader pass.
+    fn set_gamma(&mut self, red: &[u16; 256], green: &[u16; 256], blue: &[u16; 256]) -> bool {
+        match &mut self.gamma {
+            Some(g) => {
+                g.set_gamma(red, green, blue);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The shader gamma only touches the game's drawable (as in the C
+    /// macOS build), so overbright works in a window.
+    fn windowed_gamma(&self) -> bool {
+        self.gamma.is_some()
     }
 
     fn drawable_size(&self) -> (i32, i32) {
@@ -237,11 +263,16 @@ impl GlWindow for PlatformWindow {
             ctx.resized(s.width, s.height);
             self.size = (s.width, s.height);
         }
+        // GLW_ApplyGamma
+        if let Some(g) = &mut self.gamma {
+            g.apply(s.width as i32, s.height as i32);
+        }
         ctx.swap_buffers();
     }
 
     /// `GLimp_Shutdown`.
     fn shutdown(&mut self, destroy_window: bool) {
+        self.gamma = None;
         self.ctx = None;
         if let Some(w) = self.window.get() {
             if destroy_window {
