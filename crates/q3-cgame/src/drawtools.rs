@@ -431,6 +431,7 @@ impl Cg {
     }
 
     /// `UI_DrawProportionalString2`.
+    #[allow(clippy::too_many_arguments)] // The original UI_DrawProportionalString2 drawing parameters.
     fn ui_draw_proportional_string2(
         &self,
         imp: &mut dyn CgameImport,

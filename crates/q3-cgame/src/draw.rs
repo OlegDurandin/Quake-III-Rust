@@ -72,7 +72,8 @@ impl Cg {
         angles: Vec3,
     ) -> Q3Result<()> {
         use q3_shared::tr_types::*;
-        if self.cv.cg_draw_icons.integer == 0 || self.cv.cg_draw_3d_icons.integer == 0 || model == 0 {
+        if self.cv.cg_draw_icons.integer == 0 || self.cv.cg_draw_3d_icons.integer == 0 || model == 0
+        {
             return Ok(());
         }
         let (mut x, mut y, mut w, mut h) = (x, y, w, h);
@@ -126,7 +127,17 @@ impl Cg {
                 0.5 * (min[1] + max[1]),
                 -0.5 * (min[2] + max[2]),
             ]) + ci.head_offset;
-            self.draw_3d_model(imp, x, y, w, h, ci.head_model, ci.head_skin, origin, head_angles)?;
+            self.draw_3d_model(
+                imp,
+                x,
+                y,
+                w,
+                h,
+                ci.head_model,
+                ci.head_skin,
+                origin,
+                head_angles,
+            )?;
         } else if self.cv.cg_draw_icons.integer != 0 && ci.model_icon != 0 {
             self.draw_pic(imp, x, y, w, h, ci.model_icon);
         }
@@ -238,7 +249,20 @@ impl Cg {
 
     /// `CG_DrawActive`: perform all drawing needed to completely fill the
     /// screen.
-    pub fn draw_active(&mut self, imp: &mut dyn CgameImport, stereo_view: StereoFrame) -> Q3Result<()> {
+    pub fn draw_active(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        stereo_view: StereoFrame,
+    ) -> Q3Result<()> {
+        if self.cg.snap.is_none() {
+            return self.draw_information(imp);
+        }
+        let ps = &self.snap().ps;
+        if ps.persistant[q3_bg::PERS_TEAM] == q3_bg::TEAM_SPECTATOR
+            && ps.pm_flags & q3_bg::PMF_SCOREBOARD != 0
+        {
+            return self.draw_tourney_scoreboard(imp);
+        }
         self.tile_clear(imp);
         let mut rd = self.cg.refdef;
         let sep = match stereo_view {
@@ -248,147 +272,282 @@ impl Cg {
         };
         rd.vieworg -= rd.viewaxis[1] * (sep * self.cv.cg_stereo_separation.value);
         imp.r_render_scene(&rd)?;
+        self.draw_2d(imp, stereo_view)
+    }
+
+    /// `CG_Draw2D`.
+    fn draw_2d(&mut self, imp: &mut dyn CgameImport, stereo: StereoFrame) -> Q3Result<()> {
+        use q3_bg::*;
         if self.cg.level_shot || self.cv.cg_draw_2d.integer == 0 {
             return Ok(());
         }
-        let ps = self.cg.predicted_player_state;
-        if ps.pm_flags & q3_bg::PMF_SCOREBOARD != 0 && ps.persistant[q3_bg::PERS_TEAM] == q3_bg::TEAM_SPECTATOR {
-            return self.draw_old_tourney_scoreboard(imp);
+        let ps = self.snap().ps;
+        if ps.pm_type == PM_INTERMISSION {
+            return self.draw_intermission(imp);
         }
-        let scores = self.draw_old_scoreboard(imp)?;
-        if !scores {
-            if ps.pm_flags & q3_bg::PMF_FOLLOW != 0
-                && let Some(ci) = self.cgs.clientinfo.get(ps.client_num as usize)
-            {
-                self.draw_big_string(imp, 320 - 8 * 9, 24, "following", 1.);
-                self.draw_big_string(imp, 320 - 8 * crate::drawtools::draw_strlen(&ci.name), 40, &ci.name, 1.);
+        if ps.persistant[PERS_TEAM] == TEAM_SPECTATOR {
+            self.draw_spectator(imp);
+            self.draw_crosshair(imp);
+            self.draw_crosshair_names(imp)?;
+        } else {
+            if !self.cg.show_scores && ps.stats[STAT_HEALTH] > 0 {
+                self.draw_status_bar(imp)?;
+                self.draw_ammo_warning(imp);
+                self.draw_crosshair(imp);
+                self.draw_crosshair_names(imp)?;
+                self.draw_weapon_select(imp)?;
+                self.draw_holdable_item(imp)?;
+                self.draw_reward(imp)?;
             }
-            let cross_target = self.trace(
+            if self.cgs.gametype >= GT_TEAM {
+                self.draw_team_info(imp);
+            }
+        }
+        self.draw_vote(imp)?;
+        self.draw_team_vote(imp)?;
+        self.draw_lagometer(imp)?;
+        self.draw_upper_right(imp, stereo)?;
+        self.draw_lower_right(imp)?;
+        self.draw_lower_left(imp)?;
+        if !self.draw_follow(imp) {
+            self.draw_warmup(imp)?;
+        }
+        self.cg.score_board_showing = self.draw_scoreboard(imp)?;
+        if !self.cg.score_board_showing {
+            self.draw_center_string(imp);
+        }
+        Ok(())
+    }
+
+    /// `CG_DrawTourneyScoreboard`.
+    fn draw_tourney_scoreboard(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        self.draw_old_tourney_scoreboard(imp)
+    }
+    /// `CG_DrawScoreboard`.
+    fn draw_scoreboard(&mut self, imp: &mut dyn CgameImport) -> Q3Result<bool> {
+        self.draw_old_scoreboard(imp)
+    }
+    /// `CG_DrawIntermission`.
+    fn draw_intermission(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        if self.cgs.gametype == q3_bg::GT_SINGLE_PLAYER {
+            self.draw_center_string(imp);
+        } else {
+            self.cg.score_fade_time = self.cg.time;
+            self.cg.score_board_showing = self.draw_scoreboard(imp)?;
+        }
+        Ok(())
+    }
+    /// `CG_DrawSpectator`.
+    fn draw_spectator(&self, imp: &mut dyn CgameImport) {
+        self.draw_big_string(imp, 248, 440, "SPECTATOR", 1.);
+        if self.cgs.gametype == q3_bg::GT_TOURNAMENT {
+            self.draw_big_string(imp, 200, 460, "waiting to play", 1.);
+        } else if self.cgs.gametype >= q3_bg::GT_TEAM {
+            self.draw_big_string(imp, 8, 460, "press ESC and use the JOIN menu to play", 1.);
+        }
+    }
+    /// `CG_DrawFollow`.
+    fn draw_follow(&self, imp: &mut dyn CgameImport) -> bool {
+        if self.snap().ps.pm_flags & q3_bg::PMF_FOLLOW == 0 {
+            return false;
+        }
+        self.draw_big_string(imp, 248, 24, "following", 1.);
+        if let Some(ci) = self.cgs.clientinfo.get(self.snap().ps.client_num as usize) {
+            self.draw_string_ext(
                 imp,
-                self.cg.refdef.vieworg,
-                Vec3::ZERO,
-                Vec3::ZERO,
-                self.cg.refdef.vieworg + self.cg.refdef.viewaxis[0] * 131072.,
-                ps.client_num,
-                q3_shared::surfaceflags::MASK_SHOT,
-            )?;
-            if let Some(ci) = self
+                (640 - GIANT_WIDTH * crate::drawtools::draw_strlen(&ci.name)) / 2,
+                40,
+                &ci.name,
+                &[1.; 4],
+                true,
+                true,
+                GIANT_WIDTH,
+                GIANT_HEIGHT,
+                0,
+            );
+        }
+        true
+    }
+    /// `CG_DrawCrosshair`.
+    fn draw_crosshair(&self, imp: &mut dyn CgameImport) {
+        let cross = self.cv.cg_draw_crosshair.integer;
+        if cross == 0
+            || self.snap().ps.persistant[q3_bg::PERS_TEAM] == q3_bg::TEAM_SPECTATOR
+            || self.cg.rendering_third_person
+        {
+            return;
+        }
+        imp.r_set_color(
+            (self.cv.cg_crosshair_health.integer != 0).then(|| self.color_for_health()),
+        );
+        let mut w = self.cv.cg_crosshair_size.value;
+        let age = self.cg.time - self.cg.item_pickup_blend_time;
+        if (1..ITEM_BLOB_TIME).contains(&age) {
+            w *= 1. + age as f32 / ITEM_BLOB_TIME as f32;
+        }
+        let (mut h, mut x, mut y) = (
+            w,
+            self.cv.cg_crosshair_x.integer as f32,
+            self.cv.cg_crosshair_y.integer as f32,
+        );
+        self.adjust_from_640(&mut x, &mut y, &mut w, &mut h);
+        let rd = &self.cg.refdef;
+        imp.r_draw_stretch_pic(
+            x + rd.x as f32 + 0.5 * (rd.width as f32 - w),
+            y + rd.y as f32 + 0.5 * (rd.height as f32 - h),
+            w,
+            h,
+            0.,
+            0.,
+            1.,
+            1.,
+            self.cgs.media.crosshair_shader[cross.max(0) as usize % NUM_CROSSHAIRS],
+        );
+    }
+    /// `CG_ScanForCrosshairEntity`.
+    fn scan_for_crosshair_entity(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        let start = self.cg.refdef.vieworg;
+        let hit = self.trace(
+            imp,
+            start,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            start + self.cg.refdef.viewaxis[0] * 131072.,
+            self.snap().ps.client_num,
+            q3_shared::surfaceflags::CONTENTS_SOLID | q3_shared::surfaceflags::CONTENTS_BODY,
+        )?;
+        if (0..q3_shared::MAX_CLIENTS as i32).contains(&hit.entity_num)
+            && imp.cm_point_contents(hit.endpos, 0)? & q3_shared::surfaceflags::CONTENTS_FOG == 0
+            && self.cg_entities[hit.entity_num as usize]
+                .current_state
+                .powerups
+                & (1 << q3_bg::PW_INVIS)
+                == 0
+        {
+            self.cg.crosshair_client_num = hit.entity_num;
+            self.cg.crosshair_client_time = self.cg.time;
+        }
+        Ok(())
+    }
+    /// `CG_DrawCrosshairNames`.
+    fn draw_crosshair_names(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        if self.cv.cg_draw_crosshair.integer == 0
+            || self.cv.cg_draw_crosshair_names.integer == 0
+            || self.cg.rendering_third_person
+        {
+            return Ok(());
+        }
+        self.scan_for_crosshair_entity(imp)?;
+        if let Some(color) = self.fade_color(self.cg.crosshair_client_time, 1000)
+            && let Some(ci) = self
                 .cgs
                 .clientinfo
-                .get(cross_target.entity_num as usize)
-                .filter(|c| c.info_valid)
-                && ci.powerups & (1 << q3_bg::PW_INVIS) == 0
-                && imp.cm_point_contents(cross_target.endpos, 0)? & q3_shared::surfaceflags::CONTENTS_FOG == 0
-            {
-                self.cg.crosshair_client_num = cross_target.entity_num;
-                self.cg.crosshair_client_time = self.cg.time;
+                .get(self.cg.crosshair_client_num as usize)
+        {
+            self.draw_big_string(
+                imp,
+                320 - 8 * crate::drawtools::draw_strlen(&ci.name),
+                170,
+                &ci.name,
+                color[3] * 0.5,
+            );
+        }
+        imp.r_set_color(None);
+        Ok(())
+    }
+    /// `CG_DrawCenterString`.
+    fn draw_center_string(&self, imp: &mut dyn CgameImport) {
+        if let Some(color) = self.fade_color(
+            self.cg.center_print_time,
+            (self.cv.cg_centertime.value * 1000.) as i32,
+        ) {
+            imp.r_set_color(Some(color));
+            let width = self.cg.center_print_char_width;
+            let height = width * 3 / 2;
+            let mut y = self.cg.center_print_y - self.cg.center_print_lines * 8;
+            for line in self.cg.center_print.split('\n') {
+                let end = line.char_indices().nth(50).map_or(line.len(), |(i, _)| i);
+                let line = &line[..end];
+                let x = (640 - width * crate::drawtools::draw_strlen(line)) / 2;
+                self.draw_string_ext(imp, x, y, line, &color, false, true, width, height, 0);
+                y += height;
             }
-            if self.cv.cg_draw_crosshair_names.integer != 0
-                && let Some(color) = self.fade_color(self.cg.crosshair_client_time, 1000)
-                && let Some(ci) = self.cgs.clientinfo.get(self.cg.crosshair_client_num as usize)
-            {
-                self.draw_big_string(
-                    imp,
-                    320 - 8 * crate::drawtools::draw_strlen(&ci.name),
-                    170,
-                    &ci.name,
-                    color[3] * 0.5,
-                );
-            }
-            let cross = self.cv.cg_draw_crosshair.integer;
-            if cross > 0
-                && !self.cg.rendering_third_person
-                && ps.persistant[q3_bg::PERS_TEAM] != q3_bg::TEAM_SPECTATOR
-                && ps.stats[q3_bg::STAT_HEALTH] > 0
-            {
-                let size = self.cv.cg_crosshair_size.value;
-                let shader = self.cgs.media.crosshair_shader[cross as usize % NUM_CROSSHAIRS];
-                if self.cv.cg_crosshair_health.integer != 0 {
-                    imp.r_set_color(Some(self.color_for_health()));
-                }
+            imp.r_set_color(None);
+        }
+    }
+    /// `CG_DrawReward`.
+    fn draw_reward(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        if self.cv.cg_draw_rewards.integer == 0 {
+            return Ok(());
+        }
+        if self.fade_color(self.cg.reward_time, REWARD_TIME).is_none() && self.cg.reward_stack > 0 {
+            let end = self.cg.reward_stack as usize;
+            self.cg.reward_shader.copy_within(1..=end, 0);
+            self.cg.reward_count.copy_within(1..=end, 0);
+            self.cg.reward_sound.copy_within(1..=end, 0);
+            self.cg.reward_stack -= 1;
+            self.cg.reward_time = self.cg.time;
+            imp.s_start_local_sound(self.cg.reward_sound[0], CHAN_ANNOUNCER)?;
+        }
+        if let Some(color) = self.fade_color(self.cg.reward_time, REWARD_TIME) {
+            let count = self.cg.reward_count[0];
+            let n = if count >= 10 { 1 } else { count };
+            imp.r_set_color(Some(color));
+            for j in 0..n {
                 self.draw_pic(
                     imp,
-                    320. + self.cv.cg_crosshair_x.value - size * 0.5,
-                    240. + self.cv.cg_crosshair_y.value - size * 0.5,
-                    size,
-                    size,
-                    shader,
+                    (320 - 24 * n + j * 48) as f32,
+                    56.,
+                    44.,
+                    44.,
+                    self.cg.reward_shader[0],
                 );
-                imp.r_set_color(None);
             }
-            if ps.persistant[q3_bg::PERS_TEAM] == q3_bg::TEAM_SPECTATOR {
-                self.draw_big_string(imp, 248, 440, "SPECTATOR", 1.);
-            } else {
-                self.draw_status(imp)?;
+            imp.r_set_color(None);
+            if count >= 10 {
+                let text = count.to_string();
+                self.draw_string_ext(
+                    imp,
+                    (640 - SMALLCHAR_WIDTH * crate::drawtools::draw_strlen(&text)) / 2,
+                    104,
+                    &text,
+                    &color,
+                    false,
+                    true,
+                    SMALLCHAR_WIDTH,
+                    SMALLCHAR_HEIGHT,
+                    0,
+                );
             }
-            if let Some(color) =
-                self.fade_color(self.cg.center_print_time, (self.cv.cg_centertime.value * 1000.) as i32)
-            {
-                let width = self.cg.center_print_char_width;
-                let height = width * 3 / 2;
-                let mut y = self.cg.center_print_y - self.cg.center_print_lines * 8;
-                for line in self.cg.center_print.split('\n') {
-                    let end = line.char_indices().nth(50).map_or(line.len(), |(i, _)| i);
-                    let line = &line[..end];
-                    let x = (640 - width * crate::drawtools::draw_strlen(line)) / 2;
-                    self.draw_string_ext(imp, x, y, line, &color, false, true, width, height, 0);
-                    y += height;
-                }
-            }
-        }
-        if !scores && self.cv.cg_draw_rewards.integer != 0 {
-            if self.fade_color(self.cg.reward_time, REWARD_TIME).is_none() && self.cg.reward_stack > 0 {
-                self.cg.reward_shader.rotate_left(1);
-                self.cg.reward_count.rotate_left(1);
-                self.cg.reward_sound.rotate_left(1);
-                self.cg.reward_stack -= 1;
-                self.cg.reward_time = self.cg.time;
-                imp.s_start_local_sound(self.cg.reward_sound[0], CHAN_ANNOUNCER)?;
-            }
-            if let Some(color) = self.fade_color(self.cg.reward_time, REWARD_TIME) {
-                let count = self.cg.reward_count[0];
-                let n = if count >= 10 { 1 } else { count };
-                imp.r_set_color(Some(color));
-                for j in 0..n {
-                    self.draw_pic(
-                        imp,
-                        (320 - 24 * n + j * 48) as f32,
-                        56.,
-                        44.,
-                        44.,
-                        self.cg.reward_shader[0],
-                    );
-                }
-                imp.r_set_color(None);
-                if count >= 10 {
-                    self.draw_small_string(imp, 312, 104, &count.to_string(), color[3]);
-                }
-            }
-        }
-        self.draw_match_info(imp)?;
-        if !scores && !self.cg.show_scores && self.cg.predicted_player_state.pm_type != q3_bg::PM_INTERMISSION {
-            self.draw_weapon_select(imp)?;
         }
         Ok(())
     }
 }
 
 impl Cg {
-    fn draw_team_overlay(&self, imp: &mut dyn CgameImport, team: i32) -> Q3Result<i32> {
+    /// `CG_DrawTeamOverlay`.
+    fn draw_team_overlay(
+        &self,
+        imp: &mut dyn CgameImport,
+        mut y: i32,
+        right: bool,
+        upper: bool,
+    ) -> Q3Result<i32> {
         use crate::drawtools::{draw_strlen, get_color_for_health};
         use q3_bg::*;
-        let mode = self.cv.cg_draw_team_overlay.integer;
-        if !(1..=3).contains(&mode) || !matches!(team, TEAM_RED | TEAM_BLUE) {
-            return Ok(0);
+        let team = self.snap().ps.persistant[PERS_TEAM];
+        if self.cv.cg_draw_team_overlay.integer == 0 || !matches!(team, TEAM_RED | TEAM_BLUE) {
+            return Ok(y);
         }
-        let indices = &self.draw.sorted_team_players[..self.draw.num_sorted_team_players.clamp(0, 8) as usize];
+        let indices = &self.draw.sorted_team_players
+            [..self.draw.num_sorted_team_players.clamp(0, 8) as usize];
         let players = indices
             .iter()
             .filter_map(|&i| self.cgs.clientinfo.get(i as usize))
             .filter(|ci| ci.info_valid && ci.team == team);
         let count = players.clone().count() as i32;
         if count == 0 {
-            return Ok(0);
+            return Ok(y);
         }
         let names = players
             .clone()
@@ -402,9 +561,14 @@ impl Cg {
             .unwrap_or(0)
             .min(16);
         let w = (names + locations + 11) * 8;
-        let x = if mode == 3 { 0 } else { 640 - w };
+        let x = if right { 640 - w } else { 0 };
         let h = count * 8;
-        let mut y = if mode == 1 { 0 } else { 480 - ICON_SIZE - h };
+        let next_y = if upper {
+            y + h
+        } else {
+            y -= h;
+            y
+        };
         let tint = if team == TEAM_RED {
             [1., 0., 0., 0.33]
         } else {
@@ -432,7 +596,11 @@ impl Cg {
                     imp,
                     x + 16 + names * 8,
                     y,
-                    if location.is_empty() { "unknown" } else { location },
+                    if location.is_empty() {
+                        "unknown"
+                    } else {
+                        location
+                    },
                     &[1.; 4],
                     false,
                     false,
@@ -461,21 +629,22 @@ impl Cg {
                 .filter(|&w| w != 0)
                 .unwrap_or(self.cgs.media.defer_shader);
             self.draw_pic(imp, (xx + 24) as f32, y as f32, 8., 8., weapon);
-            let mut px = if mode == 3 { x + w - 8 } else { x };
-            for power in 0..PW_NUM_POWERUPS {
+            let mut px = if right { x } else { x + w - 8 };
+            for power in 0..=PW_NUM_POWERUPS {
                 if ci.powerups & (1 << power) != 0
                     && let Some(icon) = bg_find_item_for_powerup(power).and_then(|i| i.icon)
                 {
                     let shader = imp.r_register_shader(icon)?;
                     self.draw_pic(imp, px as f32, y as f32, 8., 8., shader);
-                    px += if mode == 3 { 8 } else { -8 };
+                    px += if right { -8 } else { 8 };
                 }
             }
             y += 8;
         }
-        Ok(h)
+        Ok(next_y)
     }
 
+    /// `CG_DrawPowerups`.
     fn draw_powerups(&mut self, imp: &mut dyn CgameImport, mut y: i32) -> Q3Result<()> {
         let ps = self.snap().ps;
         if ps.stats[q3_bg::STAT_HEALTH] <= 0 {
@@ -492,24 +661,13 @@ impl Cg {
             .collect();
         timers.sort_by_key(|&(t, i)| (t, std::cmp::Reverse(i)));
         for (left, i) in timers {
-            let Some(icon) = q3_bg::bg_find_item_for_powerup(i as i32).and_then(|it| it.icon) else {
+            let Some(icon) = q3_bg::bg_find_item_for_powerup(i as i32).and_then(|it| it.icon)
+            else {
                 continue;
             };
             y -= ICON_SIZE;
-            let digits = (left / 1000).min(99).to_string();
             imp.r_set_color(Some([1., 0.2, 0.2, 1.]));
-            let mut x = 640 - ICON_SIZE - CHAR_WIDTH * digits.len() as i32 + 2;
-            for digit in digits.bytes() {
-                self.draw_pic(
-                    imp,
-                    x as f32,
-                    y as f32,
-                    CHAR_WIDTH as f32,
-                    CHAR_HEIGHT as f32,
-                    self.cgs.media.number_shaders[(digit - b'0') as usize],
-                );
-                x += CHAR_WIDTH;
-            }
+            self.draw_field(imp, 640 - ICON_SIZE - 2 * CHAR_WIDTH, y, 2, left / 1000);
             let tint = (left < POWERUP_BLINKS * POWERUP_BLINK_TIME)
                 .then_some([(left % POWERUP_BLINK_TIME) as f32 / POWERUP_BLINK_TIME as f32; 4]);
             imp.r_set_color(tint);
@@ -534,21 +692,27 @@ impl Cg {
         Ok(())
     }
 
-    fn draw_match_info(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
-        use q3_bg::*;
-        let ps = self.cg.predicted_player_state;
-        let mut upper_y = 0;
-        let mut right_y = 480 - ICON_SIZE;
-        let mut left_y = 480 - ICON_SIZE;
-        if self.cgs.gametype >= GT_TEAM {
-            let height = self.draw_team_overlay(imp, ps.persistant[PERS_TEAM])?;
-            match self.cv.cg_draw_team_overlay.integer {
-                1 => upper_y = height,
-                2 => right_y -= height,
-                3 => left_y -= height,
-                _ => {}
-            }
+    /// `CG_DrawLowerRight`.
+    fn draw_lower_right(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        let mut y = 480 - ICON_SIZE;
+        if self.cgs.gametype >= q3_bg::GT_TEAM && self.cv.cg_draw_team_overlay.integer == 2 {
+            y = self.draw_team_overlay(imp, y, true, false)?;
         }
+        let y = self.draw_scores(imp, y);
+        self.draw_powerups(imp, y)
+    }
+    /// `CG_DrawLowerLeft`.
+    fn draw_lower_left(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        let mut y = 480 - ICON_SIZE;
+        if self.cgs.gametype >= q3_bg::GT_TEAM && self.cv.cg_draw_team_overlay.integer == 3 {
+            y = self.draw_team_overlay(imp, y, false, false)?;
+        }
+        self.draw_pickup_item(imp, y)
+    }
+    /// `CG_DrawScores`.
+    fn draw_scores(&self, imp: &mut dyn CgameImport, right_y: i32) -> i32 {
+        use q3_bg::*;
+        let ps = self.snap().ps;
         let score_y = right_y - BIGCHAR_HEIGHT - 8;
         let mut x = 640;
         if self.cgs.gametype >= GT_TEAM {
@@ -571,7 +735,14 @@ impl Cg {
                 let text = format!("{score:2}");
                 let width = 8 + 16 * text.len() as i32;
                 x -= width;
-                self.fill_rect(imp, x as f32, (score_y - 4) as f32, width as f32, 24., &color);
+                self.fill_rect(
+                    imp,
+                    x as f32,
+                    (score_y - 4) as f32,
+                    width as f32,
+                    24.,
+                    &color,
+                );
                 if team == ps.persistant[PERS_TEAM] {
                     self.draw_pic(
                         imp,
@@ -593,7 +764,11 @@ impl Cg {
         if self.cgs.gametype < GT_TEAM {
             let personal = ps.persistant[PERS_SCORE];
             let first = self.cgs.scores1;
-            let second = if personal != first { personal } else { self.cgs.scores2 };
+            let second = if personal != first {
+                personal
+            } else {
+                self.cgs.scores2
+            };
 
             for (score, selected, highlight) in [
                 (second, personal != first, [1., 0., 0., 0.33]),
@@ -606,8 +781,19 @@ impl Cg {
                 let width = 8 + 16 * text.len() as i32;
                 x -= width;
                 let ours = selected && ps.persistant[PERS_TEAM] != TEAM_SPECTATOR;
-                let color = if ours { highlight } else { [0.5, 0.5, 0.5, 0.33] };
-                self.fill_rect(imp, x as f32, (score_y - 4) as f32, width as f32, 24., &color);
+                let color = if ours {
+                    highlight
+                } else {
+                    [0.5, 0.5, 0.5, 0.33]
+                };
+                self.fill_rect(
+                    imp,
+                    x as f32,
+                    (score_y - 4) as f32,
+                    width as f32,
+                    24.,
+                    &color,
+                );
                 if ours {
                     self.draw_pic(
                         imp,
@@ -630,8 +816,14 @@ impl Cg {
             let text = format!("{limit:2}");
             self.draw_big_string(imp, x - 4 - 16 * text.len() as i32, score_y, &text, 1.);
         }
-        let flags_shown = self.cgs.gametype == GT_CTF && (self.cgs.redflag >= 0 || self.cgs.blueflag >= 0);
-        self.draw_powerups(imp, score_y - 8 - if flags_shown { 24 } else { 0 })?;
+        let flags_shown =
+            self.cgs.gametype == GT_CTF && (self.cgs.redflag >= 0 || self.cgs.blueflag >= 0);
+        score_y - 8 - if flags_shown { 24 } else { 0 }
+    }
+    /// `CG_DrawPickupItem`.
+    fn draw_pickup_item(&mut self, imp: &mut dyn CgameImport, left_y: i32) -> Q3Result<()> {
+        use q3_bg::*;
+        let ps = self.snap().ps;
         if ps.stats[STAT_HEALTH] > 0
             && self.cg.item_pickup > 0
             && let Some(color) = self.fade_color(self.cg.item_pickup_time, 3000)
@@ -645,12 +837,25 @@ impl Cg {
             self.draw_big_string(imp, 64, y + 16, item.pickup_name.unwrap_or(""), color[0]);
             imp.r_set_color(None);
         }
-        let height = self.cv.cg_team_chat_height.integer.clamp(0, TEAMCHAT_HEIGHT as i32);
+        Ok(())
+    }
+    /// `CG_DrawTeamInfo`.
+    fn draw_team_info(&mut self, imp: &mut dyn CgameImport) {
+        use q3_bg::*;
+        let ps = self.snap().ps;
+        let height = self
+            .cv
+            .cg_team_chat_height
+            .integer
+            .clamp(0, TEAMCHAT_HEIGHT as i32);
+        if height == 0 {
+            return;
+        }
         let end = self.cgs.team_chat_pos;
         let first = &mut self.cgs.team_last_chat_pos;
         *first = (*first).max(end - height);
         if *first < end
-            && self.cg.time - self.cgs.team_chat_msg_times[*first as usize % TEAMCHAT_HEIGHT]
+            && self.cg.time - self.cgs.team_chat_msg_times[*first as usize % height as usize]
                 > self.cv.cg_team_chat_time.integer
         {
             *first += 1;
@@ -678,7 +883,7 @@ impl Cg {
                     imp,
                     8,
                     420 - (end - n) * TINYCHAR_HEIGHT,
-                    &self.cgs.team_chat_msgs[n as usize % TEAMCHAT_HEIGHT],
+                    &self.cgs.team_chat_msgs[n as usize % height as usize],
                     &[1.; 4],
                     false,
                     false,
@@ -688,128 +893,325 @@ impl Cg {
                 );
             }
         }
-        let team = ps.persistant[PERS_TEAM] - TEAM_RED;
-        let mut votes = vec![(
-            self.cgs.vote_time,
-            &self.cgs.vote_string,
-            self.cgs.vote_yes,
-            self.cgs.vote_no,
-        )];
-        if (0..2).contains(&team) {
-            let t = team as usize;
-            votes.push((
-                self.cgs.team_vote_time[t],
-                &self.cgs.team_vote_string[t],
-                self.cgs.team_vote_yes[t],
-                self.cgs.team_vote_no[t],
-            ));
+    }
+
+    /// `CG_DrawVote`.
+    fn draw_vote(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        if self.cgs.vote_time == 0 {
+            return Ok(());
         }
-        for (i, (start, title, yes, no)) in votes.into_iter().enumerate().filter(|(_, v)| v.0 != 0) {
-            self.draw_small_string(
+        if self.cgs.vote_modified {
+            self.cgs.vote_modified = false;
+            imp.s_start_local_sound(self.cgs.media.talk_sound, CHAN_LOCAL_SOUND)?;
+        }
+        let sec = ((30000 - (self.cg.time - self.cgs.vote_time)) / 1000).max(0);
+        self.draw_small_string(
+            imp,
+            0,
+            58,
+            &format!(
+                "VOTE({sec}):{} yes:{} no:{}",
+                self.cgs.vote_string, self.cgs.vote_yes, self.cgs.vote_no
+            ),
+            1.,
+        );
+        Ok(())
+    }
+    /// `CG_DrawTeamVote`. ioq3 fix: choose the team vote using the local client index.
+    fn draw_team_vote(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        let Some(ci) = self.cgs.clientinfo.get(self.cg.client_num as usize) else {
+            return Ok(());
+        };
+        let t = match ci.team {
+            q3_bg::TEAM_RED => 0,
+            q3_bg::TEAM_BLUE => 1,
+            _ => return Ok(()),
+        };
+        if self.cgs.team_vote_time[t] == 0 {
+            return Ok(());
+        }
+        if self.cgs.team_vote_modified[t] {
+            self.cgs.team_vote_modified[t] = false;
+            imp.s_start_local_sound(self.cgs.media.talk_sound, CHAN_LOCAL_SOUND)?;
+        }
+        let sec = ((30000 - (self.cg.time - self.cgs.team_vote_time[t])) / 1000).max(0);
+        self.draw_small_string(
+            imp,
+            0,
+            90,
+            &format!(
+                "TEAMVOTE({sec}):{} yes:{} no:{}",
+                self.cgs.team_vote_string[t], self.cgs.team_vote_yes[t], self.cgs.team_vote_no[t]
+            ),
+            1.,
+        );
+        Ok(())
+    }
+
+    /// `CG_DrawWarmup`.
+    fn draw_warmup(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        use q3_bg::*;
+        if self.cg.warmup == 0 {
+            return Ok(());
+        }
+        if self.cg.warmup < 0 {
+            let s = "Waiting for players";
+            self.draw_big_string(imp, 320 - 8 * crate::drawtools::draw_strlen(s), 24, s, 1.);
+            self.cg.warmup_count = 0;
+            return Ok(());
+        }
+        let duel = self.cgs.gametype == GT_TOURNAMENT;
+        let title = if duel {
+            let mut players = self
+                .cgs
+                .clientinfo
+                .iter()
+                .take(self.cgs.maxclients.max(0) as usize)
+                .filter(|c| c.info_valid && c.team == TEAM_FREE);
+            players
+                .next()
+                .zip(players.next_back())
+                .map(|(a, b)| format!("{} vs {}", a.name, b.name))
+        } else {
+            Some(
+                match self.cgs.gametype {
+                    GT_FFA => "Free For All",
+                    GT_TEAM => "Team Deathmatch",
+                    GT_CTF => "Capture the Flag",
+                    _ => "",
+                }
+                .to_owned(),
+            )
+        };
+        if let Some(title) = title {
+            let w = crate::drawtools::draw_strlen(&title);
+            let cw = if w > 20 { 640 / w } else { 32 };
+            self.draw_string_ext(
                 imp,
-                8,
-                52 + i as i32 * 16,
-                &format!(
-                    "Vote ({}): {}   yes: {}  no: {}",
-                    (30 - (self.cg.time - start) / 1000).max(0),
-                    title,
-                    yes,
-                    no
-                ),
+                320 - w * cw / 2,
+                if duel { 20 } else { 25 },
+                &title,
+                &[1.; 4],
+                false,
+                true,
+                cw,
+                (cw as f32 * if duel { 1.5 } else { 1.1 }) as i32,
+                0,
+            );
+        }
+        let mut sec = (self.cg.warmup - self.cg.time) / 1000;
+        if sec < 0 {
+            self.cg.warmup = 0;
+            sec = 0;
+        }
+        if self.cg.warmup_count != sec {
+            self.cg.warmup_count = sec;
+            let m = &self.cgs.media;
+            if let Some(&snd) = [m.count1_sound, m.count2_sound, m.count3_sound].get(sec as usize) {
+                imp.s_start_local_sound(snd, CHAN_ANNOUNCER)?;
+            }
+        }
+        let cw = match sec {
+            0 => 28,
+            1 => 24,
+            2 => 20,
+            _ => 16,
+        };
+        let text = format!("Starts in: {}", sec + 1);
+        self.draw_string_ext(
+            imp,
+            320 - crate::drawtools::draw_strlen(&text) * cw / 2,
+            70,
+            &text,
+            &[1.; 4],
+            false,
+            true,
+            cw,
+            cw * 3 / 2,
+            0,
+        );
+        Ok(())
+    }
+    /// `CG_DrawUpperRight`. ioq3 fix: sample FPS once per stereo pair.
+    fn draw_upper_right(&mut self, imp: &mut dyn CgameImport, stereo: StereoFrame) -> Q3Result<()> {
+        use q3_bg::*;
+        let mut upper_y = 0;
+        if self.cgs.gametype >= GT_TEAM && self.cv.cg_draw_team_overlay.integer == 1 {
+            upper_y = self.draw_team_overlay(imp, upper_y, true, true)?;
+        }
+        if self.cv.cg_draw_snapshot.integer != 0 {
+            upper_y = self.draw_snapshot(imp, upper_y);
+        }
+        if self.cv.cg_draw_fps.integer != 0 && stereo != StereoFrame::Left {
+            upper_y = self.draw_fps(imp, upper_y);
+        }
+        if self.cv.cg_draw_timer.integer != 0 {
+            upper_y = self.draw_timer(imp, upper_y);
+        }
+        if self.cv.cg_draw_attacker.integer != 0 {
+            self.draw_attacker(imp, upper_y)?;
+        }
+        Ok(())
+    }
+    /// `CG_DrawSnapshot`.
+    fn draw_snapshot(&self, imp: &mut dyn CgameImport, y: i32) -> i32 {
+        let text = format!(
+            "time:{} snap:{} cmd:{}",
+            self.snap().server_time,
+            self.cg.latest_snapshot_num,
+            self.cgs.server_command_sequence
+        );
+        self.draw_big_string(
+            imp,
+            635 - 16 * crate::drawtools::draw_strlen(&text),
+            y + 2,
+            &text,
+            1.,
+        );
+        y + 20
+    }
+    /// `CG_DrawFPS`.
+    fn draw_fps(&mut self, imp: &mut dyn CgameImport, y: i32) -> i32 {
+        let now = imp.milliseconds();
+        let previous = self.draw.previous_msec.replace(now).unwrap_or(0);
+        self.draw.fps_times[self.draw.fps_frames % 4] = now - previous;
+        self.draw.fps_frames += 1;
+        if self.draw.fps_frames > 4 {
+            let total = self.draw.fps_times.iter().sum::<i32>();
+            let text = format!("{}fps", 4000 / if total == 0 { 1 } else { total });
+            self.draw_big_string(
+                imp,
+                635 - 16 * crate::drawtools::draw_strlen(&text),
+                y + 2,
+                &text,
                 1.,
             );
         }
-        if self.cg.warmup != 0 {
-            let text = if self.cg.warmup < 0 {
-                "Waiting for players".to_owned()
-            } else {
-                let count = (self.cg.warmup - self.cg.time) / 1000;
-                if self.cg.warmup_count != count {
-                    self.cg.warmup_count = count;
-                    let m = &self.cgs.media;
-                    if let Some(sound) = [m.count1_sound, m.count2_sound, m.count3_sound].get(count as usize) {
-                        imp.s_start_local_sound(*sound, CHAN_ANNOUNCER)?;
-                    }
-                }
-                format!("Starts in {}", (count + 1).max(0))
-            };
-            self.ui_draw_proportional_string(imp, 320, 94, &text, UI_CENTER | UI_SMALLFONT, &[1.; 4]);
+        y + 20
+    }
+    /// `CG_DrawTimer`.
+    fn draw_timer(&self, imp: &mut dyn CgameImport, y: i32) -> i32 {
+        let total = (self.cg.time - self.cgs.level_start_time) / 1000;
+        let sec = total % 60;
+        let text = format!("{}:{}{}", total / 60, sec / 10, sec % 10);
+        self.draw_big_string(
+            imp,
+            635 - 16 * crate::drawtools::draw_strlen(&text),
+            y + 2,
+            &text,
+            1.,
+        );
+        y + 20
+    }
+    /// `CG_DrawAttacker`.
+    fn draw_attacker(&mut self, imp: &mut dyn CgameImport, y: i32) -> Q3Result<i32> {
+        let ps = self.cg.predicted_player_state;
+        let client = ps.persistant[q3_bg::PERS_ATTACKER];
+        if ps.stats[q3_bg::STAT_HEALTH] <= 0
+            || self.cg.attacker_time == 0
+            || !(0..q3_shared::MAX_CLIENTS as i32).contains(&client)
+            || client == self.snap().ps.client_num
+        {
+            return Ok(y);
         }
-        if self.cv.cg_draw_snapshot.integer != 0 {
-            let text = format!(
-                "time:{} snap:{} cmd:{}",
-                self.snap().server_time,
-                self.cg.latest_snapshot_num,
-                self.cgs.server_command_sequence
+        if self.cg.time - self.cg.attacker_time > ATTACKER_HEAD_TIME {
+            self.cg.attacker_time = 0;
+            return Ok(y);
+        }
+        self.draw_head(imp, 580., y as f32, 60., 60., client, Vec3([0., 180., 0.]))?;
+        let name = q3_shared::info::value_for_key(
+            self.config_string(q3_bg::CS_PLAYERS + client as usize),
+            "n",
+        );
+        self.draw_big_string(
+            imp,
+            640 - 16 * crate::drawtools::draw_strlen(name),
+            y + 60,
+            name,
+            0.5,
+        );
+        Ok(y + 60 + BIGCHAR_HEIGHT + 2)
+    }
+    /// `CG_DrawLagometer`.
+    fn draw_lagometer(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        if self.cv.cg_lagometer.integer == 0 || self.cgs.local_server {
+            return self.draw_disconnect(imp);
+        }
+        let (mut x, mut y, mut w, mut h) = (592., 432., 48., 48.);
+        imp.r_set_color(None);
+        self.draw_pic(imp, x, y, w, h, self.cgs.media.lagometer_shader);
+        self.adjust_from_640(&mut x, &mut y, &mut w, &mut h);
+        let mut current_color = None;
+        let mut bar = |offset: usize, top: f32, height: f32, color: [f32; 4]| {
+            if current_color != Some(color) {
+                imp.r_set_color(Some(color));
+                current_color = Some(color);
+            }
+            imp.r_draw_stretch_pic(
+                x + w - offset as f32,
+                top,
+                1.,
+                height,
+                0.,
+                0.,
+                0.,
+                0.,
+                self.cgs.media.white_shader,
             );
-            self.draw_big_string(imp, 635 - 16 * crate::drawtools::draw_strlen(&text), upper_y, &text, 1.);
-            upper_y += 20;
-        }
-        if self.cv.cg_draw_fps.integer != 0 {
-            let now = imp.milliseconds();
-            if let Some(last) = self.draw.previous_msec.replace(now) {
-                self.draw.fps_times[self.draw.fps_frames % 4] = now.saturating_sub(last);
-                self.draw.fps_frames += 1;
-                if self.draw.fps_frames >= 4 {
-                    let text = format!("{}fps", 4000 / self.draw.fps_times.iter().sum::<i32>().max(1));
-                    self.draw_big_string(imp, 635 - 16 * crate::drawtools::draw_strlen(&text), upper_y, &text, 1.);
-                    upper_y += 20;
-                }
+        };
+        let width = w.ceil() as usize;
+        let range = h / 3.;
+        let mid = y + range;
+        for offset in 0..width {
+            let slot = self.draw.frame_count.wrapping_sub(1 + offset) & 127;
+            let v = self.draw.frame_samples[slot] as f32 * (range / 300.);
+            if v > 0. {
+                let height = v.min(range);
+                bar(offset, mid - height, height, [1., 1., 0., 1.]);
+            } else if v < 0. {
+                bar(offset, mid, (-v).min(range), [0., 0., 1., 1.]);
             }
         }
-        if self.cv.cg_draw_timer.integer != 0 {
-            let seconds = ((self.cg.time - self.cgs.level_start_time) / 1000).max(0);
-            let text = format!("{}:{:02}", seconds / 60, seconds % 60);
-            self.draw_big_string(imp, 635 - 16 * crate::drawtools::draw_strlen(&text), upper_y, &text, 1.);
-            upper_y += 20;
+        let range = h / 2.;
+        for offset in 0..width {
+            let slot = self.draw.snapshot_count.wrapping_sub(1 + offset) & 127;
+            let (v, flags) = self.draw.snapshot_samples[slot];
+            if v > 0 {
+                let height = (v as f32 * (range / 900.)).min(range);
+                let color = if flags & q3_common::protocol::SNAPFLAG_RATE_DELAYED != 0 {
+                    [1., 1., 0., 1.]
+                } else {
+                    [0., 1., 0., 1.]
+                };
+                bar(offset, y + h - height, height, color);
+            } else if v < 0 {
+                bar(offset, y + h - range, range, [1., 0., 0., 1.]);
+            }
         }
-        let attacker = self.last_attacker_num();
-        if self.cv.cg_draw_attacker.integer != 0
-            && self.cg.attacker_time != 0
-            && self.cg.time - self.cg.attacker_time < ATTACKER_HEAD_TIME
-            && ps.stats[STAT_HEALTH] > 0
-            && attacker != ps.client_num
-            && let Some(ci) = self.cgs.clientinfo.get(attacker as usize).filter(|ci| ci.info_valid)
+        imp.r_set_color(None);
+        if self.cv.cg_nopredict.integer != 0 || self.cv.cg_synchronous_clients.integer != 0 {
+            self.draw_big_string(imp, x as i32, y as i32, "snc", 1.);
+        }
+        self.draw_disconnect(imp)
+    }
+    /// `CG_DrawDisconnect`.
+    fn draw_disconnect(&self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        let n = imp.get_current_cmd_number() - q3_common::protocol::CMD_BACKUP as i32 + 1;
+        if let Some(cmd) = imp.get_user_cmd(n)?
+            && cmd.server_time > self.snap().ps.command_time
+            && cmd.server_time <= self.cg.time
         {
-            let name = ci.name.clone();
-            self.draw_head(imp, 580., upper_y as f32, 60., 60., attacker, Vec3([0., 180., 0.]))?;
+            let text = "Connection Interrupted";
             self.draw_big_string(
                 imp,
-                640 - 16 * crate::drawtools::draw_strlen(&name),
-                upper_y + 60,
-                &name,
-                0.5,
+                320 - 8 * crate::drawtools::draw_strlen(text),
+                100,
+                text,
+                1.,
             );
-        }
-        if self.cv.cg_lagometer.integer != 0 && !self.cgs.local_server {
-            self.draw_pic(imp, 592., 432., 48., 48., self.cgs.media.lagometer_shader);
-            let pixels = (48. * self.cgs.screen_x_scale).round().max(1.) as usize;
-            let pixel = 1. / self.cgs.screen_x_scale.max(0.01);
-            for i in 0..pixels.min(self.draw.frame_count) {
-                let v = self.draw.frame_samples[(self.draw.frame_count - 1 - i) % 128];
-                let h = (v.unsigned_abs() as f32 * 16. / 300.).min(16.);
-                let (y, col) = if v > 0 {
-                    (448. - h, [1., 1., 0., 1.])
-                } else {
-                    (448., [0., 0., 1., 1.])
-                };
-                self.fill_rect(imp, 640. - i as f32 * pixel, y, pixel, h, &col);
-            }
-            for i in 0..pixels.min(self.draw.snapshot_count) {
-                let (v, flags) = self.draw.snapshot_samples[(self.draw.snapshot_count - 1 - i) % 128];
-                let (h, col) = if v < 0 {
-                    (24., [1., 0., 0., 1.])
-                } else {
-                    (
-                        (v as f32 * 24. / 900.).min(24.),
-                        if flags & q3_common::protocol::SNAPFLAG_RATE_DELAYED != 0 {
-                            [1., 1., 0., 1.]
-                        } else {
-                            [0., 1., 0., 1.]
-                        },
-                    )
-                };
-                self.fill_rect(imp, 640. - i as f32 * pixel, 480. - h, pixel, h, &col);
+            if (self.cg.time >> 9) & 1 == 0 {
+                let shader = imp.r_register_shader("gfx/2d/net.tga")?;
+                self.draw_pic(imp, 592., 432., 48., 48., shader);
             }
         }
         Ok(())
@@ -817,11 +1219,22 @@ impl Cg {
 }
 
 impl Cg {
-    fn field(&self, imp: &mut dyn CgameImport, x: i32, y: i32, value: i32, color: [f32; 4]) {
-        let text = value.clamp(-99, 999).to_string();
-        let mut x = x + 2 + CHAR_WIDTH * (3 - text.len() as i32);
-        imp.r_set_color(Some(color));
-        for b in text.bytes() {
+    /// `CG_DrawField`.
+    fn draw_field(&self, imp: &mut dyn CgameImport, x: i32, y: i32, width: i32, value: i32) {
+        if width < 1 {
+            return;
+        }
+        let width = width.min(5);
+        let text = match width {
+            1 => value.clamp(0, 9),
+            2 => value.clamp(-9, 99),
+            3 => value.clamp(-99, 999),
+            4 => value.clamp(-999, 9999),
+            _ => value,
+        }
+        .to_string();
+        let mut x = x + 2 + CHAR_WIDTH * (width - width.min(text.len() as i32));
+        for b in text.bytes().take(width as usize) {
             let i = if b == b'-' { 10 } else { (b - b'0') as usize };
             self.draw_pic(
                 imp,
@@ -833,14 +1246,14 @@ impl Cg {
             );
             x += CHAR_WIDTH;
         }
-        imp.r_set_color(None);
     }
-    fn draw_status_head(&mut self, imp: &mut dyn CgameImport, client: i32) -> Q3Result<()> {
+    /// `CG_DrawStatusBarHead`.
+    fn draw_status_bar_head(&mut self, imp: &mut dyn CgameImport, mut x: f32) -> Q3Result<()> {
         let age = self.cg.time as f32 - self.cg.damage_time;
         let hurt = self.cg.damage_time != 0. && age < DAMAGE_TIME as f32;
         let base = ICON_SIZE as f32 * 1.25;
         let mut size = base;
-        let mut x = (185 + CHAR_WIDTH * 3 + TEXT_ICON_SPACE) as f32;
+        let client = self.snap().ps.client_num;
         if hurt {
             size *= 1.5 - 0.5 * age / DAMAGE_TIME as f32;
             x -= (size - base) * 0.5 * (1. + self.cg.damage_x);
@@ -857,7 +1270,8 @@ impl Cg {
             self.cg.head_end_yaw = 180. + 20. * (self.crandom() * std::f32::consts::PI).cos();
             self.cg.head_end_pitch = 5. * (self.crandom() * std::f32::consts::PI).cos();
         }
-        let start = self.cg.head_start_time.min(self.cg.time);
+        self.cg.head_start_time = self.cg.head_start_time.min(self.cg.time);
+        let start = self.cg.head_start_time;
         let t = (self.cg.time - start) as f32 / (self.cg.head_end_time - start).max(1) as f32;
         let f = t * t * (3. - 2. * t);
         let angles = Vec3([
@@ -868,92 +1282,125 @@ impl Cg {
         self.draw_head(imp, x, 480. - size, size, size, client, angles)
     }
 
-    fn draw_status(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+    /// `CG_DrawStatusBarFlag`.
+    fn draw_status_bar_flag(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        x: f32,
+        team: i32,
+    ) -> Q3Result<()> {
+        self.draw_flag_model(
+            imp,
+            x,
+            480. - ICON_SIZE as f32,
+            ICON_SIZE as f32,
+            ICON_SIZE as f32,
+            team,
+            false,
+        )
+    }
+    /// `CG_DrawStatusBar`.
+    fn draw_status_bar(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
         use q3_bg::*;
-        let ps = self.snap().ps;
         if self.cv.cg_draw_status.integer == 0 {
             return Ok(());
         }
-        let health = ps.stats[STAT_HEALTH];
-        let armor = ps.stats[STAT_ARMOR];
-        let team = ps.persistant[PERS_TEAM];
-        self.draw_team_background(imp, 0, 420, 640, 60, 0.33, team);
-        self.register_weapon(imp, ps.weapon)?;
-        let w = self.cg_weapons.get(ps.weapon as usize).copied().unwrap_or_default();
+        let ps = self.snap().ps;
+        let predicted = self.cg.predicted_player_state;
+        self.draw_team_background(imp, 0, 420, 640, 60, 0.33, ps.persistant[PERS_TEAM]);
+        let weapon = self.cg_entities[ps.client_num as usize]
+            .current_state
+            .weapon;
+        let w = self
+            .cg_weapons
+            .get(weapon as usize)
+            .copied()
+            .unwrap_or_default();
+        let x = (CHAR_WIDTH * 3 + TEXT_ICON_SPACE) as f32;
         let orange = [1., 0.69, 0., 1.];
         let red = [1., 0.2, 0.2, 1.];
-        if ps.weapon > 0
-            && let Some(&ammo) = ps.ammo.get(ps.weapon as usize).filter(|&&a| a >= 0)
-        {
-            self.field(
+        let armor = ps.stats[STAT_ARMOR];
+        let health = ps.stats[STAT_HEALTH];
+        if weapon != 0 && w.ammo_model != 0 {
+            self.draw_3d_model(
                 imp,
+                x,
+                432.,
+                48.,
+                48.,
+                w.ammo_model,
                 0,
-                432,
-                ammo,
-                if ps.weaponstate == WEAPON_FIRING && ps.weapon_time > 100 {
-                    [0.5, 0.5, 0.5, 1.]
-                } else {
-                    orange
-                },
-            );
-            if self.cv.cg_draw_3d_icons.integer != 0 {
-                self.draw_3d_model(
-                    imp,
-                    100.,
-                    432.,
-                    48.,
-                    48.,
-                    w.ammo_model,
-                    0,
-                    Vec3([70., 0., 0.]),
-                    Vec3([0., 90. + 20. * (self.cg.time as f32 / 1000.).sin(), 0.]),
-                )?;
-            } else if self.cv.cg_draw_icons.integer != 0 {
-                self.draw_pic(imp, 100., 432., 48., 48., w.ammo_icon);
-            }
+                Vec3([70., 0., 0.]),
+                Vec3([0., 90. + 20. * (self.cg.time as f32 / 1000.).sin(), 0.]),
+            )?;
         }
-        self.field(
-            imp,
-            185,
-            432,
-            health,
-            if health > 100 {
-                [1.; 4]
-            } else if health <= 0 || health <= 25 && self.cg.time & 256 != 0 {
-                red
-            } else {
-                orange
-            },
-        );
-        self.draw_status_head(imp, ps.client_num)?;
+        self.draw_status_bar_head(imp, 185. + x)?;
         for (flag, team) in [
             (PW_REDFLAG, TEAM_RED),
             (PW_BLUEFLAG, TEAM_BLUE),
             (PW_NEUTRALFLAG, TEAM_FREE),
         ] {
-            if ps.powerups[flag as usize] != 0 {
-                self.draw_flag_model(imp, 345., 432., 48., 48., team, false)?;
+            if predicted.powerups[flag as usize] != 0 {
+                self.draw_status_bar_flag(imp, 185. + x + 48., team)?;
                 break;
             }
         }
-        if armor > 0 {
-            self.field(imp, 370, 432, armor, orange);
-            if self.cv.cg_draw_3d_icons.integer != 0 {
-                self.draw_3d_model(
-                    imp,
-                    470.,
-                    432.,
-                    48.,
-                    48.,
-                    self.cgs.media.armor_model,
-                    0,
-                    Vec3([90., 0., -10.]),
-                    Vec3([0., (self.cg.time & 2047) as f32 * 360. / 2048., 0.]),
-                )?;
-            } else if self.cv.cg_draw_icons.integer != 0 {
-                self.draw_pic(imp, 470., 432., 48., 48., self.cgs.media.armor_icon);
+        if armor != 0 {
+            self.draw_3d_model(
+                imp,
+                370. + x,
+                432.,
+                48.,
+                48.,
+                self.cgs.media.armor_model,
+                0,
+                Vec3([90., 0., -10.]),
+                Vec3([0., (self.cg.time & 2047) as f32 * 360. / 2048., 0.]),
+            )?;
+        }
+        let icons = self.cv.cg_draw_3d_icons.integer == 0 && self.cv.cg_draw_icons.integer != 0;
+        if weapon != 0
+            && let Some(&ammo) = ps.ammo.get(weapon as usize).filter(|&&a| a >= 0)
+        {
+            imp.r_set_color(Some(
+                if predicted.weaponstate == WEAPON_FIRING && predicted.weapon_time > 100 {
+                    [0.5, 0.5, 0.5, 1.]
+                } else {
+                    orange
+                },
+            ));
+            self.draw_field(imp, 0, 432, 3, ammo);
+            imp.r_set_color(None);
+            if icons
+                && let Some(w) = self.cg_weapons.get(predicted.weapon as usize)
+                && w.ammo_icon != 0
+            {
+                self.draw_pic(imp, x, 432., 48., 48., w.ammo_icon);
             }
         }
+        imp.r_set_color(Some(if health > 100 {
+            [1.; 4]
+        } else if health <= 0 || health <= 25 && (self.cg.time >> 8) & 1 != 0 {
+            red
+        } else {
+            orange
+        }));
+        self.draw_field(imp, 185, 432, 3, health);
+        imp.r_set_color(Some(self.color_for_health()));
+        if armor > 0 {
+            imp.r_set_color(Some(orange));
+            self.draw_field(imp, 370, 432, 3, armor);
+            imp.r_set_color(None);
+            if icons {
+                self.draw_pic(imp, 370. + x, 432., 48., 48., self.cgs.media.armor_icon);
+            }
+        }
+        Ok(())
+    }
+    /// `CG_DrawHoldableItem`.
+    fn draw_holdable_item(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
+        use q3_bg::*;
+        let ps = self.snap().ps;
         if ps.stats[STAT_HOLDABLE_ITEM] > 0 {
             let i = ps.stats[STAT_HOLDABLE_ITEM] as usize;
             if i < BG_NUM_ITEMS {
@@ -961,6 +1408,10 @@ impl Cg {
                 self.draw_pic(imp, 592., 216., 48., 48., self.cg_items[i].icon);
             }
         }
+        Ok(())
+    }
+    /// `CG_DrawAmmoWarning`.
+    fn draw_ammo_warning(&self, imp: &mut dyn CgameImport) {
         if self.cv.cg_draw_ammo_warning.integer != 0 && self.cg.low_ammo_warning != 0 {
             let msg = if self.cg.low_ammo_warning == 2 {
                 "OUT OF AMMO"
@@ -969,6 +1420,5 @@ impl Cg {
             };
             self.draw_big_string(imp, 320 - 8 * msg.len() as i32, 64, msg, 1.);
         }
-        Ok(())
     }
 }

@@ -203,6 +203,7 @@ pub const GIANTCHAR_HEIGHT: i32 = 48;
 pub const CVAR_ARCHIVE: i32 = flags::ARCHIVE as i32;
 pub const CVAR_USERINFO: i32 = flags::USERINFO as i32;
 pub const CVAR_SERVERINFO: i32 = flags::SERVERINFO as i32;
+pub const CVAR_SYSTEMINFO: i32 = flags::SYSTEMINFO as i32;
 pub const CVAR_ROM: i32 = flags::ROM as i32;
 pub const CVAR_CHEAT: i32 = flags::CHEAT as i32;
 
@@ -246,6 +247,7 @@ pub struct PlayerEntity {
     // railgun trail spawning
     pub railgun_impact: Vec3,
     pub railgun_flash: bool,
+    pub rail_fire_time: i32,
     // machinegun spinning
     pub barrel_angle: f32,
     pub barrel_time: i32,
@@ -1417,7 +1419,7 @@ cvar_table! {
     cg_build_script: "com_buildScript", "0", 0; // force loading of all possible data and error on failures
     cg_paused: "cl_paused", "0", CVAR_ROM;
     cg_blood: "com_blood", "1", CVAR_ARCHIVE;
-    cg_synchronous_clients: "g_synchronousClients", "0", 0; // communicated by systeminfo
+    cg_synchronous_clients: "g_synchronousClients", "0", CVAR_SYSTEMINFO; // communicated by systeminfo
     cg_camera_orbit: "cg_cameraOrbit", "0", CVAR_CHEAT;
     cg_camera_orbit_delay: "cg_cameraOrbitDelay", "50", CVAR_ARCHIVE;
     cg_timescale_fade_end: "cg_timescaleFadeEnd", "1", 0;
@@ -1426,8 +1428,8 @@ cvar_table! {
     cg_score_plum: "cg_scorePlums", "1", CVAR_USERINFO | CVAR_ARCHIVE;
     cg_smooth_clients: "cg_smoothClients", "0", CVAR_USERINFO | CVAR_ARCHIVE;
     cg_camera_mode: "com_cameraMode", "0", CVAR_CHEAT;
-    pmove_fixed: "pmove_fixed", "0", 0;
-    pmove_msec: "pmove_msec", "8", 0;
+    pmove_fixed: "pmove_fixed", "0", CVAR_SYSTEMINFO;
+    pmove_msec: "pmove_msec", "8", CVAR_SYSTEMINFO;
     cg_no_taunt: "cg_noTaunt", "0", CVAR_ARCHIVE;
     cg_no_projectile_trail: "cg_noProjectileTrail", "0", CVAR_ARCHIVE;
     cg_small_font: "ui_smallFont", "0.25", CVAR_ARCHIVE;
@@ -1473,6 +1475,7 @@ pub struct Cg {
     pub scoreboard_local_client: bool,
     /// bg_lib.c's `randSeed` (the QVM `rand()`).
     pub rand_seed: i32,
+    pub last_plum_height: f32,
     pub(crate) puff_seed: i32,
 }
 
@@ -1500,6 +1503,7 @@ impl Cg {
             draw: Default::default(),
             scoreboard_local_client: false,
             rand_seed: 0,
+            last_plum_height: 0.,
             puff_seed: 0x92,
         }
     }

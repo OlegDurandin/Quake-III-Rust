@@ -11,7 +11,13 @@ use crate::local::*;
 
 impl Cg {
     /// `CG_RailTrail` (`ci` is the client index).
-    pub fn rail_trail(&mut self, _imp: &mut dyn CgameImport, client: usize, start: Vec3, end: Vec3) -> Q3Result<()> {
+    pub fn rail_trail(
+        &mut self,
+        _imp: &mut dyn CgameImport,
+        client: usize,
+        start: Vec3,
+        end: Vec3,
+    ) -> Q3Result<()> {
         let start = start - Vec3([0., 0., 4.]);
         let (dir, len) = (end - start).normalized();
         let ci = self.cgs.clientinfo.get(client);
@@ -23,6 +29,7 @@ impl Cg {
         e.color = [c1[0] * 0.75, c1[1] * 0.75, c1[2] * 0.75, 1.];
         e.start_time = self.cg.time;
         e.end_time = e.start_time + self.cv.cg_rail_trail_time.integer.max(1);
+        e.life_rate = 1. / (e.end_time - e.start_time) as f32;
         let shift = if self.cv.cg_old_rail.integer != 0 {
             Vec3([0., 0., -8.])
         } else {
@@ -35,13 +42,22 @@ impl Cg {
             oldorigin: end + shift,
             axis: q3_shared::math::AXIS_DEFAULT,
             custom_shader: self.cgs.media.rail_core_shader,
-            shader_rgba: [(c1[0] * 255.) as u8, (c1[1] * 255.) as u8, (c1[2] * 255.) as u8, 255],
+            shader_rgba: [
+                (c1[0] * 255.) as u8,
+                (c1[1] * 255.) as u8,
+                (c1[2] * 255.) as u8,
+                255,
+            ],
             ..Default::default()
         };
         if self.cv.cg_old_rail.integer == 0 {
             let up = q3_shared::math::perpendicular_vector(dir);
             for d in (0..len.min(131072.).ceil() as i32).step_by(10) {
-                let radial = q3_shared::math::rotate_point_around_vector(dir, up, ((180 + 2 * d) % 360) as f32);
+                let radial = q3_shared::math::rotate_point_around_vector(
+                    dir,
+                    up,
+                    ((180 + 2 * d) % 360) as f32,
+                );
                 let ring = self.smoke_puff(
                     start + dir * (20. + d as f32) + radial * 4.,
                     radial * 6.,
@@ -65,72 +81,114 @@ impl Cg {
     }
 
     /// `weaponInfo_t.missileTrailFunc( cent, &cg_weapons[weapon] )`.
-    pub fn run_missile_trail(&mut self, imp: &mut dyn CgameImport, cent: usize, weapon: usize) -> Q3Result<()> {
+    pub fn run_missile_trail(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        cent: usize,
+        weapon: usize,
+    ) -> Q3Result<()> {
+        match weapon as i32 {
+            q3_bg::WP_ROCKET_LAUNCHER => self.rocket_trail(imp, cent, 2000., 64.),
+            q3_bg::WP_GRENADE_LAUNCHER => self.grenade_trail(imp, cent),
+            q3_bg::WP_PLASMAGUN => self.plasma_trail(imp, cent),
+            _ => Ok(()),
+        }
+    }
+
+    /// `CG_GrenadeTrail`.
+    fn grenade_trail(&mut self, imp: &mut dyn CgameImport, cent: usize) -> Q3Result<()> {
+        self.rocket_trail(imp, cent, 700., 32.)
+    }
+
+    /// `CG_PlasmaTrail`.
+    fn plasma_trail(&mut self, imp: &mut dyn CgameImport, cent: usize) -> Q3Result<()> {
+        if self.cv.cg_no_projectile_trail.integer != 0 || self.cv.cg_old_plasma.integer != 0 {
+            return Ok(());
+        }
+        let c = &self.cg_entities[cent];
+        let time = self.cg.time;
+        let pos = q3_bg::bg_evaluate_trajectory(&c.current_state.pos, time)?;
+        let axis = q3_shared::math::angles_to_axis(c.lerp_angles);
+        let i = self.alloc_local_entity();
+        let delta = axis[0] * (60. - 120. * self.crandom())
+            + axis[1] * (40. - 80. * self.crandom())
+            + axis[2] * (100. - 200. * self.crandom());
+        let origin = pos + (axis[0] * 2. + axis[1] * 2. + axis[2] * 2.);
+        let water =
+            if self.point_contents(imp, origin, -1)? & q3_shared::surfaceflags::CONTENTS_WATER != 0
+            {
+                0.1
+            } else {
+                1.
+            };
+        let angles = Vec3(std::array::from_fn(|_| (self.rand() & 31) as f32));
+        let color = self.cg_weapons[q3_bg::WP_PLASMAGUN as usize].flash_dlight_color;
+        let e = &mut self.local_ents.ents[i];
+        e.le_type = LE_MOVE_SCALE_FADE;
+        e.le_flags = LEF_TUMBLE;
+        e.start_time = time;
+        e.end_time = time + 600;
+        e.pos = q3_shared::state::Trajectory {
+            tr_type: q3_shared::state::tr_type::GRAVITY,
+            tr_time: time,
+            tr_base: origin,
+            tr_delta: delta * water,
+            ..Default::default()
+        };
+        e.bounce_factor = 0.3;
+        e.ref_entity = RefEntity {
+            origin,
+            axis: q3_shared::math::AXIS_DEFAULT,
+            shader_time: time as f32 / 1000.,
+            re_type: q3_shared::tr_types::RT_SPRITE,
+            radius: 0.25,
+            custom_shader: self.cgs.media.rail_rings_shader,
+            shader_rgba: [
+                (color[0] * 63.) as u8,
+                (color[1] * 63.) as u8,
+                (color[2] * 63.) as u8,
+                63,
+            ],
+            ..Default::default()
+        };
+        e.color = [color[0] * 0.2, color[1] * 0.2, color[2] * 0.2, 0.25];
+        e.angles = q3_shared::state::Trajectory {
+            tr_type: q3_shared::state::tr_type::LINEAR,
+            tr_time: time,
+            tr_base: angles,
+            tr_delta: Vec3([1., 0.5, 0.]),
+            ..Default::default()
+        };
+        Ok(())
+    }
+
+    /// `CG_RocketTrail`.
+    /// ioq3 fix: test interpolated water brushes at both trajectory endpoints.
+    fn rocket_trail(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        cent: usize,
+        duration: f32,
+        radius: f32,
+    ) -> Q3Result<()> {
         if self.cv.cg_no_projectile_trail.integer != 0 {
             return Ok(());
         }
-        let c = &mut self.cg_entities[cent];
+        let c = &self.cg_entities[cent];
         let tr = c.current_state.pos;
+        let previous = c.trail_time;
         let time = self.cg.time;
-        let previous = c.trail_time.max(tr.tr_time).max(time - 2000);
-        c.trail_time = time;
+        let origin = q3_bg::bg_evaluate_trajectory(&tr, time)?;
+        let contents = self.point_contents(imp, origin, -1)?;
+        self.cg_entities[cent].trail_time = time;
         if tr.tr_type == q3_shared::state::tr_type::STATIONARY {
             return Ok(());
         }
-        if weapon as i32 == q3_bg::WP_PLASMAGUN {
-            if self.cv.cg_old_plasma.integer != 0 {
-                return Ok(());
-            }
-            let axes = q3_shared::math::angles_to_axis(c.lerp_angles);
-            let origin = q3_bg::bg_evaluate_trajectory(&tr, time)? + (axes[0] + axes[1] + axes[2]) * 2.;
-            let water = self.point_contents(imp, origin, -1)? & q3_shared::surfaceflags::CONTENTS_WATER != 0;
-            let velocity = axes[0] * (60. - 120. * self.crandom())
-                + axes[1] * (40. - 80. * self.crandom())
-                + axes[2] * (100. - 200. * self.crandom());
-            let i = self.smoke_puff(
-                origin,
-                velocity * if water { 0.1 } else { 1. },
-                0.25,
-                0.12,
-                0.12,
-                0.2,
-                0.25,
-                600.,
-                time,
-                0,
-                LEF_TUMBLE,
-                self.cgs.media.rail_rings_shader,
-            );
-            let angles = Vec3([
-                (self.rand() & 31) as f32,
-                (self.rand() & 31) as f32,
-                (self.rand() & 31) as f32,
-            ]);
-            let p = &mut self.local_ents.ents[i];
-            p.angles = q3_shared::state::Trajectory {
-                tr_type: q3_shared::state::tr_type::LINEAR,
-                tr_time: time,
-                tr_base: angles,
-                tr_delta: Vec3([1., 0.5, 0.]),
-                ..Default::default()
-            };
-            p.pos.tr_type = q3_shared::state::tr_type::GRAVITY;
-            p.radius = 0.;
-            p.ref_entity.rotation = 0.;
-            p.ref_entity.shader_rgba = [37, 37, 63, 63];
-            return Ok(());
-        }
-        let (duration, radius) = match weapon as i32 {
-            q3_bg::WP_GRENADE_LAUNCHER => (700., 32.),
-            q3_bg::WP_ROCKET_LAUNCHER => (2000., 64.),
-            _ => return Ok(()),
-        };
-        let origin = q3_bg::bg_evaluate_trajectory(&tr, time)?;
-        let contents = imp.cm_point_contents(origin, 0)?;
+        let last = q3_bg::bg_evaluate_trajectory(&tr, previous)?;
+        let last_contents = self.point_contents(imp, last, -1)?;
         if contents & q3_shared::surfaceflags::MASK_WATER != 0 {
-            let start = q3_bg::bg_evaluate_trajectory(&tr, previous)?;
-            if contents & imp.cm_point_contents(start, 0)? & q3_shared::surfaceflags::CONTENTS_WATER != 0 {
-                self.bubble_trail(imp, start, origin, 8.)?;
+            if contents & last_contents & q3_shared::surfaceflags::CONTENTS_WATER != 0 {
+                self.bubble_trail(imp, last, origin, 8.)?;
             }
             return Ok(());
         }
@@ -156,11 +214,19 @@ impl Cg {
     }
 
     /// `CG_GrappleTrail`.
-    pub fn grapple_trail(&mut self, imp: &mut dyn CgameImport, cent: usize, _weapon: usize) -> Q3Result<()> {
+    pub fn grapple_trail(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        cent: usize,
+        _weapon: usize,
+    ) -> Q3Result<()> {
         let c = &self.cg_entities[cent];
-        if let Some(owner) = self.cg_entities.get(c.current_state.other_entity_num as usize) {
-            let start =
-                owner.lerp_origin + Vec3([0., 0., 26.]) - q3_shared::math::angles_to_axis(owner.lerp_angles)[2] * 6.;
+        if let Some(owner) = self
+            .cg_entities
+            .get(c.current_state.other_entity_num as usize)
+        {
+            let start = owner.lerp_origin + Vec3([0., 0., 26.])
+                - q3_shared::math::angles_to_axis(owner.lerp_angles)[2] * 6.;
             if (start - c.lerp_origin).length() > 64. {
                 imp.r_add_ref_entity_to_scene(&RefEntity {
                     re_type: q3_shared::tr_types::RT_LIGHTNING,
@@ -184,12 +250,22 @@ impl Cg {
             return Ok(());
         }
         let item = q3_bg::bg_find_item_for_weapon(weapon_num)?;
+        info.registered = true;
+        let item_num = q3_bg::BG_ITEMLIST
+            .iter()
+            .position(|it| it.gi_type == q3_bg::IT_WEAPON && it.gi_tag == weapon_num)
+            .ok_or_else(|| imp.error("Couldn't find weapon item"))?;
+        self.register_item_visuals(imp, item_num)?;
+        let info = &mut self.cg_weapons[weapon_num as usize];
         if let Some(path) = item.world_model[0] {
             info.weapon_model = imp.r_register_model(path)?;
             let (mins, maxs) = imp.r_model_bounds(info.weapon_model);
             info.weapon_midpoint = (mins + maxs) * 0.5;
             let base = path.trim_end_matches(".md3");
-            if matches!(weapon_num, q3_bg::WP_MACHINEGUN | q3_bg::WP_GAUNTLET | q3_bg::WP_BFG) {
+            if matches!(
+                weapon_num,
+                q3_bg::WP_MACHINEGUN | q3_bg::WP_GAUNTLET | q3_bg::WP_BFG
+            ) {
                 info.barrel_model = imp.r_register_model(&format!("{base}_barrel.md3"))?;
             }
             info.flash_model = imp.r_register_model(&format!("{base}_flash.md3"))?;
@@ -197,11 +273,17 @@ impl Cg {
         }
         let (shot, missile) = match weapon_num {
             q3_bg::WP_MACHINEGUN => ("sound/weapons/machinegun/machgf1b.wav", ""),
-            q3_bg::WP_ROCKET_LAUNCHER => ("sound/weapons/rocket/rocklf1a.wav", "models/ammo/rocket/rocket.md3"),
+            q3_bg::WP_ROCKET_LAUNCHER => (
+                "sound/weapons/rocket/rocklf1a.wav",
+                "models/ammo/rocket/rocket.md3",
+            ),
             q3_bg::WP_RAILGUN => ("sound/weapons/railgun/railgf1a.wav", ""),
             q3_bg::WP_SHOTGUN => ("sound/weapons/shotgun/sshotf1b.wav", ""),
             q3_bg::WP_PLASMAGUN => ("sound/weapons/plasma/hyprbf1a.wav", ""),
-            q3_bg::WP_GRENADE_LAUNCHER => ("sound/weapons/grenade/grenlf1a.wav", "models/ammo/grenade1.md3"),
+            q3_bg::WP_GRENADE_LAUNCHER => (
+                "sound/weapons/grenade/grenlf1a.wav",
+                "models/ammo/grenade1.md3",
+            ),
             q3_bg::WP_BFG => ("sound/weapons/bfg/bfg_fire.wav", "models/weaphits/bfg.md3"),
             q3_bg::WP_LIGHTNING => ("sound/weapons/lightning/lg_fire.wav", ""),
             q3_bg::WP_GAUNTLET => ("sound/weapons/melee/fstatck.wav", ""),
@@ -212,13 +294,18 @@ impl Cg {
             info.flash_sound[0] = imp.s_register_sound(shot, false)?;
         }
         if weapon_num == q3_bg::WP_MACHINEGUN {
-            for i in 1..4 {
-                info.flash_sound[i] =
-                    imp.s_register_sound(&format!("sound/weapons/machinegun/machgf{}b.wav", i + 1), false)?;
+            for (i, sound) in info.flash_sound.iter_mut().enumerate().skip(1) {
+                *sound = imp.s_register_sound(
+                    &format!("sound/weapons/machinegun/machgf{}b.wav", i + 1),
+                    false,
+                )?;
             }
         }
         info.flash_dlight_color = Vec3(match weapon_num {
-            q3_bg::WP_LIGHTNING | q3_bg::WP_PLASMAGUN | q3_bg::WP_GAUNTLET | q3_bg::WP_GRAPPLING_HOOK => [0.6, 0.6, 1.],
+            q3_bg::WP_LIGHTNING
+            | q3_bg::WP_PLASMAGUN
+            | q3_bg::WP_GAUNTLET
+            | q3_bg::WP_GRAPPLING_HOOK => [0.6, 0.6, 1.],
             q3_bg::WP_ROCKET_LAUNCHER | q3_bg::WP_GRENADE_LAUNCHER => [1., 0.75, 0.],
             q3_bg::WP_RAILGUN => [1., 0.5, 0.],
             q3_bg::WP_BFG => [1., 0.7, 1.],
@@ -237,7 +324,15 @@ impl Cg {
             info.firing_sound = imp.s_register_sound("sound/weapons/melee/fstrun.wav", false)?;
         }
         if weapon_num == q3_bg::WP_LIGHTNING {
-            info.firing_sound = imp.s_register_sound("sound/weapons/lightning/lg_hum.wav", false)?;
+            info.firing_sound =
+                imp.s_register_sound("sound/weapons/lightning/lg_hum.wav", false)?;
+        }
+        if matches!(
+            weapon_num,
+            q3_bg::WP_ROCKET_LAUNCHER | q3_bg::WP_GRAPPLING_HOOK
+        ) {
+            info.missile_dlight = 200.;
+            info.missile_dlight_color = Vec3([1., 0.75, 0.]);
         }
         if !missile.is_empty() {
             info.missile_model = imp.r_register_model(missile)?;
@@ -271,27 +366,44 @@ impl Cg {
 
     /// `CG_RegisterItemVisuals`: the server says this item is used on this
     /// level.
-    pub fn register_item_visuals(&mut self, imp: &mut dyn CgameImport, item_num: usize) -> Q3Result<()> {
-        let Some(item) = q3_bg::BG_ITEMLIST.get(item_num) else {
-            return Ok(());
-        };
+    pub fn register_item_visuals(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        item_num: usize,
+    ) -> Q3Result<()> {
+        let item = q3_bg::BG_ITEMLIST[..q3_bg::BG_NUM_ITEMS]
+            .get(item_num)
+            .ok_or_else(|| imp.error("CG_RegisterItemVisuals: itemNum out of range"))?;
         let info = &mut self.cg_items[item_num];
         if info.registered {
             return Ok(());
         }
-        for (i, path) in item.world_model.iter().enumerate() {
-            if let Some(path) = path {
-                info.models[i] = imp.r_register_model(path)?;
-            }
+        info.registered = true;
+        if let Some(model) = item.world_model[0] {
+            info.models[0] = imp.r_register_model(model)?;
         }
         if let Some(icon) = item.icon {
-            info.icon = imp.r_register_shader_no_mip(icon)?;
+            info.icon = imp.r_register_shader(icon)?;
         }
-        info.registered = true;
+        if item.gi_type == q3_bg::IT_WEAPON {
+            self.register_weapon(imp, item.gi_tag)?;
+        }
+        if matches!(
+            item.gi_type,
+            q3_bg::IT_POWERUP | q3_bg::IT_HEALTH | q3_bg::IT_ARMOR | q3_bg::IT_HOLDABLE
+        ) && let Some(model) = item.world_model[1]
+        {
+            self.cg_items[item_num].models[1] = imp.r_register_model(model)?;
+        }
         Ok(())
     }
 
-    fn add_weapon_with_powerups(&self, imp: &mut dyn CgameImport, entity: &RefEntity, powerups: i32) -> Q3Result<()> {
+    fn add_weapon_with_powerups(
+        &self,
+        imp: &mut dyn CgameImport,
+        entity: &RefEntity,
+        powerups: i32,
+    ) -> Q3Result<()> {
         let media = &self.cgs.media;
         if powerups & (1 << q3_bg::PW_INVIS) != 0 {
             return imp.r_add_ref_entity_to_scene(&RefEntity {
@@ -318,6 +430,8 @@ impl Cg {
     /// and the world model of other characters (`ps` is `None`). The main
     /// player will have this called for BOTH cases, so effects like light
     /// and sound should only be done on the world model case.
+    /// ioq3 fix: support left-handed and centered view weapons, tint the railgun using the client color,
+    /// select the firing entity for podium players and gate flashes by muzzle time.
     pub fn add_player_weapon(
         &mut self,
         imp: &mut dyn CgameImport,
@@ -345,28 +459,44 @@ impl Cg {
             shader_rgba: [255; 4],
             ..Default::default()
         };
-        if let Some(ps) = ps.filter(|ps| ps.weapon == q3_bg::WP_RAILGUN && ps.weaponstate == q3_bg::WEAPON_FIRING) {
-            let refire = (255. * (1. - ps.weapon_time as f32 / 1500.)) as u8;
-            gun.shader_rgba = [refire, 0, refire, 0];
+        if weapon == q3_bg::WP_RAILGUN
+            && let Some(ci) = self.cgs.clientinfo.get(state.client_num as usize)
+        {
+            let t = self.cg.time - self.cg_entities[cent].pe.rail_fire_time;
+            for k in 0..3 {
+                let value = (ci.color1[k] * 255.) as i32;
+                gun.shader_rgba[k] = if t < 1500 {
+                    ((value * (255 * t / 1500)) >> 8) as u8
+                } else {
+                    value as u8
+                };
+            }
+            gun.shader_rgba[3] = 255;
         }
-        self.position_entity_on_tag(imp, &mut gun, parent, parent.h_model, "tag_weapon");
+        if let Some(tag) = imp.r_lerp_tag(
+            parent.h_model,
+            parent.oldframe,
+            parent.frame,
+            1. - parent.backlerp,
+            "tag_weapon",
+        ) {
+            gun.origin = parent.origin + parent.axis[0] * tag.origin[0];
+            let side = match (ps.is_some(), self.cv.cg_draw_gun.integer) {
+                (true, 2) => -tag.origin[1],
+                (true, 3) => 0.,
+                _ => tag.origin[1],
+            };
+            gun.origin += parent.axis[1] * side;
+            gun.origin += parent.axis[2] * tag.origin[2];
+            gun.axis = tag
+                .axis
+                .map(|v| parent.axis[0] * v[0] + parent.axis[1] * v[1] + parent.axis[2] * v[2]);
+            gun.backlerp = parent.backlerp;
+        }
         self.add_weapon_with_powerups(imp, &gun, state.powerups)?;
         let firing = ps.map_or(state.e_flags, |ps| ps.e_flags) & q3_bg::EF_FIRING != 0;
         if w.barrel_model != 0 {
-            let pe = &mut self.cg_entities[cent].pe;
-            let elapsed = (self.cg.time - pe.barrel_time).max(0) as f32;
-            let angle = pe.barrel_angle
-                + if pe.barrel_spinning {
-                    elapsed * 0.9
-                } else {
-                    let t = elapsed.min(1000.);
-                    t * 0.5 * (0.9 + (1000. - t) / 1000.)
-                };
-            if pe.barrel_spinning != firing {
-                pe.barrel_spinning = firing;
-                pe.barrel_time = self.cg.time;
-                pe.barrel_angle = angle.rem_euclid(360.);
-            }
+            let angle = self.machinegun_spin_angle(cent);
             let mut barrel = RefEntity {
                 h_model: w.barrel_model,
                 axis: q3_shared::math::angles_to_axis(Vec3([0., 0., angle])),
@@ -376,23 +506,35 @@ impl Cg {
             self.add_weapon_with_powerups(imp, &barrel, state.powerups)?;
         }
 
-        let owner = ps.map_or(state.number, |ps| ps.client_num);
-        let continuous = firing
+        let owner = state.number;
+        let remote = if state.number == state.client_num {
+            state.number as usize
+        } else {
+            cent
+        };
+        let continuous = self.cg_entities[remote].current_state.e_flags & q3_bg::EF_FIRING != 0
             && matches!(
                 weapon,
                 q3_bg::WP_LIGHTNING | q3_bg::WP_GAUNTLET | q3_bg::WP_GRAPPLING_HOOK
             );
-        self.cg_entities[cent].pe.lightning_firing = i32::from(firing && weapon == q3_bg::WP_LIGHTNING);
-        let loop_sound = if firing && w.firing_sound != 0 {
-            w.firing_sound
-        } else {
-            w.ready_sound
-        };
-        if ps.is_none() && loop_sound != 0 {
-            imp.s_add_looping_sound(owner, self.cg_entities[cent].lerp_origin, Vec3::ZERO, loop_sound)?;
+        if ps.is_none() {
+            let firing_sound = firing && w.firing_sound != 0;
+            self.cg_entities[cent].pe.lightning_firing = i32::from(firing_sound);
+            let sound = if firing_sound {
+                w.firing_sound
+            } else {
+                w.ready_sound
+            };
+            if sound != 0 {
+                imp.s_add_looping_sound(
+                    owner,
+                    self.cg_entities[cent].lerp_origin,
+                    Vec3::ZERO,
+                    sound,
+                )?;
+            }
         }
-        let muzzle_time = self.cg_entities.get(owner as usize).map_or(0, |c| c.muzzle_flash_time);
-        if !continuous && (muzzle_time <= 0 || self.cg.time - muzzle_time > 20) {
+        if !continuous && self.cg.time - self.cg_entities[cent].muzzle_flash_time > 20 {
             return Ok(());
         }
         if w.flash_model == 0 {
@@ -415,18 +557,28 @@ impl Cg {
         }
         self.position_rotated_entity_on_tag(imp, &mut flash, &gun, gun.h_model, "tag_flash");
         imp.r_add_ref_entity_to_scene(&flash)?;
-        if ps.is_none() && cent == PREDICTED_ENTITY && !self.cg.rendering_third_person {
+        if ps.is_none()
+            && owner == self.cg.predicted_player_state.client_num
+            && !self.cg.rendering_third_person
+        {
             return Ok(());
         }
-        let Vec3([r, g, b]) = w.flash_dlight_color;
-        imp.r_add_light_to_scene(flash.origin, 300. + (self.rand() & 31) as f32, r, g, b);
         if weapon == q3_bg::WP_LIGHTNING {
             self.lightning_bolt(imp, owner, flash.origin)?;
+        }
+        let Vec3([r, g, b]) = w.flash_dlight_color;
+        if r != 0. || g != 0. || b != 0. {
+            imp.r_add_light_to_scene(flash.origin, 300. + (self.rand() & 31) as f32, r, g, b);
         }
         Ok(())
     }
 
-    fn lightning_bolt(&mut self, imp: &mut dyn CgameImport, owner: i32, origin: Vec3) -> Q3Result<()> {
+    fn lightning_bolt(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        owner: i32,
+        origin: Vec3,
+    ) -> Q3Result<()> {
         let local = owner == self.cg.predicted_player_state.client_num;
         let Some(c) = self.cg_entities.get(owner as usize) else {
             return Ok(());
@@ -464,7 +616,11 @@ impl Cg {
             ..Default::default()
         })?;
         if hit.fraction < 1. {
-            let angles = Vec3([self.random() * 360., self.random() * 360., self.random() * 360.]);
+            let angles = Vec3([
+                self.random() * 360.,
+                self.random() * 360.,
+                self.random() * 360.,
+            ]);
             imp.r_add_ref_entity_to_scene(&RefEntity {
                 h_model: self.cgs.media.lightning_explosion_model,
                 origin: hit.endpos - (hit.endpos - origin).normalized().0 * 16.,
@@ -475,9 +631,74 @@ impl Cg {
         Ok(())
     }
 
+    /// `CG_MapTorsoToWeaponFrame`.
+    fn map_torso_to_weapon_frame(ci: &ClientInfo, frame: i32) -> i32 {
+        for (anim, count, base) in [
+            (q3_bg::TORSO_DROP, 9, 6),
+            (q3_bg::TORSO_ATTACK, 6, 1),
+            (q3_bg::TORSO_ATTACK2, 6, 1),
+        ] {
+            let offset = frame - ci.animations[anim as usize].first_frame;
+            if (0..count).contains(&offset) {
+                return base + offset;
+            }
+        }
+        0
+    }
+
+    /// `CG_CalculateWeaponPosition`.
+    fn calculate_weapon_position(&self) -> (Vec3, Vec3) {
+        let mut origin = self.cg.refdef.vieworg;
+        let mut angles = self.cg.refdef_view_angles;
+        let scale = if self.cg.bobcycle & 1 != 0 {
+            -self.cg.xyspeed
+        } else {
+            self.cg.xyspeed
+        };
+        angles[2] += scale * self.cg.bobfracsin * 0.005;
+        angles[1] += scale * self.cg.bobfracsin * 0.01;
+        angles[0] += self.cg.xyspeed * self.cg.bobfracsin * 0.005;
+        let dt = self.cg.time - self.cg.land_time;
+        if dt < LAND_DEFLECT_TIME {
+            origin[2] += self.cg.land_change * 0.25 * dt as f32 / LAND_DEFLECT_TIME as f32;
+        } else if dt < LAND_DEFLECT_TIME + LAND_RETURN_TIME {
+            origin[2] +=
+                self.cg.land_change * 0.25 * (LAND_DEFLECT_TIME + LAND_RETURN_TIME - dt) as f32
+                    / LAND_RETURN_TIME as f32;
+        }
+        let wave = (self.cg.time as f64 * 0.001).sin() as f32;
+        angles += Vec3::splat((self.cg.xyspeed + 40.) * wave * 0.01);
+        (origin, angles)
+    }
+
+    /// `CG_MachinegunSpinAngle`.
+    fn machinegun_spin_angle(&mut self, cent: usize) -> f32 {
+        let c = &mut self.cg_entities[cent];
+        let pe = &mut c.pe;
+        let elapsed = (self.cg.time - pe.barrel_time) as f32;
+        let angle = pe.barrel_angle
+            + if pe.barrel_spinning {
+                elapsed * 0.9
+            } else {
+                let t = elapsed.min(1000.);
+                t * (0.5 * (0.9 + (1000. - t) / 1000.))
+            };
+        let firing = c.current_state.e_flags & q3_bg::EF_FIRING != 0;
+        if pe.barrel_spinning != firing {
+            pe.barrel_spinning = firing;
+            pe.barrel_time = self.cg.time;
+            pe.barrel_angle = q3_shared::math::angle_mod(angle);
+        }
+        angle
+    }
+
     /// `CG_AddViewWeapon`: add the weapon, and flash for the player's view.
     pub fn add_view_weapon(&mut self, imp: &mut dyn CgameImport, ps: &PlayerState) -> Q3Result<()> {
-        if ps.pm_type != q3_bg::PM_NORMAL || ps.weapon <= 0 {
+        if ps.persistant[q3_bg::PERS_TEAM] == q3_bg::TEAM_SPECTATOR
+            || ps.pm_type == q3_bg::PM_INTERMISSION
+            || self.cg.rendering_third_person
+            || self.cg.test_gun
+        {
             return Ok(());
         }
         if self.cv.cg_draw_gun.integer == 0 {
@@ -498,23 +719,11 @@ impl Cg {
             return Ok(());
         }
         let rd = &self.cg.refdef;
-        let mut origin = rd.vieworg
-            + rd.viewaxis[0] * self.cv.cg_gun_x.value
-            + rd.viewaxis[1] * self.cv.cg_gun_y.value
-            + rd.viewaxis[2] * (self.cv.cg_gun_z.value - 0.2 * (rd.fov_x - 90.).max(0.));
-        let speed = self.cg.xyspeed;
-        let bob = self.cg.bobfracsin * speed;
-        let signed = if self.cg.bobcycle & 1 != 0 { -bob } else { bob };
-        let drift = (speed + 40.) * (self.cg.time as f32 * 0.001).sin() * 0.01;
-        let angles =
-            self.cg.refdef_view_angles + Vec3([bob * 0.005 + drift, signed * 0.01 + drift, signed * 0.005 + drift]);
-        let delta = (self.cg.time - self.cg.land_time).max(0);
-        let fraction = if delta < LAND_DEFLECT_TIME {
-            delta as f32 / LAND_DEFLECT_TIME as f32
-        } else {
-            ((LAND_DEFLECT_TIME + LAND_RETURN_TIME - delta) as f32 / LAND_RETURN_TIME as f32).max(0.)
-        };
-        origin[2] += self.cg.land_change * 0.25 * fraction;
+        let (mut origin, angles) = self.calculate_weapon_position();
+        let fov_offset = -0.2 * (self.cv.cg_fov.integer - 90).max(0) as f32;
+        origin += rd.viewaxis[0] * self.cv.cg_gun_x.value;
+        origin += rd.viewaxis[1] * self.cv.cg_gun_y.value;
+        origin += rd.viewaxis[2] * (self.cv.cg_gun_z.value + fov_offset);
         let hands = q3_shared::tr_types::RefEntity {
             origin,
             oldorigin: origin,
@@ -528,25 +737,17 @@ impl Cg {
         let mut hands = hands;
         if let Some(ci) = self.cgs.clientinfo.get(ps.client_num as usize) {
             let torso = &self.cg_entities[PREDICTED_ENTITY].pe.torso;
-            let hand_frame = |frame| {
-                for (anim, count, base) in [
-                    (q3_bg::TORSO_DROP, 9, 6),
-                    (q3_bg::TORSO_ATTACK, 6, 1),
-                    (q3_bg::TORSO_ATTACK2, 6, 1),
-                ] {
-                    let a = ci.animations[anim as usize];
-                    let offset = frame - a.first_frame;
-                    if a.num_frames > 0 && (0..count).contains(&offset) {
-                        return base + offset;
-                    }
-                }
-                0
-            };
-            hands.frame = hand_frame(torso.frame);
-            hands.oldframe = hand_frame(torso.old_frame);
+            hands.frame = Self::map_torso_to_weapon_frame(ci, torso.frame);
+            hands.oldframe = Self::map_torso_to_weapon_frame(ci, torso.old_frame);
             hands.backlerp = torso.backlerp;
         }
-        self.add_player_weapon(imp, &hands, Some(ps), PREDICTED_ENTITY, ps.persistant[q3_bg::PERS_TEAM])
+        self.add_player_weapon(
+            imp,
+            &hands,
+            Some(ps),
+            PREDICTED_ENTITY,
+            ps.persistant[q3_bg::PERS_TEAM],
+        )
     }
 
     /// `CG_DrawWeaponSelect`.
@@ -567,7 +768,14 @@ impl Cg {
                 continue;
             }
             self.register_weapon(imp, w)?;
-            self.draw_pic(imp, x, 380., 32., 32., self.cg_weapons[w as usize].weapon_icon);
+            self.draw_pic(
+                imp,
+                x,
+                380.,
+                32.,
+                32.,
+                self.cg_weapons[w as usize].weapon_icon,
+            );
             if w == self.cg.weapon_select {
                 self.draw_pic(imp, x - 4., 376., 40., 40., self.cgs.media.select_shader);
             }
@@ -582,7 +790,13 @@ impl Cg {
             .and_then(|w| w.item)
             .and_then(|i| i.pickup_name)
         {
-            self.draw_big_string(imp, 320 - 8 * crate::drawtools::draw_strlen(name), 358, name, color[3]);
+            self.draw_big_string(
+                imp,
+                320 - 8 * crate::drawtools::draw_strlen(name),
+                358,
+                name,
+                color[3],
+            );
         }
         imp.r_set_color(None);
         Ok(())
@@ -619,27 +833,149 @@ impl Cg {
     /// `CG_OutOfAmmoChange`: the current weapon has just run out of ammo.
     pub fn out_of_ammo_change(&mut self, _imp: &mut dyn CgameImport) -> Q3Result<()> {
         self.cg.weapon_select_time = self.cg.time;
-        if let Some(w) = (1..q3_bg::WP_NUM_WEAPONS).rev().find(|&w| self.selectable(w)) {
+        if let Some(w) = (1..q3_bg::WP_NUM_WEAPONS)
+            .rev()
+            .find(|&w| self.weapon_selectable(w))
+        {
             self.cg.weapon_select = w;
         }
         Ok(())
     }
 
+    /// `CG_MachineGunEjectBrass`.
+    fn machinegun_eject_brass(&mut self, imp: &mut dyn CgameImport, cent: usize) -> Q3Result<()> {
+        let brass = self.cv.cg_brass_time.integer;
+        if brass <= 0 {
+            return Ok(());
+        }
+
+        let i = self.alloc_local_entity();
+        let velocity = Vec3([0., -50. + 40. * self.crandom(), 100. + 50. * self.crandom()]);
+        let end = ((self.cg.time + brass) as f32 + (brass / 4) as f32 * self.random()) as i32;
+        let time = self.cg.time - (self.rand() & 15);
+        let c = &self.cg_entities[cent];
+        let axis = q3_shared::math::angles_to_axis(c.lerp_angles);
+        let offset = axis[0] * 8. - axis[1] * 4. + axis[2] * 24.;
+        let origin = c.lerp_origin + offset;
+        let water =
+            if self.point_contents(imp, origin, -1)? & q3_shared::surfaceflags::CONTENTS_WATER != 0
+            {
+                0.1
+            } else {
+                1.
+            };
+        let angle = Vec3(std::array::from_fn(|_| (self.rand() & 31) as f32));
+        let e = &mut self.local_ents.ents[i];
+        e.le_type = LE_FRAGMENT;
+        e.start_time = self.cg.time;
+        e.end_time = end;
+        e.pos = q3_shared::state::Trajectory {
+            tr_type: q3_shared::state::tr_type::GRAVITY,
+            tr_time: time,
+            tr_base: origin,
+            tr_delta: (axis[0] * velocity[0] + axis[1] * velocity[1] + axis[2] * velocity[2])
+                * water,
+            ..Default::default()
+        };
+        e.ref_entity = RefEntity {
+            origin,
+            axis: q3_shared::math::AXIS_DEFAULT,
+            h_model: self.cgs.media.machinegun_brass_model,
+            ..Default::default()
+        };
+        e.bounce_factor = 0.4 * water;
+        e.angles = q3_shared::state::Trajectory {
+            tr_type: q3_shared::state::tr_type::LINEAR,
+            tr_time: self.cg.time,
+            tr_base: angle,
+            tr_delta: Vec3([2., 1., 0.]),
+            ..Default::default()
+        };
+        e.le_flags = LEF_TUMBLE;
+        e.le_bounce_sound_type = LEBS_BRASS;
+
+        Ok(())
+    }
+
+    /// `CG_ShotgunEjectBrass`.
+    fn shotgun_eject_brass(&mut self, imp: &mut dyn CgameImport, cent: usize) -> Q3Result<()> {
+        let brass = self.cv.cg_brass_time.integer;
+        if brass <= 0 {
+            return Ok(());
+        }
+        for shell in 0..2 {
+            let i = self.alloc_local_entity();
+            let velocity = Vec3([
+                60. + 60. * self.crandom(),
+                (if shell == 0 { 40. } else { -40. }) + 10. * self.crandom(),
+                100. + 50. * self.crandom(),
+            ]);
+            let end = ((self.cg.time + 3 * brass) as f32 + brass as f32 * self.random()) as i32;
+            let time = self.cg.time;
+            let c = &self.cg_entities[cent];
+            let axis = q3_shared::math::angles_to_axis(c.lerp_angles);
+            let offset = axis[0] * 8. + axis[2] * 24.;
+            let origin = c.lerp_origin + offset;
+            let water = if self.point_contents(imp, origin, -1)?
+                & q3_shared::surfaceflags::CONTENTS_WATER
+                != 0
+            {
+                0.1
+            } else {
+                1.
+            };
+            let angle = Vec3(std::array::from_fn(|_| (self.rand() & 31) as f32));
+            let e = &mut self.local_ents.ents[i];
+            e.le_type = LE_FRAGMENT;
+            e.start_time = self.cg.time;
+            e.end_time = end;
+            e.pos = q3_shared::state::Trajectory {
+                tr_type: q3_shared::state::tr_type::GRAVITY,
+                tr_time: time,
+                tr_base: origin,
+                tr_delta: (axis[0] * velocity[0] + axis[1] * velocity[1] + axis[2] * velocity[2])
+                    * water,
+                ..Default::default()
+            };
+            e.ref_entity = RefEntity {
+                origin,
+                axis: q3_shared::math::AXIS_DEFAULT,
+                h_model: self.cgs.media.shotgun_brass_model,
+                ..Default::default()
+            };
+            e.bounce_factor = 0.3;
+            e.angles = q3_shared::state::Trajectory {
+                tr_type: q3_shared::state::tr_type::LINEAR,
+                tr_time: self.cg.time,
+                tr_base: angle,
+                tr_delta: Vec3([1., 0.5, 0.]),
+                ..Default::default()
+            };
+            e.le_flags = LEF_TUMBLE;
+            e.le_bounce_sound_type = LEBS_BRASS;
+        }
+        Ok(())
+    }
+
     /// `CG_FireWeapon`: caused by an EV_FIRE_WEAPON event.
+    /// ioq3 fix: retain the rail fire time for the configured rail color.
     pub fn fire_weapon(&mut self, imp: &mut dyn CgameImport, cent: usize) -> Q3Result<()> {
         let s = self.cg_entities[cent].current_state;
-        let owner = if s.e_flags & q3_bg::EF_PLAYER_EVENT != 0 {
-            s.other_entity_num
-        } else {
-            s.number
-        };
-        self.register_weapon(imp, s.weapon)?;
-        let Some(w) = self.cg_weapons.get(s.weapon as usize).copied() else {
+        if s.weapon == q3_bg::WP_NONE {
             return Ok(());
+        }
+        let Some(w) = self
+            .cg_weapons
+            .get(s.weapon as usize)
+            .copied()
+            .filter(|_| s.weapon < q3_bg::WP_NUM_WEAPONS)
+        else {
+            return Err(imp.error("CG_FireWeapon: ent->weapon >= WP_NUM_WEAPONS"));
         };
+        let owner = s.number;
         self.cg_entities[cent].muzzle_flash_time = self.cg.time;
-        if let Some(c) = self.cg_entities.get_mut(owner as usize) {
-            c.muzzle_flash_time = self.cg.time;
+        if s.weapon == q3_bg::WP_RAILGUN {
+            self.cg_entities[cent].pe.rail_fire_time = self.cg.time;
         }
         if s.weapon == q3_bg::WP_LIGHTNING && self.cg_entities[cent].pe.lightning_firing != 0 {
             return Ok(());
@@ -652,72 +988,11 @@ impl Cg {
             let sound = w.flash_sound[self.rand() as usize % count];
             imp.s_start_sound(None, owner, CHAN_WEAPON, sound)?;
         }
-        if self.cv.cg_brass_time.integer > 0 && matches!(s.weapon, q3_bg::WP_MACHINEGUN | q3_bg::WP_SHOTGUN) {
-            let c = &self.cg_entities[cent];
-            let axis = q3_shared::math::angles_to_axis(c.lerp_angles);
-            let shotgun = s.weapon == q3_bg::WP_SHOTGUN;
-            let origin = c.lerp_origin + axis[0] * 8. + axis[1] * if shotgun { 0. } else { -4. } + axis[2] * 24.;
-            let water_scale = if self.point_contents(imp, origin, -1)? & q3_shared::surfaceflags::CONTENTS_WATER != 0 {
-                0.1
-            } else {
-                1.
-            };
-            let brass_time = self.cv.cg_brass_time.integer;
-            for shell in 0..if shotgun { 2 } else { 1 } {
-                let (velocity, duration, offset, spin, bounce, model) = if shotgun {
-                    let v = axis[0] * (60. + 60. * self.crandom())
-                        + axis[1] * ((if shell == 0 { 40. } else { -40. }) + 10. * self.crandom())
-                        + axis[2] * (100. + 50. * self.crandom());
-                    (
-                        v,
-                        brass_time
-                            .saturating_mul(3)
-                            .saturating_add((brass_time as f32 * self.random()) as i32),
-                        0,
-                        1.,
-                        0.3,
-                        self.cgs.media.shotgun_brass_model,
-                    )
-                } else {
-                    let v = axis[1] * (-50. + 40. * self.crandom()) + axis[2] * (100. + 50. * self.crandom());
-                    (
-                        v,
-                        brass_time.saturating_add(((brass_time / 4) as f32 * self.random()) as i32),
-                        self.rand() & 15,
-                        2.,
-                        0.4 * water_scale,
-                        self.cgs.media.machinegun_brass_model,
-                    )
-                };
-                let angles = Vec3(std::array::from_fn(|_| (self.rand() & 31) as f32));
-                let i = self.alloc_local_entity();
-                let e = &mut self.local_ents.ents[i];
-                e.le_type = LE_FRAGMENT;
-                e.start_time = self.cg.time;
-                e.end_time = self.cg.time.saturating_add(duration);
-                e.pos = q3_shared::state::Trajectory {
-                    tr_type: q3_shared::state::tr_type::GRAVITY,
-                    tr_time: self.cg.time - offset,
-                    tr_base: origin,
-                    tr_delta: velocity * water_scale,
-                    ..Default::default()
-                };
-                e.angles = q3_shared::state::Trajectory {
-                    tr_type: q3_shared::state::tr_type::LINEAR,
-                    tr_time: self.cg.time,
-                    tr_base: angles,
-                    tr_delta: Vec3([spin, spin * 0.5, 0.]),
-                    ..Default::default()
-                };
-                e.bounce_factor = bounce;
-                e.le_flags = LEF_TUMBLE;
-                e.le_bounce_sound_type = LEBS_BRASS;
-                e.ref_entity = RefEntity {
-                    origin,
-                    h_model: model,
-                    axis: q3_shared::math::AXIS_DEFAULT,
-                    ..Default::default()
-                };
+        if self.cv.cg_brass_time.integer > 0 {
+            match s.weapon {
+                q3_bg::WP_MACHINEGUN => self.machinegun_eject_brass(imp, cent)?,
+                q3_bg::WP_SHOTGUN => self.shotgun_eject_brass(imp, cent)?,
+                _ => {}
             }
         }
         Ok(())
@@ -835,7 +1110,15 @@ impl Cg {
             let i = self.make_explosion(origin, dir, model, shader, duration, sprite);
             let e = &mut self.local_ents.ents[i];
             e.light = light;
-            e.light_color = Vec3([1., if weapon == WP_ROCKET_LAUNCHER { 0.75 } else { 1. }, 0.]);
+            e.light_color = Vec3([
+                1.,
+                if weapon == WP_ROCKET_LAUNCHER {
+                    0.75
+                } else {
+                    1.
+                },
+                0.,
+            ]);
         }
         let color = if weapon == WP_RAILGUN {
             self.cgs
@@ -883,16 +1166,13 @@ impl Cg {
     }
 
     /// `CG_ShotgunFire`.
+    /// ioq3 fix: include brush contents when deciding whether to emit smoke.
     pub fn shotgun_fire(&mut self, imp: &mut dyn CgameImport, es: &EntityState) -> Q3Result<()> {
-        use q3_shared::{
-            math::{perpendicular_vector, q_crandom},
-            surfaceflags::*,
-        };
+        use q3_shared::surfaceflags::CONTENTS_WATER;
         let start = es.pos.tr_base;
-        let forward = es.origin2.normalized().0;
-        let right = perpendicular_vector(forward);
-        let up = forward.cross(right);
-        if imp.cm_point_contents(start, 0)? & CONTENTS_WATER == 0 {
+        if self.cgs.glconfig.hardware_type != 3
+            && self.point_contents(imp, start, 0)? & CONTENTS_WATER == 0
+        {
             self.smoke_puff(
                 start + (es.origin2 - start).normalized().0 * 32.,
                 Vec3([0., 0., 8.]),
@@ -908,58 +1188,149 @@ impl Cg {
                 self.cgs.media.shotgun_smoke_puff_shader,
             );
         }
-        let mut seed = es.event_parm;
+        self.shotgun_pattern(imp, start, es.origin2, es.event_parm, es.other_entity_num)
+    }
+
+    /// `CG_ShotgunPattern`.
+    fn shotgun_pattern(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        start: Vec3,
+        direction: Vec3,
+        mut seed: i32,
+        skip: i32,
+    ) -> Q3Result<()> {
+        let forward = direction.normalized().0;
+        let right = q3_shared::math::perpendicular_vector(forward);
+        let up = forward.cross(right);
         for _ in 0..q3_bg::DEFAULT_SHOTGUN_COUNT {
             let spread = (q3_bg::DEFAULT_SHOTGUN_SPREAD * 16) as f32;
-            let r = q_crandom(&mut seed) * spread;
-            let u = q_crandom(&mut seed) * spread;
+            let r = q3_shared::math::q_crandom(&mut seed) * spread;
+            let u = q3_shared::math::q_crandom(&mut seed) * spread;
             let ray_end = start + forward * 131072. + right * r + up * u;
-            let tr = self.trace(
-                imp,
-                start,
-                Vec3::ZERO,
-                Vec3::ZERO,
-                ray_end,
-                es.other_entity_num,
-                MASK_SHOT,
-            )?;
-            let source = imp.cm_point_contents(start, 0)?;
-            let dest = imp.cm_point_contents(tr.endpos, 0)?;
-            if source == dest && source & CONTENTS_WATER != 0 {
-                self.bubble_trail(imp, start, tr.endpos, 32.)?;
-            } else if source != dest && (source | dest) & CONTENTS_WATER != 0 {
-                let (dry, wet, trail_start) = if source & CONTENTS_WATER != 0 {
-                    (ray_end, start, start)
-                } else {
-                    (start, ray_end, tr.endpos)
-                };
-                let surface = imp.cm_box_trace(dry, wet, Vec3::ZERO, Vec3::ZERO, 0, CONTENTS_WATER)?;
-                self.bubble_trail(imp, trail_start, surface.endpos, 32.)?;
-            }
-            if tr.fraction == 1. || tr.surface_flags & SURF_NOIMPACT != 0 {
-                continue;
-            }
-            if self
-                .cg_entities
-                .get(tr.entity_num as usize)
-                .is_some_and(|c| c.current_valid && c.current_state.e_type == q3_bg::ET_PLAYER)
-            {
-                self.missile_hit_player(imp, q3_bg::WP_SHOTGUN, tr.endpos, tr.plane.normal, tr.entity_num)?;
-            } else {
-                self.missile_hit_wall(
-                    imp,
-                    q3_bg::WP_SHOTGUN,
-                    0,
-                    tr.endpos,
-                    tr.plane.normal,
-                    IMPACTSOUND_DEFAULT,
-                )?;
-            }
+            self.shotgun_pellet(imp, start, ray_end, skip)?;
         }
         Ok(())
     }
 
+    /// `CG_ShotgunPellet`.
+    /// ioq3 fix: query interpolated brush contents at both ends of a pellet trace.
+    fn shotgun_pellet(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        start: Vec3,
+        ray_end: Vec3,
+        skip: i32,
+    ) -> Q3Result<()> {
+        use q3_shared::surfaceflags::*;
+        let tr = self.trace(imp, start, Vec3::ZERO, Vec3::ZERO, ray_end, skip, MASK_SHOT)?;
+        let source = self.point_contents(imp, start, 0)?;
+        let dest = self.point_contents(imp, tr.endpos, 0)?;
+        if source == dest && source & CONTENTS_WATER != 0 {
+            self.bubble_trail(imp, start, tr.endpos, 32.)?;
+        } else if source != dest && (source | dest) & CONTENTS_WATER != 0 {
+            let (dry, wet, trail_start) = if source & CONTENTS_WATER != 0 {
+                (ray_end, start, start)
+            } else {
+                (start, ray_end, tr.endpos)
+            };
+            let surface = imp.cm_box_trace(dry, wet, Vec3::ZERO, Vec3::ZERO, 0, CONTENTS_WATER)?;
+            self.bubble_trail(imp, trail_start, surface.endpos, 32.)?;
+        }
+        if tr.surface_flags & SURF_NOIMPACT != 0 {
+            return Ok(());
+        }
+        if self
+            .cg_entities
+            .get(tr.entity_num as usize)
+            .is_some_and(|c| c.current_state.e_type == q3_bg::ET_PLAYER)
+        {
+            self.missile_hit_player(
+                imp,
+                q3_bg::WP_SHOTGUN,
+                tr.endpos,
+                tr.plane.normal,
+                tr.entity_num,
+            )?;
+        } else {
+            self.missile_hit_wall(
+                imp,
+                q3_bg::WP_SHOTGUN,
+                0,
+                tr.endpos,
+                tr.plane.normal,
+                if tr.surface_flags & SURF_METALSTEPS != 0 {
+                    IMPACTSOUND_METAL
+                } else {
+                    IMPACTSOUND_DEFAULT
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// `CG_CalcMuzzlePoint`.
+    fn calc_muzzle_point(&self, n: i32) -> Option<Vec3> {
+        let ps = &self.snap().ps;
+        let (p, a, h) = if n == ps.client_num {
+            (ps.origin, ps.viewangles, ps.viewheight)
+        } else {
+            let c = self
+                .cg_entities
+                .get(n as usize)
+                .filter(|c| c.current_valid)?;
+            let s = &c.current_state;
+            let h = if matches!(
+                s.legs_anim & !q3_bg::ANIM_TOGGLEBIT,
+                q3_bg::LEGS_WALKCR | q3_bg::LEGS_IDLECR
+            ) {
+                q3_bg::CROUCH_VIEWHEIGHT
+            } else {
+                q3_bg::DEFAULT_VIEWHEIGHT
+            };
+            (s.pos.tr_base, s.apos.tr_base, h)
+        };
+        Some(p + Vec3([0., 0., h as f32]) + q3_shared::math::angle_vectors(a).0 * 14.)
+    }
+
+    /// `CG_Tracer`.
+    fn tracer(&mut self, imp: &mut dyn CgameImport, start: Vec3, end: Vec3) -> Q3Result<()> {
+        use q3_shared::tr_types::PolyVert;
+        let (forward, len) = (end - start).normalized();
+        if len < 100. {
+            return Ok(());
+        }
+        let d = 50. + self.random() * (len - 60.);
+        let from = start + forward * d;
+        let to = start + forward * (d + self.cv.cg_tracer_length.value).min(len);
+        let axis = self.cg.refdef.viewaxis;
+        let right = (axis[1] * forward.dot(axis[2]) - axis[2] * forward.dot(axis[1]))
+            .normalized()
+            .0
+            * self.cv.cg_tracer_width.value;
+        let verts = [
+            (to + right, [0., 1.]),
+            (to - right, [1., 0.]),
+            (from - right, [1., 1.]),
+            (from + right, [0., 0.]),
+        ]
+        .map(|(xyz, st)| PolyVert {
+            xyz,
+            st,
+            modulate: [255; 4],
+        });
+        imp.r_add_poly_to_scene(self.cgs.media.tracer_shader, &verts)?;
+        imp.s_start_sound(
+            Some((from + to) * 0.5),
+            q3_shared::ENTITYNUM_WORLD,
+            CHAN_AUTO,
+            self.cgs.media.tracer_sound,
+        )?;
+        Ok(())
+    }
+
     /// `CG_Bullet`: renders bullet effects.
+    /// ioq3 fix: include brush contents when tracing water boundaries.
     #[allow(clippy::too_many_arguments)]
     pub fn bullet(
         &mut self,
@@ -970,83 +1341,46 @@ impl Cg {
         flesh: bool,
         flesh_entity_num: i32,
     ) -> Q3Result<()> {
-        use q3_shared::{surfaceflags::CONTENTS_WATER, tr_types::PolyVert};
-        let ps = &self.snap().ps;
+        use q3_shared::surfaceflags::CONTENTS_WATER;
         if self.cv.cg_tracer_chance.value > 0.
-            && let Some(c) = self
-                .cg_entities
-                .get(source_entity_num as usize)
-                .filter(|c| c.current_valid || ps.client_num == source_entity_num)
+            && let Some(start) = self.calc_muzzle_point(source_entity_num)
         {
-            let (org, angles, height) = if ps.client_num == source_entity_num {
-                (ps.origin, ps.viewangles, ps.viewheight as f32)
-            } else {
-                let s = &c.current_state;
-                let crouched = matches!(
-                    s.legs_anim & !q3_bg::ANIM_TOGGLEBIT,
-                    q3_bg::LEGS_WALKCR | q3_bg::LEGS_IDLECR
-                );
-                (
-                    s.pos.tr_base,
-                    s.apos.tr_base,
-                    if crouched {
-                        q3_bg::CROUCH_VIEWHEIGHT
-                    } else {
-                        q3_bg::DEFAULT_VIEWHEIGHT
-                    } as f32,
-                )
-            };
-            let start = org + Vec3([0., 0., height]) + q3_shared::math::angles_to_axis(angles)[0] * 14.;
-            let wet = imp.cm_point_contents(start, 0)? & CONTENTS_WATER != 0;
-            let end_wet = imp.cm_point_contents(end, 0)? & CONTENTS_WATER != 0;
-            if wet && end_wet {
-                self.bubble_trail(imp, start, end, 32.)?;
-            } else if wet != end_wet {
-                let (dry, submerged) = if wet { (end, start) } else { (start, end) };
-                let water = imp.cm_box_trace(dry, submerged, Vec3::ZERO, Vec3::ZERO, 0, CONTENTS_WATER)?;
-                self.bubble_trail(imp, water.endpos, submerged, 32.)?;
+            let from = self.point_contents(imp, start, 0)?;
+            let to = self.point_contents(imp, end, 0)?;
+            if from == to {
+                if from & CONTENTS_WATER != 0 {
+                    self.bubble_trail(imp, start, end, 32.)?;
+                }
+            } else if from & CONTENTS_WATER != 0 {
+                let t = imp.cm_box_trace(end, start, Vec3::ZERO, Vec3::ZERO, 0, CONTENTS_WATER)?;
+                self.bubble_trail(imp, start, t.endpos, 32.)?;
+            } else if to & CONTENTS_WATER != 0 {
+                let t = imp.cm_box_trace(start, end, Vec3::ZERO, Vec3::ZERO, 0, CONTENTS_WATER)?;
+                self.bubble_trail(imp, t.endpos, end, 32.)?;
             }
-            let (forward, len) = (end - start).normalized();
-            if self.random() < self.cv.cg_tracer_chance.value && len >= 100. {
-                let d = 50. + self.random() * (len - 60.);
-                let from = start + forward * d;
-                let to = start + forward * (d + self.cv.cg_tracer_length.value).min(len);
-                let axis = self.cg.refdef.viewaxis;
-                let right = (axis[1] * forward.dot(axis[2]) - axis[2] * forward.dot(axis[1]))
-                    .normalized()
-                    .0
-                    * self.cv.cg_tracer_width.value;
-                let verts = [
-                    (to + right, [0., 1.]),
-                    (to - right, [1., 1.]),
-                    (from - right, [1., 0.]),
-                    (from + right, [0., 0.]),
-                ]
-                .map(|(xyz, st)| PolyVert {
-                    xyz,
-                    st,
-                    modulate: [255; 4],
-                });
-                imp.r_add_poly_to_scene(self.cgs.media.tracer_shader, &verts)?;
-                imp.s_start_sound(
-                    Some((from + to) * 0.5),
-                    q3_shared::ENTITYNUM_WORLD,
-                    CHAN_AUTO,
-                    self.cgs.media.tracer_sound,
-                )?;
+            if self.random() < self.cv.cg_tracer_chance.value {
+                self.tracer(imp, start, end)?;
             }
         }
         if flesh {
             self.bleed(end, flesh_entity_num);
             Ok(())
         } else {
-            self.missile_hit_wall(imp, q3_bg::WP_MACHINEGUN, 0, end, normal, IMPACTSOUND_DEFAULT)
+            self.missile_hit_wall(
+                imp,
+                q3_bg::WP_MACHINEGUN,
+                0,
+                end,
+                normal,
+                IMPACTSOUND_DEFAULT,
+            )
         }
     }
 }
 
 impl Cg {
-    fn selectable(&self, w: i32) -> bool {
+    /// `CG_WeaponSelectable`.
+    fn weapon_selectable(&self, w: i32) -> bool {
         let ps = &self.snap().ps;
         ps.stats[q3_bg::STAT_WEAPONS] & (1 << w) != 0 && ps.ammo[w as usize] != 0
     }
@@ -1057,7 +1391,7 @@ impl Cg {
         self.cg.weapon_select_time = self.cg.time;
         for step in 1..q3_bg::WP_NUM_WEAPONS {
             let w = (self.cg.weapon_select + direction * step).rem_euclid(q3_bg::WP_NUM_WEAPONS);
-            if w > q3_bg::WP_GAUNTLET && self.selectable(w) {
+            if w > q3_bg::WP_GAUNTLET && self.weapon_selectable(w) {
                 self.cg.weapon_select = w;
                 break;
             }

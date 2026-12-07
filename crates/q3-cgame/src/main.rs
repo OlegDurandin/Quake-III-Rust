@@ -30,6 +30,7 @@ const SB_NUMS: [&str; 11] = [
 
 impl Cg {
     /// `CG_RegisterCvars`.
+    /// ioq3 fix: register server-controlled movement variables with CVAR_SYSTEMINFO.
     pub fn register_cvars(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
         self.cv
             .for_each(|cv, name, default, flags| imp.cvar_register(Some(cv), name, default, flags))?;
@@ -59,6 +60,7 @@ impl Cg {
     }
 
     /// `CG_UpdateCvars`.
+    /// ioq3 fix: honor a disabled team overlay in userinfo.
     pub fn update_cvars(&mut self, imp: &mut dyn CgameImport) -> Q3Result<()> {
         self.cv.for_each(|cv, _, _, _| imp.cvar_update(cv))?;
 
@@ -74,8 +76,6 @@ impl Cg {
             } else {
                 imp.cvar_set("teamoverlay", "0");
             }
-            // FIXME E3 HACK
-            imp.cvar_set("teamoverlay", "1");
         }
 
         // if force model changed
@@ -88,7 +88,7 @@ impl Cg {
 
     /// `CG_CrosshairPlayer`.
     pub fn crosshair_player_num(&self) -> i32 {
-        if self.cg.crosshair_client_time == 0 || self.cg.time > self.cg.crosshair_client_time + 1000 {
+        if self.cg.time > self.cg.crosshair_client_time + 1000 {
             return -1;
         }
         self.cg.crosshair_client_num
@@ -344,9 +344,9 @@ impl Cg {
             m.tracer_shader = imp.r_register_shader("gfx/misc/tracer")?;
             m.select_shader = imp.r_register_shader("gfx/2d/select")?;
 
-            for i in 0..NUM_CROSSHAIRS {
+            for (i, shader) in m.crosshair_shader.iter_mut().enumerate() {
                 let c = (b'a' + i as u8) as char;
-                m.crosshair_shader[i] = imp.r_register_shader(&format!("gfx/2d/crosshair{c}"))?;
+                *shader = imp.r_register_shader(&format!("gfx/2d/crosshair{c}"))?;
             }
 
             m.back_tile_shader = imp.r_register_shader("gfx/2d/backtile")?;

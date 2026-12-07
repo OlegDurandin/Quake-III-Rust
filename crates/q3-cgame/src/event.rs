@@ -29,12 +29,21 @@ pub fn place_string(rank: i32) -> String {
             format!("{n}{suffix}")
         }
     };
-    if tied { format!("Tied for {place}") } else { place }
+    if tied {
+        format!("Tied for {place}")
+    } else {
+        place
+    }
 }
 
 impl Cg {
     /// `CG_PainEvent`: also called by playerstate transition.
-    pub fn pain_event(&mut self, imp: &mut dyn CgameImport, cent: usize, health: i32) -> Q3Result<()> {
+    pub fn pain_event(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        cent: usize,
+        health: i32,
+    ) -> Q3Result<()> {
         let c = &mut self.cg_entities[cent];
         if self.cg.time - c.pe.pain_time < 500 {
             return Ok(());
@@ -53,9 +62,61 @@ impl Cg {
         imp.s_start_sound(None, entity, CHAN_VOICE, sound)
     }
 
+    /// `CG_UseItem`.
+    fn use_item(&mut self, imp: &mut dyn CgameImport, cent: usize) -> Q3Result<()> {
+        use q3_bg::*;
+        let s = self.cg_entities[cent].current_state;
+        let number = (s.event & !EV_EVENT_BITS) - EV_USE_ITEM0;
+        let number = if (0..=HI_NUM_HOLDABLE).contains(&number) {
+            number
+        } else {
+            0
+        };
+        if s.number == self.snap().ps.client_num {
+            let item = BG_ITEMLIST
+                .iter()
+                .find(|it| it.gi_type == IT_HOLDABLE && it.gi_tag == number)
+                .and_then(|it| it.pickup_name);
+            let msg =
+                item.map_or_else(|| "No item to use".to_owned(), |name| format!("Use {name}"));
+            self.center_print(&msg, 144, 16);
+        }
+        let sound = match number {
+            HI_TELEPORTER => return Ok(()),
+            HI_MEDKIT => {
+                if let Some(ci) = self.cgs.clientinfo.get_mut(s.client_num as usize) {
+                    ci.medkit_usage_time = self.cg.time;
+                }
+                self.cgs.media.medkit_sound
+            }
+            _ => self.cgs.media.use_nothing_sound,
+        };
+        imp.s_start_sound(None, s.number, CHAN_BODY, sound)
+    }
+
+    /// `CG_ItemPickup`.
+    fn item_pickup(&mut self, number: usize) {
+        let item = &q3_bg::BG_ITEMLIST[number];
+        self.cg.item_pickup = number as i32;
+        self.cg.item_pickup_time = self.cg.time;
+        self.cg.item_pickup_blend_time = self.cg.time;
+        if item.gi_type == q3_bg::IT_WEAPON
+            && item.gi_tag != q3_bg::WP_MACHINEGUN
+            && self.cv.cg_autoswitch.integer != 0
+        {
+            self.cg.weapon_select_time = self.cg.time;
+            self.cg.weapon_select = item.gi_tag;
+        }
+    }
+
     /// `CG_EntityEvent`: an entity has an event value; also called by
     /// `CG_CheckPlayerstateEvents`.
-    pub fn entity_event(&mut self, imp: &mut dyn CgameImport, cent: usize, position: Vec3) -> Q3Result<()> {
+    pub fn entity_event(
+        &mut self,
+        imp: &mut dyn CgameImport,
+        cent: usize,
+        position: Vec3,
+    ) -> Q3Result<()> {
         use q3_bg::*;
 
         let s = self.cg_entities[cent].current_state;
@@ -79,23 +140,33 @@ impl Cg {
                 0
             }
             EV_ITEM_PICKUP | EV_GLOBAL_ITEM_PICKUP => {
-                if owner == self.snap().ps.client_num
-                    && let Some(item) = BG_ITEMLIST.get(s.event_parm as usize)
-                {
-                    self.cg.item_pickup = s.event_parm;
-                    self.cg.item_pickup_time = self.cg.time;
-                    self.cg.item_pickup_blend_time = self.cg.time;
-                    if item.gi_type == IT_WEAPON && item.gi_tag != WP_MACHINEGUN && self.cv.cg_autoswitch.integer != 0 {
-                        self.cg.weapon_select = item.gi_tag;
-                        self.cg.weapon_select_time = self.cg.time;
-                    }
+                let index = s.event_parm as usize;
+                if !(1..BG_NUM_ITEMS).contains(&index) {
+                    return Ok(());
                 }
-
-                if let Some(path) = BG_ITEMLIST.get(s.event_parm as usize).and_then(|i| i.pickup_sound) {
-                    imp.s_register_sound(path, false)?
-                } else {
-                    0
+                let item = &BG_ITEMLIST[index];
+                let sound =
+                    if event == EV_ITEM_PICKUP && matches!(item.gi_type, IT_POWERUP | IT_TEAM) {
+                        media.n_health_sound
+                    } else if event == EV_ITEM_PICKUP && item.gi_type == IT_PERSISTANT_POWERUP {
+                        0
+                    } else if let Some(path) = item.pickup_sound {
+                        imp.s_register_sound(path, false)?
+                    } else {
+                        0
+                    };
+                if sound != 0 {
+                    let source = if event == EV_GLOBAL_ITEM_PICKUP {
+                        self.snap().ps.client_num
+                    } else {
+                        s.number
+                    };
+                    imp.s_start_sound(None, source, CHAN_AUTO, sound)?;
                 }
+                if s.number == self.snap().ps.client_num {
+                    self.item_pickup(index);
+                }
+                0
             }
             EV_ITEM_RESPAWN => {
                 self.cg_entities[cent].item_respawn_time = Some(self.cg.time);
@@ -143,7 +214,8 @@ impl Cg {
                     && self.cv.cg_nopredict.integer == 0
                     && self.cv.cg_synchronous_clients.integer == 0
                 {
-                    let prev = (1. - (self.cg.time - self.cg.step_time) as f32 / STEP_TIME as f32).clamp(0., 1.)
+                    let prev = (1. - (self.cg.time - self.cg.step_time) as f32 / STEP_TIME as f32)
+                        .clamp(0., 1.)
                         * self.cg.step_change;
                     self.cg.step_change = (prev + 4. * (event - EV_STEP_4 + 1) as f32).min(32.);
                     self.cg.step_time = self.cg.time;
@@ -166,9 +238,11 @@ impl Cg {
                 self.cgs.media.no_ammo_sound
             }
             EV_JUMP => self.custom_sound(imp, s.client_num, "*jump1.wav")?,
-            EV_DEATH1 | EV_DEATH2 | EV_DEATH3 => {
-                self.custom_sound(imp, s.client_num, &format!("*death{}.wav", event - EV_DEATH1 + 1))?
-            }
+            EV_DEATH1 | EV_DEATH2 | EV_DEATH3 => self.custom_sound(
+                imp,
+                s.client_num,
+                &format!("*death{}.wav", event - EV_DEATH1 + 1),
+            )?,
             EV_PAIN => {
                 if owner != self.cg.predicted_player_state.client_num {
                     self.pain_event(imp, cent, s.event_parm)?;
@@ -196,30 +270,14 @@ impl Cg {
                     EV_FOOTSTEP_METAL => FOOTSTEP_METAL,
                     _ => FOOTSTEP_SPLASH,
                 };
-                media.footsteps[kind][(self.cg.time as usize >> 4) % 4]
+                let variant = (self.rand() & 3) as usize;
+                self.cgs.media.footsteps[kind][variant]
             }
             EV_TAUNT => self.custom_sound(imp, s.client_num, "*taunt.wav")?,
             EV_WATER_CLEAR => self.custom_sound(imp, s.client_num, "*gasp.wav")?,
             EV_USE_ITEM0..=EV_USE_ITEM15 => {
-                let number = event - EV_USE_ITEM0;
-                if owner == self.snap().ps.client_num {
-                    let name = BG_ITEMLIST
-                        .iter()
-                        .find(|it| it.gi_type == IT_HOLDABLE && it.gi_tag == number)
-                        .and_then(|it| it.pickup_name);
-                    let msg = name.map_or_else(|| "No item to use".to_owned(), |n| format!("Use {n}"));
-                    self.center_print(&msg, 144, 16);
-                }
-                match number {
-                    HI_MEDKIT => {
-                        if let Some(ci) = self.cgs.clientinfo.get_mut(s.client_num as usize) {
-                            ci.medkit_usage_time = self.cg.time;
-                        }
-                        self.cgs.media.medkit_sound
-                    }
-                    HI_TELEPORTER => 0,
-                    _ => self.cgs.media.use_nothing_sound,
-                }
+                self.use_item(imp, cent)?;
+                0
             }
             EV_POWERUP_QUAD | EV_POWERUP_BATTLESUIT | EV_POWERUP_REGEN => {
                 let (pw, sound) = match event {
@@ -405,9 +463,10 @@ impl Cg {
             imp.s_start_sound(None, self.snap().ps.client_num, CHAN_AUTO, sound)?;
         } else if sound != 0 {
             let channel = match event {
-                EV_FOOTSTEP | EV_FOOTSTEP_METAL | EV_FOOTSPLASH | EV_FOOTWADE | EV_SWIM | EV_GIB_PLAYER => CHAN_BODY,
-                EV_JUMP | EV_JUMP_PAD | EV_TAUNT | EV_FALL_MEDIUM | EV_DEATH1 | EV_DEATH2 | EV_DEATH3
-                | EV_GENERAL_SOUND => CHAN_VOICE,
+                EV_FOOTSTEP | EV_FOOTSTEP_METAL | EV_FOOTSPLASH | EV_FOOTWADE | EV_SWIM
+                | EV_GIB_PLAYER => CHAN_BODY,
+                EV_JUMP | EV_JUMP_PAD | EV_TAUNT | EV_FALL_MEDIUM | EV_DEATH1 | EV_DEATH2
+                | EV_DEATH3 | EV_GENERAL_SOUND => CHAN_VOICE,
                 EV_POWERUP_QUAD | EV_POWERUP_BATTLESUIT | EV_POWERUP_REGEN => CHAN_ITEM,
                 _ => CHAN_AUTO,
             };
@@ -420,11 +479,15 @@ impl Cg {
     pub fn check_events(&mut self, imp: &mut dyn CgameImport, cent: usize) -> Q3Result<()> {
         let time = self.snap().server_time;
         let c = &mut self.cg_entities[cent];
-        let s = &c.current_state;
+        let s = &mut c.current_state;
         if s.e_type > q3_bg::ET_EVENTS {
             if c.previous_event != 0 {
                 return Ok(());
             }
+            if s.e_flags & q3_bg::EF_PLAYER_EVENT != 0 {
+                s.number = s.other_entity_num;
+            }
+            s.event = s.e_type - q3_bg::ET_EVENTS;
             c.previous_event = 1;
         } else {
             if c.previous_event == s.event {
