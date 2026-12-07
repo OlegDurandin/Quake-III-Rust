@@ -153,6 +153,8 @@ fn engine_with_sound(
 ) -> Q3Result<Engine> {
     let mut cvars = Cvars::new();
     for (name, value) in [
+        // Keep spawn choices and bot decisions independent of wall-clock test scheduling.
+        ("test_gameInitSeed", "1"),
         ("vm_game", if native_client { "2" } else { "0" }),
         ("vm_cgame", if native_client { "0" } else { "2" }),
         ("vm_ui", "2"),

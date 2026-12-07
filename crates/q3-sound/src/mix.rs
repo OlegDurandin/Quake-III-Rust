@@ -63,17 +63,20 @@ fn paint_channel_from16(ch: &Channel, sc: &Sfx, count: i32, mut sample_offset: i
     if !ch.doppler || ch.doppler_scale == 1.0 {
         let leftvol = ch.leftvol * snd_vol;
         let rightvol = ch.rightvol * snd_vol;
-        let mut samples = &sc.sound_data[chunk].snd_chunk;
-        for s in samp.iter_mut().take(count as usize) {
-            let data = i32::from(samples[sample_offset]);
-            sample_offset += 1;
-            s.left += (data * leftvol) >> 8;
-            s.right += (data * rightvol) >> 8;
-            if sample_offset == SND_CHUNK_SIZE {
-                chunk = next_chunk(sc, chunk);
-                samples = &sc.sound_data[chunk].snd_chunk;
-                sample_offset = 0;
+        let length = samp.len().min(count as usize);
+        let mut output = &mut samp[..length];
+        while !output.is_empty() {
+            let samples = &sc.sound_data[chunk].snd_chunk[sample_offset..];
+            let length = output.len().min(samples.len());
+            let (block, tail) = output.split_at_mut(length);
+            for (s, &value) in block.iter_mut().zip(samples) {
+                let data = i32::from(value);
+                s.left += (data * leftvol) >> 8;
+                s.right += (data * rightvol) >> 8;
             }
+            output = tail;
+            chunk = next_chunk(sc, chunk);
+            sample_offset = 0;
         }
     } else {
         let fleftvol = (ch.leftvol * snd_vol) as f32;

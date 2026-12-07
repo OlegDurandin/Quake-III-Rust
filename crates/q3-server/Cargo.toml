@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Expose the fixed G_InitGame seed to cross-crate replay tests.
+replay-tests = []
+
 [dependencies]
 q3-shared.workspace = true
 q3-common.workspace = true

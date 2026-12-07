@@ -71,46 +71,37 @@ pub fn primitives_mode(r_primitives: i32, have_compiled_vertex_array: bool) -> i
     }
 }
 
-/// The triangle strips `R_DrawStripElements` would issue for `indexes`:
-/// each strip as a list of vertex indexes (the strip detection of the C
-/// code, without GL).
-pub fn strip_elements(indexes: &[u32]) -> Vec<Vec<u32>> {
-    let mut strips = Vec::new();
-    // ioq3-style safety: C reads three indexes even for fewer
-    if indexes.len() < 3 {
-        return strips;
-    }
-    let mut cur = vec![indexes[0], indexes[1], indexes[2]];
-    let mut last = [indexes[0] as i64, indexes[1] as i64, indexes[2] as i64];
-    let mut even = false;
-
-    let mut i = 3;
-    while i + 2 < indexes.len() {
-        let tri = [indexes[i] as i64, indexes[i + 1] as i64, indexes[i + 2] as i64];
-        let continues = if !even {
-            // odd numbered triangle in potential strip
-            tri[0] == last[2] && tri[1] == last[1]
-        } else {
-            last[2] == tri[1] && last[0] == tri[0]
-        };
-        if continues {
-            cur.push(indexes[i + 2]);
-            even = !even;
-        } else {
-            // otherwise we're done with this strip so finish it and start
-            // a new one
-            strips.push(std::mem::replace(
-                &mut cur,
-                vec![indexes[i], indexes[i + 1], indexes[i + 2]],
-            ));
-            even = false;
+/// Contiguous triangle runs emitted by `R_DrawStripElements`.
+fn triangle_strips(indexes: &[u32]) -> impl Iterator<Item = &[[u32; 3]]> {
+    let (mut triangles, _) = indexes.as_chunks::<3>();
+    std::iter::from_fn(move || {
+        let (mut last, rest) = triangles.split_first()?;
+        let mut length = 1;
+        for tri in rest {
+            let continues = if length % 2 == 1 {
+                tri[0] == last[2] && tri[1] == last[1]
+            } else {
+                last[2] == tri[1] && last[0] == tri[0]
+            };
+            if !continues {
+                break;
+            }
+            length += 1;
+            last = tri;
         }
-        // cache the last three vertices
-        last = tri;
-        i += 3;
-    }
-    strips.push(cur);
-    strips
+        let (strip, remaining) = triangles.split_at(length);
+        triangles = remaining;
+        Some(strip)
+    })
+}
+
+/// Vertex order for each strip issued by `R_DrawStripElements`.
+pub fn strip_elements(indexes: &[u32]) -> Vec<Vec<u32>> {
+    triangle_strips(indexes).map(|strip| strip_vertices(strip).collect()).collect()
+}
+
+fn strip_vertices(strip: &[[u32; 3]]) -> impl Iterator<Item = u32> + '_ {
+    strip[0].into_iter().chain(strip[1..].iter().map(|tri| tri[2]))
 }
 
 impl TrRenderer {
@@ -139,12 +130,12 @@ impl TrRenderer {
 
     /// `R_DrawStripElements`.
     fn r_draw_strip_elements(&self, gl: &Gl, indexes: &[u32], element: ArrayElement) {
-        for strip in strip_elements(indexes) {
+        for strip in triangle_strips(indexes) {
             // SAFETY: current context; glArrayElement reads the enabled
             // arrays of `tess`.
             unsafe {
                 gl.begin(qgl::GL_TRIANGLE_STRIP);
-                for &e in &strip {
+                for e in strip_vertices(strip) {
                     match element {
                         ArrayElement::Gl => gl.array_element(e as i32),
                         ArrayElement::Discrete => self.r_array_element_discrete(gl, e),

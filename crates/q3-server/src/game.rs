@@ -818,7 +818,7 @@ impl Ctx<'_> {
         }
         // use the current msec count for a random seed
         let (time, seed) = (self.sv.time, self.com.milliseconds());
-        #[cfg(test)]
+        #[cfg(any(test, feature = "replay-tests"))]
         let seed = self.com.cvars.variable_string("test_gameInitSeed").parse().unwrap_or(seed);
         self.game_init(time, seed, restart)
     }

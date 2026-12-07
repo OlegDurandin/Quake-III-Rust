@@ -20,4 +20,5 @@ q3-renderer.workspace = true
 q3-sound.workspace = true
 
 [dev-dependencies]
+q3-server = { workspace = true, features = ["replay-tests"] }
 q3-bg.workspace = true
