@@ -598,3 +598,74 @@ A follow-up at swap 120 confirmed that both Retina windows had a 1512×982-point
 ## Shipped client modules on Apple Silicon
 
 На Apple M2 Pro штатный Rust-клиент показал более высокий средний FPS в **9 из 9** сценариев. На `four` в окне 1280×960 штатные клиенты дали **658.0 FPS у Rust и 483.0 у C**. Тот же Rust-клиент с retail QVM дал 452.4 FPS. На всём наборе замена QVM на встроенные модули внутри Rust изменила FPS на +15.6%…+59.8%. Медиана худшего кадра Rust оказалась меньше C в 1 из 9 сценариев. Подтверждение выбора модулей получено из журналов их загрузки. [Три варианта клиента, все разрешения и методика](COMPARISON.md#штатный-клиент-baseq3).
+
+## Frame pacing on the built-in ProMotion display
+
+Apple M2 Pro, four.dm_68, windowed, interval 0. Ten independent processes per cell, interleaved by variant, 1,260 ticks per replay. The table shows median FPS / 1% low FPS / worst frame in ms. The latter is the median of ten individual run maxima. The C executable interpreted retail cgame.qvm; Rust used its shipped native cgame and UI. Physical drawable sizes are shown. Each comparison between Rust variants uses the same measurement binary. The fixed 60 Hz series ran separately and the previous display configuration was restored.
+
+| Variant | 1280×960 | 3024×1964 |
+|---|---:|---:|
+| C, ordinary | 496.8 / 130.6 / 9.74 | 366.0 / 97.0 / 17.18 |
+| Rust, ordinary | 640.3 / 158.5 / 16.70 | 490.2 / 113.3 / 18.10 |
+| Rust, zero-timeout pump | 119.9 / 85.5 / 16.68 | 119.6 / 74.3 / 18.34 |
+| Rust, CGLFlushDrawable | 649.4 / 158.2 / 15.86 | 491.0 / 110.8 / 18.47 |
+| C, identity gamma | 782.4 / 209.1 / 8.15 | 750.1 / 167.5 / 14.00 |
+| Rust, identity gamma | 713.6 / 171.3 / 16.13 | 684.8 / 146.6 / 16.06 |
+| C, fixed 60 Hz | 496.7 / 114.8 / 9.45 | 353.7 / 82.7 / 22.52 |
+| Rust, fixed 60 Hz | 647.1 / 113.2 / 16.21 | 461.5 / 95.3 / 18.36 |
+
+The legacy macosx_glimp.m calls NSOpenGLContext.flushBuffer and sets a display gamma table. The tested C binary uses code/sdl/sdl_glimp.c: GLW_ApplyGamma copies the back buffer to a texture with glCopyTexSubImage2D and draws a fullscreen quad before SDL_GL_SwapWindow. Rust's GammaPass uses the same copy-and-draw technique. An FBO blit or a CPU readback is not part of this pass. The identity-gamma controls use r_gamma 1 and r_overBrightBits 0, so they also change the image.
+
+For the event-loop experiment, a measurement-only copy of winit exposed its existing window target by reference for GLimp_Init and vid_restart. Each engine frame ran in an autorelease pool after pump_app_events(Some(Duration::ZERO)) returned. No active-loop pointer escaped a callback. For the direct-swap experiment the same live NSOpenGLContext supplied its CGLContextObj. The variants are in the disposable measurement tree; the engine retains its original loop, gamma and swap code.
+
+![Frame intervals for both engines and the four controlled changes](benchmarks/frame-cadence.png)
+
+The plotted counts pool 12,590 intervals per engine/variant and resolution. Bin width is 0.5 ms. The dotted lines mark 8.33, 16.67 and 25 ms. The numeric histogram is in [frame-cadence.csv](benchmarks/frame-cadence.csv). Below, a “slow” interval exceeds 12 ms; “near 8.33n” counts intervals within ±0.5 ms of an integer multiple of 8.333 ms. Intervals are numbered 1 to 1,259 between adjacent timedemo ticks.
+
+| Variant | Size | Slow intervals | Near 8.33n | Run maxima in first 60 intervals | Median onset of run maximum, ms from first tick |
+|---|---:|---:|---:|---:|---:|
+| C, ordinary | 1280 | 2 | 1 | 0/10 | 1651.2 |
+| C, ordinary | 3024 | 30 | 5 | 0/10 | 940.1 |
+| Rust, ordinary | 1280 | 12 | 6 | 8/10 | 76.0 |
+| Rust, ordinary | 3024 | 26 | 8 | 7/10 | 88.4 |
+| Rust, zero-timeout pump | 1280 | 17 | 6 | 9/10 | 166.3 |
+| Rust, zero-timeout pump | 3024 | 68 | 25 | 4/10 | 570.6 |
+| Rust, CGLFlushDrawable | 1280 | 10 | 4 | 10/10 | 76.4 |
+| Rust, CGLFlushDrawable | 3024 | 27 | 3 | 6/10 | 109.4 |
+| C, identity gamma | 1280 | 0 | 0 | 3/10 | 533.6 |
+| C, identity gamma | 3024 | 11 | 1 | 0/10 | 1393.9 |
+| Rust, identity gamma | 1280 | 10 | 3 | 10/10 | 72.8 |
+| Rust, identity gamma | 3024 | 18 | 2 | 7/10 | 79.1 |
+| C, fixed 60 Hz | 1280 | 1 | 0 | 0/10 | 1672.6 |
+| C, fixed 60 Hz | 3024 | 46 | 4 | 0/10 | 1388.6 |
+| Rust, fixed 60 Hz | 1280 | 11 | 4 | 10/10 | 67.9 |
+| Rust, fixed 60 Hz | 3024 | 41 | 6 | 4/10 | 576.1 |
+
+**Loop and swap.** Returning from the nonblocking pump before drawing cost most of the available FPS. On ProMotion its distribution developed a large 8.33 ms peak. A zero pump timeout limits time spent waiting for input; it does not guarantee that the Cocoa iteration runs without presentation scheduling. Direct CGL improved the small-window median maximum by 0.84 ms, and regressed it by 0.37 ms on Retina. It retained a slow interval in every small-window replay. Neither swap variant provides a reproducible fix across resolutions.
+
+**Gamma.** Bypassing the identity gamma pass raised throughput substantially; the Rust small-window median maximum moved from 16.70 to 16.13 ms. On Retina it moved from 18.10 to 16.06 ms. The control image has different overbright, so these numbers measure the cost under that control configuration. Disabling the pass would lose required behavior.
+
+**Game sequence and display period.** At 1280×960 every Rust replay first crossed 12 ms between intervals 31 and 47. The median onset was 71.9 ms after the first timedemo tick. Eight of ten run maxima fell within the first 60 intervals, versus none of ten for C. There were only two inter-stall gaps in all ten Rust runs (256 and 1,076 ms). That is insufficient evidence of periodically recurring stalls. The first stall moves across tick indices while the demo input is fixed. No single snapshot or mandatory sound event explains the distribution. Frame timings alone cannot exclude a contribution from resource work on individual frames.
+
+**ProMotion.** NSScreen reported a supported refresh interval from 8.333 to 41.667 ms (24–120 Hz) in mode 54. At fixed 60 Hz (mode 55) it reported 16.667 ms for both limits; both modes kept the same resolution. On Rust the median maximum in the small window went from 16.70 to 16.21 ms; on Retina from 18.10 to 18.36 ms. The wait did not double when the nominal period doubled. Of the 12 small-window Rust intervals above 12 ms on ProMotion, five were within 0.5 ms of 16.67 ms (or a multiple of it). The panel offered ProMotion, 60, 59.94, 50, 48 and 47.95 Hz at this geometry. There was no independently selectable **fixed** 120 Hz configuration. No physical scanout timestamps were collected, so matching a duration cannot establish the phase of a vertical blank.
+
+**Live context checks.** CGLGetCurrentContext matched the context being flushed. Rust retained its requested CGL swap interval at 1280×960, after switching to 1600×1200, in 3024×1898 desktop fullscreen and after returning to 1280×960 through vid_restart. This held for requests 0 and 1. SDL's C context reported CGL interval 0 for both requests, consistent with its separate pacing mechanism. In the direct-CGL diagnostic the interposed CGLFlushDrawable returned kCGLNoError on the current context. four ran at 652.8 FPS with interval 0 and 119.8 FPS with interval 1.
+
+A separate per-swap diagnostic on ProMotion recorded Rust interval 43 at 1280×960: 13.379 ms between ticks, 12.813 ms inside flushBuffer, and 0.098 ms in the cgame call. On Retina interval 24 took 16.142 ms, including 15.517 ms in flushBuffer and 0.054 ms in cgame. At most 0.57 and 0.63 ms respectively remained for **all** synchronous work outside the swap, including snapshot and audio processing. This bound applies to these intervals; it cannot rule out work queued earlier. The C diagnostic maxima were 9.301 and 8.099 ms, including 8.104 and 6.597 ms in its swaps.
+
+**Regression checks.** The workspace passed 479 tests; all nine retail_game_parity cases passed. Clippy had the same 160 warning messages and source locations as the preceding run. All 15 screenshot files matched their previous Rust outputs. Against the adjusted C reference, 14 were pixel-exact and q3ctf2 interval 160 retained its one-pixel difference. All 1,132 JPEGs, 2,179,642 stereo pairs and patch collisions for 36 maps matched. AppKit tests exercised Cyrillic keyboard input, click/wheel bindings, mouse grab toggling, minimization, restoring focus, Cmd+Q and window closing. The resize/restart test returned to 1280×960 after fullscreen, with shader gamma reinitialized each time. A separate OS-level Cmd+Tab test posted the key chord with Quartz, confirmed the frontmost process changed, then posted it again and confirmed the game regained focus.
+
+**Where the presenting thread was sampled.** Instruments Time Profiler was configured to record waiting threads. A Points of Interest interval wrapped each call to the original flushBuffer. Its frame ID and the monotonic timestamps in the diagnostic log associate each sample with a particular active swap, separate from loading and shutdown. Attaching Instruments to an ordinarily launched Rust process reproduced the early stall at 1280×960: interval 48 took 14.67 ms, with 14.12 ms inside the marked swap. On Retina, interval 697 took 20.29 ms, including 19.23 ms inside the swap. One main-thread sample landed inside each of these two swaps. Both reached the same SkyLight window-order query, with the following stack (caller to leaf; the small-window trace also resolves mach_msg2_internal immediately above the trap):
+
+```text
+PlatformWindow::swap_buffers
+  -[NSOpenGLContext flushBuffer]
+    CGLFlushDrawable
+      glSwap_Exec
+        gldPresentFramebufferData
+          SLSFlushSurfaceWithOptionsAndIndex
+            _CGSWindowIsOrderedIn
+              mach_msg → mach_msg_overwrite → mach_msg2_trap
+```
+
+In another windowed Rust swap the driver took a second sampled path: gldPresentFramebufferData → GLDContextRec::flushContext(bool) → _dispatch_semaphore_wait_slow → semaphore_wait_trap. The C trace also reached this semaphore via Cocoa_GL_SwapWindow. The direct CGL experiment bypassed the Objective-C wrapper while retaining the driver path. A single stack sample identifies the call in progress, not the duration of a particular nested call. Client-side sampling does not identify the owner of the reply or semaphore, the compositor's scheduling decision, or the physical scanout phase. Raw trace bundles, signpost and sample XML, frame logs and disposable source variants are under `target/cadence/`.
