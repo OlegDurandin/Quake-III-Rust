@@ -33,9 +33,13 @@ if [[ ! -f $work/.tga-done ]]; then
     touch "$work/.tga-done"
 fi
 
+# our own shaders (tinted retail images) for q3map
+cp maps/scripts/rq3maps.shader "$work/scripts/"
+grep -qx rq3maps "$work/scripts/shaderlist.txt" || echo rq3maps >>"$work/scripts/shaderlist.txt"
+
 /usr/bin/python3 -I maps/mapgen.py "$work/maps"
 cd "$work/maps"
-for m in rq3dm1 rq3dm2; do
+for m in rq3dm1 rq3dm2 rq3dm3; do
     "$tools/q3map" "$m.map" >"$m.bsp.log"
     if grep -qi leak "$m.bsp.log"; then echo "$m leaks, see $work/maps/$m.bsp.log" >&2; exit 1; fi
     "$tools/q3map" -vis "$m.bsp" >"$m.vis.log"
@@ -49,5 +53,5 @@ done
 pk3=$root/target/maps/out/baseq3/zz-rq3maps.pk3
 rm -f "$pk3"
 (cd "$root/target/maps/out/baseq3" && zip -qr "$pk3" maps)
-(cd "$root/maps" && zip -qr "$pk3" scripts/rq3maps.arena)
+(cd "$root/maps" && zip -qr "$pk3" scripts/rq3maps.arena scripts/rq3maps.shader)
 echo "$pk3"

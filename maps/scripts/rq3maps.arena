@@ -12,3 +12,10 @@ fraglimit 20
 type "ffa tourney"
 bots "visor anarki slash grunt"
 }
+{
+map "rq3dm3"
+longname "Komsomolskaya Square"
+fraglimit 20
+type "ffa"
+bots "sarge visor doom anarki grunt slash"
+}

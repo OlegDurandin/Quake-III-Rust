@@ -3,8 +3,9 @@
 
     /usr/bin/python3 -I maps/mapgen.py OUT_DIR
 
-writes rq3dm1.map (gothic, "Ashen Cloister") and rq3dm2.map (tech base,
-"Coolant Works"). The layouts are original. The maps reference retail
+writes rq3dm1.map (gothic, "Ashen Cloister"), rq3dm2.map (tech base,
+"Coolant Works") and rq3dm3.map ("Komsomolskaya Square", Nizhny Novgorod,
+laid out from OpenStreetMap data). The layouts are original. The maps reference retail
 shaders by name only; no game data is stored here. maps/build.sh compiles
 them with q3map and bspc.
 
@@ -15,6 +16,7 @@ on its plane, ordered so that (p0 - p1) x (p2 - p1) is the outward normal
 content, surface and value flags.
 """
 
+import math
 import os
 import sys
 
@@ -106,6 +108,72 @@ def ramp_x(y0, y1, xa, xb, za, zb, tex, top=None):
     ])
 
 
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def face3(p0, p1, p2, inside, tex):
+    """A face through three points, ordered so that `inside` (a point
+    inside the brush) is behind the plane."""
+    n = cross(sub(p0, p1), sub(p2, p1))
+    if dot(n, sub(inside, p1)) > 0:
+        p0, p2 = p2, p0
+    pts = " ".join("( %d %d %d )" % tuple(int(round(c)) for c in p) for p in (p0, p1, p2))
+    return "%s %s 0 0 0 %g %g 0 0 0" % (pts, tex, TEX_SCALE, TEX_SCALE)
+
+
+def prism(poly, z0, z1, side, top=None, bottom=None):
+    """A vertical prism over the convex 2D polygon `poly` (integer
+    points, any winding) from z0 to z1."""
+    poly = [(int(round(x)), int(round(y))) for x, y in poly]
+    cx = sum(p[0] for p in poly) / len(poly)
+    cy = sum(p[1] for p in poly) / len(poly)
+    inside = (cx, cy, (z0 + z1) / 2)
+    faces = [
+        face3((poly[0][0], poly[0][1], z1), (poly[1][0], poly[1][1], z1), (poly[2][0], poly[2][1], z1), inside, top or side),
+        face3((poly[0][0], poly[0][1], z0), (poly[1][0], poly[1][1], z0), (poly[2][0], poly[2][1], z0), inside, bottom or side),
+    ]
+    for (ax, ay), (bx, by) in zip(poly, poly[1:] + poly[:1]):
+        if (ax, ay) != (bx, by):
+            faces.append(face3((ax, ay, z0), (bx, by, z0), (ax, ay, z1), inside, side))
+    xs = [p[0] for p in poly]
+    ys = [p[1] for p in poly]
+    return Brush(faces, bounds=((min(xs), min(ys), z0), (max(xs), max(ys), z1)))
+
+
+def polar(r, deg):
+    a = math.radians(deg)
+    return (r * math.cos(a), r * math.sin(a))
+
+
+def circle(cx, cy, r, n, start=0.0):
+    return [(cx + p[0], cy + p[1]) for p in (polar(r, start + 360.0 * i / n) for i in range(n))]
+
+
+def ring_segment(r0, r1, a0, a1):
+    return [polar(r0, a0), polar(r1, a0), polar(r1, a1), polar(r0, a1)]
+
+
+def strip(r0, r1, deg, width):
+    """A straight strip along bearing `deg` from radius r0 to r1."""
+    (ux, uy), (px, py) = polar(1, deg), polar(width / 2, deg + 90)
+    return [(ux * r0 + px, uy * r0 + py), (ux * r1 + px, uy * r1 + py), (ux * r1 - px, uy * r1 - py), (ux * r0 - px, uy * r0 - py)]
+
+
+def disc_x(x0, x1, cy, cz, r, n, tex):
+    """A disc (n-gon prism) whose axis runs along x, from x0 to x1."""
+    pts = [(cy + r * math.cos(2 * math.pi * i / n), cz + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+    pts = [(int(round(y)), int(round(z))) for y, z in pts]
+    inside = ((x0 + x1) / 2, cy, cz)
+    faces = [
+        face3((x1, pts[0][0], pts[0][1]), (x1, pts[1][0], pts[1][1]), (x1, pts[2][0], pts[2][1]), inside, tex),
+        face3((x0, pts[0][0], pts[0][1]), (x0, pts[1][0], pts[1][1]), (x0, pts[2][0], pts[2][1]), inside, tex),
+    ]
+    for (ay, az), (by, bz) in zip(pts, pts[1:] + pts[:1]):
+        faces.append(face3((x0, ay, az), (x0, by, bz), (x1, ay, az), inside, tex))
+    return Brush(faces, bounds=((x0, cy - r, cz - r), (x1, cy + r, cz + r)))
+
+
 class Map:
     def __init__(self, worldspawn):
         self.world = dict(worldspawn)
@@ -167,7 +235,8 @@ class Map:
             if "origin" not in e or not (cls.startswith(("item_", "weapon_", "ammo_", "info_player"))):
                 continue
             o = [int(v) for v in e["origin"].split()]
-            lo, hi = ((-15, -15, -24), (15, 15, 32)) if cls.startswith("info_player") else ((-15, -15, -15), (15, 15, 15))
+            # one unit wider than the game's boxes: touching a wall counts
+            lo, hi = ((-16, -16, -24), (16, 16, 32)) if cls.startswith("info_player") else ((-16, -16, -15), (16, 16, 15))
             for b in self.brushes:
                 if b.bounds is None:
                     continue
@@ -437,10 +506,194 @@ def tech():
     return m
 
 
+# ---------------------------------------------------------------------------
+# rq3dm3: Komsomolskaya Square (Nizhny Novgorod), from OpenStreetMap
+#
+# Layout from OSM data (c) OpenStreetMap contributors, ODbL: the round
+# square, a ring road of ~108 m radius around a park, the streets leaving
+# it, the pavilion and canopy in the north of the park, the "Wheelset"
+# memorial, the one-storey buildings around the ring and the high-rises
+# that frame the square. Plan positions are scaled 10 units per metre
+# (about 3.2 times smaller than life) and the outer buildings are pulled
+# in towards the ring; heights use game scale (a storey is 128 units).
+
+STREETS = [0, 48, 105, 140, 225, 250]   # bearings of the streets, degrees
+
+
+def near_street(deg, tol):
+    return any(abs((deg - s + 180) % 360 - 180) < tol for s in STREETS)
+
+
+def komsomolskaya():
+    m = Map({"classname": "worldspawn", "message": "Komsomolskaya Square", "ambient": "12", "_color": "0.9 0.95 1", "gridsize": "128 128 256"})
+    B = 1700            # half size of the playable square
+    PARK = 980          # park kerb radius
+    ROAD = 1170         # outer edge of the ring road
+    G = 8               # height of the park, pavements and plazas
+    grass = "rq3/grass"         # maps/scripts/rq3maps.shader
+    paving = "gothic_wall/streetbricks10"
+    kerb = "base_wall/concrete"
+    asphalt = "rq3/asphalt"
+    m.hull((-B - 64, -B - 64, 0), (B + 64, B + 64, 1600), "skies/pj_dm9sky", asphalt, "skies/pj_dm9sky")
+    obstacles = []
+
+    def solid(b):
+        m.add(b)
+        obstacles.append(b.bounds)
+        return b
+
+    # park: a raised lawn with a paved edge and a circular alley
+    m.add(prism(circle(0, 0, PARK, 48), 0, G, kerb, top=grass))
+    for i in range(48):
+        a0, a1 = i * 7.5, (i + 1) * 7.5
+        m.add(prism(ring_segment(PARK - 40, PARK, a0, a1), G, G + 2, kerb, top=paving))
+        m.add(prism(ring_segment(500, 540, a0, a1), G, G + 2, kerb, top=paving))
+    for deg in STREETS:
+        m.add(prism(strip(540, PARK - 40, deg, 64), G, G + 2, kerb, top=paving))
+    for deg in (70, 200, 320):
+        m.add(prism(strip(200, 500, deg, 48), G, G + 2, kerb, top=paving))
+    # flower mound in the centre
+    for r, z in ((200, 24), (150, 40), (100, 56)):
+        solid(prism(circle(0, 0, r, 16, 11.25), G, z, "organics/dirt", top=grass))
+
+    # plazas and pavements outside the ring, cut by the streets
+    for i in range(60):
+        a0, a1 = i * 6, (i + 1) * 6
+        if near_street((a0 + a1) / 2, 8):
+            continue
+        m.add(prism(ring_segment(ROAD, 2500, a0, a1), 0, G, kerb, top=paving))
+
+    # boundary: a concrete fence inside the sky box
+    for mins, maxs in [((-B, B - 16, 0), (B, B, 128)), ((-B, -B, 0), (B, -B + 16, 128)),
+                       ((B - 16, -B, 0), (B, B, 128)), ((-B, -B, 0), (-B + 16, B, 128))]:
+        m.add(box(mins, maxs, "base_wall/concrete_dark2"))
+
+    def house(x0, y0, x1, y1, height, wall, doors, roof="base_floor/clang_floor", inner_floor="base_floor/tilefloor7"):
+        """A one-storey building with door openings: `doors` maps a side
+        (n, s, e, w) to the door centre along that side."""
+        t, z0, z1 = 16, G, G + height
+        dw, dh = 48, 112
+        def wall_with_door(side, a0, a1, fixed0, fixed1, along_x):
+            c = doors.get(side)
+            spans = [(a0, a1)] if c is None else [(a0, c - dw), (c + dw, a1)]
+            for s0, s1 in spans:
+                mins, maxs = ((s0, fixed0, z0), (s1, fixed1, z1)) if along_x else ((fixed0, s0, z0), (fixed1, s1, z1))
+                m.add(box(mins, maxs, wall))
+            if c is not None:
+                mins, maxs = ((c - dw, fixed0, z0 + dh), (c + dw, fixed1, z1)) if along_x else ((fixed0, c - dw, z0 + dh), (fixed1, c + dw, z1))
+                m.add(box(mins, maxs, wall))
+        wall_with_door("s", x0, x1, y0, y0 + t, True)
+        wall_with_door("n", x0, x1, y1 - t, y1, True)
+        wall_with_door("w", y0 + t, y1 - t, x0, x0 + t, False)
+        wall_with_door("e", y0 + t, y1 - t, x1 - t, x1, False)
+        m.add(box((x0, y0, z1), (x1, y1, z1 + 16), "base_trim/pewter", top=roof))
+        m.add(box((x0 + t, y0 + t, z0), (x1 - t, y1 - t, z0 + 2), "base_trim/pewter", top=inner_floor))
+        obstacles.append(((x0, y0, z0), (x1, y1, z1 + 16)))
+        m.ent("light", ((x0 + x1) // 2, (y0 + y1) // 2, z1 - 24), light=220, _color="1 0.95 0.85")
+        return z1 + 16
+
+    def tower(x0, y0, x1, y1, height, side, top="base_floor/concrete"):
+        solid(box((x0, y0, 0), (x1, y1, height), side, top=top))
+
+    # the pavilion (Komsomolskaya Square 3A) with stairs to its roof and
+    # the long canopy north of it
+    roof = house(0, 620, 256, 780, 128, "base_wall/concrete", {"s": 128, "w": 700})
+    m.stairs_y(264, 360, 484, G, 9, 16, 32, kerb, top=paving)
+    obstacles.append(((264, 452, G), (360, 772, roof)))
+    for x, y in [(48, 800), (208, 800), (48, 896), (208, 896)]:
+        solid(box((x - 8, y - 8, G), (x + 8, y + 8, 176), "base_support/support1_1"))
+    solid(box((32, 790, 176), (224, 910, 192), "base_trim/pewter", top="base_floor/diamond2c"))
+    m.jumppad((-160, 860), 96, G, "sfx/launchpad_diamond;base_trim/pewter", (128, 850, 236), "pad_canopy")
+
+    # the "Wheelset" memorial: a pedestal with rails and a wheel pair
+    MX, MY = 414, 1274
+    solid(box((MX - 114, MY - 44, G), (MX + 114, MY + 44, 56), "gothic_block/blocks15", top="base_wall/concrete"))
+    for x in (MX - 72, MX + 72):
+        m.add(box((x - 10, MY - 44, 56), (x + 10, MY + 44, 64), "base_trim/pewter"))
+    for x in (MX - 82, MX + 70):
+        m.add(disc_x(x, x + 12, MY, 136, 72, 12, "base_wall/metalblack03"))
+    m.add(box((MX - 70, MY - 8, 128), (MX + 70, MY + 8, 144), "base_trim/pewter"))
+
+    # one-storey buildings around the ring
+    taimaut = house(-769, 1124, -545, 1348, 128, "gothic_wall/church_brick3", {"s": -657, "e": 1236})
+    rostics = house(1094, 587, 1382, 843, 128, "base_wall/basewall04", {"w": 715, "s": 1238})
+    house(1111, -749, 1303, -589, 128, "gothic_wall/church_brick3b", {"n": 1207, "w": -669})
+    m.jumppad((-507, 954), 96, 0, "sfx/launchpad_diamond;base_trim/pewter", (-657, 1236, taimaut + 40), "pad_taimaut")
+    m.jumppad((935, 540), 96, 0, "sfx/launchpad_diamond;base_trim/pewter", (1238, 715, rostics + 40), "pad_rostics")
+    # Komsomolskaya 1B (two storeys), the hangar and the memorial plaque
+    tower(-1564, -378, -1308, -26, 288, "base_wall/concrete", top="base_floor/clang_floor")
+    tower(-1341, -726, -1021, -582, 160, "base_wall/metaltech12final")
+    solid(box((-1311, 169, G), (-1263, 193, 120), "gothic_block/blocks15"))
+
+    # high-rises framing the square
+    tower(1250, -1700, 1700, -1250, 1400, "base_wall/atech1_a")     # Bugrov residential complex
+    tower(1450, -1250, 1700, -950, 1400, "base_wall/atech1_a")
+    tower(-1550, -1700, -650, -1450, 560, "base_wall/basewall04")   # KomsoMOLka mall
+    tower(-1700, 1250, -1250, 1700, 960, "base_wall/concrete")      # Michurina St
+    tower(600, 1450, 1300, 1700, 320, "base_wall/bluemetal2")       # Lenta store
+    tower(-1700, -1000, -1580, -560, 640, "base_wall/concrete_dark2")  # Leader office
+    tower(-1700, -540, -1590, 40, 400, "gothic_wall/church_brick3b")
+    tower(-1700, 150, -1560, 1000, 480, "gothic_wall/church_brick3")
+    for x in (-150, 20, 190):
+        tower(x - 60, 1560, x + 60, 1700, 192, "gothic_wall/church_brick3")
+
+    # stylised trees: a trunk and a two-tier crown
+    def tree(x, y, z):
+        b = ((x - 72, y - 72, z), (x + 72, y + 72, z + 224))
+        if any(all(b[0][i] < o[1][i] and b[1][i] > o[0][i] for i in range(2)) for o in obstacles):
+            return
+        solid(box((x - 12, y - 12, z), (x + 12, y + 12, z + 112), "base_support/support1rust"))
+        m.add(prism(circle(x, y, 72, 8, 22.5), z + 112, z + 176, "rq3/foliage"))
+        m.add(prism(circle(x, y, 48, 8, 22.5), z + 176, z + 224, "rq3/foliage"))
+    for deg in range(0, 360, 20):
+        if not near_street(deg, 9) and not 40 <= deg <= 105:
+            tree(*(int(c) for c in polar(760, deg)), G)
+    for deg in (22, 112, 157, 247, 292):
+        tree(*(int(c) for c in polar(380, deg)), G)
+    for deg in range(10, 360, 30):
+        if not near_street(deg, 14):
+            tree(*(int(c) for c in polar(1290, deg)), G)
+
+    # spawns
+    for (x, y, z, a) in [
+        (0, -700, 40, 90), (-700, 0, 40, 0), (700, 0, 40, 180), (-1080, 0, 24, 0), (0, -1080, 24, 90),
+        (-700, 1300, 40, 270), (1150, -400, 32, 160), (900, 1350, 32, 240), (900, -1100, 32, 120), (-1250, 400, 32, 330),
+    ]:
+        m.ent("info_player_deathmatch", (x, y, z), angle=a)
+
+    # weapons and items
+    m.ent("weapon_rocketlauncher", (MX, 1180, 32))
+    m.ent("ammo_rockets", (250, 1200, 32))
+    m.ent("ammo_rockets", (-1096, -1096, 24))
+    m.ent("weapon_railgun", (128, 850, 216))
+    m.ent("ammo_slugs", (60, 650, roof + 24))
+    m.ent("weapon_plasmagun", (-610, 1200, 40))
+    m.ent("ammo_cells", (-720, 1290, 40))
+    m.ent("item_armor_body", (1238, 715, 40))
+    m.ent("item_health", (1150, 650, 40))
+    m.ent("weapon_shotgun", (1207, -669, 40))
+    m.ent("ammo_shells", (1240, -660, 40))
+    m.ent("weapon_lightning", (-1250, -202, 32))
+    m.ent("ammo_lightning", (-1250, -90, 32))
+    m.ent("item_armor_combat", (128, 700, 40))
+    m.ent("item_health_mega", (0, 0, 80))
+    for deg in (0, 90, 180, 270):
+        m.ent("item_health", tuple(int(c) for c in polar(520, deg + 45)) + (40,))
+    for deg in range(0, 360, 60):
+        m.ent("item_armor_shard", tuple(int(c) for c in polar(260, deg + 30)) + (40,))
+    for deg, item in [(105, "item_health_large"), (225, "item_health_large"), (0, "ammo_bullets"), (250, "ammo_shells")]:
+        m.ent(item, tuple(int(c) for c in polar(1500, deg)) + (24,))
+
+    # interior and street lighting
+    m.ent("light", (128, 850, 160), light=200, _color="1 1 0.9")
+    m.ent("light", (MX, MY, 260), light=250, _color="1 0.9 0.7")
+    return m
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "."
     os.makedirs(out, exist_ok=True)
-    for name, build in [("rq3dm1", gothic), ("rq3dm2", tech)]:
+    for name, build in [("rq3dm1", gothic), ("rq3dm2", tech), ("rq3dm3", komsomolskaya)]:
         m = build()
         bad = m.check()
         for line in bad:
