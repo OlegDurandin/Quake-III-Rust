@@ -15,6 +15,8 @@ def summarize(directory):
         '| Демо и размер | C QVM | Rust QVM | Rust штатный | FPS к C | FPS к Rust QVM |',
         '|---|---:|---:|---:|---:|---:|',
     ]
+    before = directory / 'before'
+    comparisons = []
     with (directory / 'shipped.csv').open('w', newline='') as output:
         csv_output = csv.writer(output)
         csv_output.writerow(['demo', 'size', 'engine', 'module', 'metric', 'median', 'min', 'max'])
@@ -41,7 +43,18 @@ def summarize(directory):
                 table.append('| ' + ' | '.join([
                     f'{demo} · {size}', *cells, f'{100*(fps[2]/fps[0]-1):+.1f}%',
                     f'{100*(fps[2]/fps[1]-1):+.1f}%']) + ' |')
+                if (before / 'binary.sha256').is_file():
+                    rows = [json.loads((before / f'shipped-{demo}-{size}-native-Rust-{rep:02d}.json').read_text())
+                            for rep in range(1, 11)]
+                    old_fps, old_low, old_worst = [median(r[m] for r in rows) for m in ('FPS', 'low1', 'worst_ms')]
+                    comparisons.append(
+                        f'| {demo} · {size} | {old_fps:.1f} / {old_low:.1f} / {old_worst:.2f} | '
+                        f'{cells[2]} | {cells[0]} | {100*(fps[2]/old_fps-1):+.1f}% |'
+                    )
     report = 'В ячейках — FPS / 1% low FPS / худший кадр в мс. Все три числа — медианы десяти запусков.\n\n'
+    if comparisons:
+        table += ['', '| Демо и размер | Rust до | Rust после | C | Изменение FPS Rust |',
+                  '|---|---:|---:|---:|---:|', *comparisons]
     (directory / 'shipped.md').write_text(report + '\n'.join(table) + '\n')
 
 

@@ -75,7 +75,6 @@ impl Default for GlBackend {
 pub struct PlatformWindow {
     window: SharedWindow,
     backend: GlBackend,
-    ctx: Option<Box<dyn GlContext>>,
     title: String,
     swap_interval: i32,
     /// The drawable size the context was last told about.
@@ -83,6 +82,8 @@ pub struct PlatformWindow {
     /// The shader gamma pass of the current context (`GLW_InitGamma`);
     /// dropped before the context.
     gamma: Option<crate::gamma::GammaPass>,
+    ctx: Option<Box<dyn GlContext>>,
+    draw_to_back: bool,
 }
 
 impl PlatformWindow {
@@ -93,7 +94,7 @@ impl PlatformWindow {
     }
 
     pub fn with_backend(window: SharedWindow, backend: GlBackend) -> Self {
-        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None }
+        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None, draw_to_back: true }
     }
 
     /// The window shared with the input code.
@@ -260,6 +261,10 @@ impl GlWindow for PlatformWindow {
         self.ctx.as_ref().map_or(std::ptr::null(), |c| c.get_proc_address(name))
     }
 
+    fn set_draw_buffer(&mut self, buffer: u32) {
+        self.draw_to_back = buffer == q3_renderer::qgl::GL_BACK;
+    }
+
     /// `GLimp_EndFrame`.
     fn swap_buffers(&mut self) {
         let (Some(ctx), Some(window)) = (&self.ctx, self.window.get()) else { return };
@@ -270,7 +275,7 @@ impl GlWindow for PlatformWindow {
         }
         // GLW_ApplyGamma
         if let Some(g) = &mut self.gamma {
-            g.apply(s.width as i32, s.height as i32);
+            g.apply(s.width as i32, s.height as i32, self.draw_to_back);
         }
         ctx.swap_buffers();
     }

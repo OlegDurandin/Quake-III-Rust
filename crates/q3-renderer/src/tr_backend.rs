@@ -817,6 +817,7 @@ impl TrRenderer {
 
     /// `RB_DrawBuffer`.
     fn rb_draw_buffer(&mut self, buffer: u32) {
+        self.window.set_draw_buffer(buffer);
         let gl = self.gl();
         // SAFETY: current context.
         unsafe {

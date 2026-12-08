@@ -49,6 +49,9 @@ pub trait GlWindow {
     fn get_proc_address(&self, name: &str) -> *const c_void;
     /// `GLimp_EndFrame`: presents the back buffer.
     fn swap_buffers(&mut self);
+
+    /// Notify the presentation pass which buffer receives the scene.
+    fn set_draw_buffer(&mut self, _buffer: u32) {}
     /// `GLimp_SetGamma`: hardware gamma ramps (256 entries each); false if
     /// not supported (the renderer then brightens the textures instead).
     fn set_gamma(&mut self, _red: &[u16; 256], _green: &[u16; 256], _blue: &[u16; 256]) -> bool {

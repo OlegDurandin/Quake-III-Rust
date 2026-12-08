@@ -28,9 +28,10 @@ def hardware():
         dimensions.append(fn(mode))
     return tuple(dimensions)
 
-def run(engine,case,rep,options,commands,demo=None,spans=False):
+def run(engine,case,rep,options,commands,demo=None,spans=False,baseline=None):
     key=f'{case}-{engine}-{rep:02d}'
-    dest=raw/(key+'.json')
+    directory = raw / 'before' if baseline else raw
+    dest=directory/(key+'.json')
     opts=dict(fs_basepath=base,dedicated=0,vm_ui=2,vm_cgame=2,vm_game=2,sv_pure=0,r_fullscreen=0,r_mode=3,r_gamma=1,r_picmip=1,r_swapInterval=0,s_khz=22,com_introplayed=1,com_maxfps=0,fixedtime=50,net_ip='127.0.0.1',net_port=0,sv_master1='',sv_master2='',cl_motd=0,g_log='',in_mouse=0)
     opts.update(options)
     shipped = case.startswith('shipped-')
@@ -39,7 +40,7 @@ def run(engine,case,rep,options,commands,demo=None,spans=False):
             if key_name not in options:
                 opts.pop(key_name)
     if rep == 1 and (engine == 'C' or shipped):
-        inputs = raw / 'inputs'
+        inputs = directory / 'inputs'
         inputs.mkdir(exist_ok=True)
         (inputs / (case+('-'+engine if shipped else '')+'.json')).write_text(json.dumps(
             {'cvars': opts, 'commands': commands, 'demo': demo, 'seed': 1},
@@ -59,9 +60,9 @@ def run(engine,case,rep,options,commands,demo=None,spans=False):
         (game/'bench.cfg').write_text('\n'.join(commands)+'\n')
         native=(case.startswith('cgame') or case.startswith('server') and options.get('vm_game')==0)
         exe=out/'C-native' if engine=='C' and native else engines[engine]
-        args=['/usr/bin/time','-l',exe]
+        args=['/usr/bin/time','-l',baseline or exe]
         for k,v in opts.items():args.extend(['+set',k,str(v)])
-        log=raw/(key+'.log')
+        log=directory/(key+'.log')
         with log.open('wb') as f:
             kwargs=dict(cwd=base,stderr=sp.STDOUT,env={**os.environ,**({'Q3_BENCH_SPANS':'1'} if spans else {}),**({'Q3_BENCH_LOAD':'1'} if case.startswith('load') else {})})
             if case.startswith('load'):
@@ -136,6 +137,19 @@ def main():
     parser.add_argument('suites',nargs='*',default=['render','load','server','cgame'])
     parser.add_argument('--trials',type=int,default=10)
     args=parser.parse_args()
+    baseline = os.environ.get('Q3_SHIPPED_BASELINE') if 'shipped' in args.suites else None
+    if 'shipped' in args.suites and not baseline and (raw/'before/binary.sha256').exists():
+        raise RuntimeError('Set Q3_SHIPPED_BASELINE to resume this paired run')
+    if baseline:
+        import hashlib
+        baseline = Path(baseline).resolve()
+        directory = raw / 'before'
+        directory.mkdir(exist_ok=True)
+        provenance = directory / 'binary.sha256'
+        digest = hashlib.sha256(baseline.read_bytes()).hexdigest() + '\n'
+        if provenance.exists() and provenance.read_text() != digest:
+            raise RuntimeError('Baseline binary changed; choose a fresh Q3_BENCH_RUN')
+        provenance.write_text(digest)
     retina=hardware()
     env={k:sp.check_output(v,text=True).strip() for k,v in {'macOS':['sw_vers'],'rustc':['rustc','-Vv'],'clang':['clang','--version'],'model':['sysctl','-n','hw.model'],'cpu':['sysctl','-n','machdep.cpu.brand_string'],'power':['pmset','-g','batt']}.items()}
     env.update(retina=list(retina))
@@ -158,9 +172,14 @@ def main():
             for demo in ['four','q3dm6','q3ctf2']:
                 for w,h in [(1280,960),(1920,1080),retina]:
                     for engine,mode,vm in arms:
-                        run(engine,f'shipped-{demo}-{w}x{h}-{mode}',rep,
-                            dict(r_mode=-1,r_customwidth=w//2,r_customheight=h//2,
-                                 timedemo=1,nextdemo='quit',**vm),['demo '+demo],demo)
+                        binaries = [None]
+                        if baseline and mode == 'native':
+                            binaries = [baseline, None] if rep % 2 else [None, baseline]
+                        for before in binaries:
+                            run(engine,f'shipped-{demo}-{w}x{h}-{mode}',rep,
+                                dict(r_mode=-1,r_customwidth=w//2,r_customheight=h//2,
+                                     timedemo=1,nextdemo='quit',**vm),['demo '+demo],demo,
+                                baseline=before)
         if 'render' in args.suites:
             for demo in ['four','q3dm6','q3ctf2']:
                 for w,h in [(1280,960),(1920,1080),retina]:

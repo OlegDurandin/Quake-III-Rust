@@ -669,3 +669,53 @@ PlatformWindow::swap_buffers
 ```
 
 In another windowed Rust swap the driver took a second sampled path: gldPresentFramebufferData → GLDContextRec::flushContext(bool) → _dispatch_semaphore_wait_slow → semaphore_wait_trap. The C trace also reached this semaphore via Cocoa_GL_SwapWindow. The direct CGL experiment bypassed the Objective-C wrapper while retaining the driver path. A single stack sample identifies the call in progress, not the duration of a particular nested call. Client-side sampling does not identify the owner of the reply or semaphore, the compositor's scheduling decision, or the physical scanout phase. Raw trace bundles, signpost and sample XML, frame logs and disposable source variants are under `target/cadence/`.
+
+## GammaPass on the M2 Pro
+
+The control is the compatibility-profile renderer on the Apple M2 Pro, using native baseq3 modules, `four.dm_68`, 1,260 active ticks and swap interval zero. Each cell gives median FPS / 1% low FPS / median worst frame (ms) across ten fresh processes. The low is the reciprocal of the mean of the slowest 13 intervals in each run. Trials alternate variants on AC power. The identity control also changes texture lighting through the overbright setting.
+
+| Implementation | 1280×960 | 3024×1964 |
+|---|---:|---:|
+| Original RGB copy, quad | 673.3 / 162.6 / 14.88 | 494.5 / 119.6 / 16.27 |
+| Scene FBO (rejected on pixel parity) | 702.5 / 187.2 / 13.97 | 670.7 / 137.8 / 15.78 |
+| Drawable blend, original state guard and quad | 700.8 / 184.5 / 14.38 | 673.4 / 137.2 / 17.33 |
+| Drawable blend, selective state, quad | 710.7 / 181.5 / 14.46 | 669.7 / 133.6 / 17.11 |
+| Drawable blend, compiled triangle | 701.5 / 182.0 / 14.20 | 672.8 / 144.9 / 14.65 |
+| Identity ramp, no pass | 709.5 / 192.1 / 14.25 | 675.8 / 139.3 / 15.33 |
+| Final drawable blend, separate white shader | 797.6 / 192.1 / 14.37 | 733.5 / 143.9 / 15.94 |
+| Final paired identity control | 801.5 / 192.2 / 14.48 | 731.8 / 141.9 / 15.19 |
+| Custom gamma 1.3, RGB8 copy | 668.8 / 165.3 / 14.68 | 492.2 / 115.8 / 16.30 |
+| Custom gamma 1.3, RGBA8 copy | 668.8 / 161.9 / 15.00 | 492.9 / 118.3 / 17.24 |
+
+**Pixel parity.** The NSOpenGL presentation probe reads the RGBA back buffer immediately before swap. It compares all four channels at frames 40, 160, 320, 640, 960 and 1200. This sees changes downstream of the ordinary screenshot command. The five configurations use gamma/overbright/intensity of 1/0/1, 1/1/1, 1.3/0/1, 1.3/1/1 and 1.3/1/1.5. To compare two saved macOS binaries produced by the instrumentation in `benchmarks/build.py`, run
+
+```sh
+/usr/bin/python3 benchmarks/gamma_parity.py --before target/gamma/base \
+    --after target/gamma/production --base ../Quake-III-Arena/build \
+    --out target/gamma/production-pixels
+```
+
+**Scene framebuffer.** Drawing the scene into a texture-backed RGBA8 framebuffer and sampling it during presentation changed the hashes at all six checkpoints for all four nonidentity configurations. At frame 40 with default overbright, 113 of 1,228,800 pixels changed, comprising 58 red, 40 green and 50 blue values. The maximum absolute channel difference was 12. Both D32F/S8 and D24/S8 produced the same differing bytes on that frame. BGRA/REV allocation and an sRGB attachment with texture decode disabled also reproduced the original FBO hash. The specific driver rasterization difference remains unresolved. The identity configuration rendered directly to the drawable and matched at all six checkpoints.
+
+**Drawable blend.** For a ramp whose three channels all satisfy `min(255, 2 * input)` for all 256 entries, a white fragment with separate RGB blend factors `DST_COLOR, ONE` and alpha factors `ONE, ZERO` performs the exact lookup in the existing back buffer. The optimization requires eight bits in each color channel. Front-buffer debug rendering keeps the explicit back-buffer source. For the identity ramp the renderer skips presentation work. The GLSL vertex shader consumes clip-space positions, so no matrix stacks or client-array state need to change. A compiled fullscreen triangle uses one display-list call per presentation. The texture and pixel-transfer attribute groups are saved only when sampling the lookup texture.
+
+The production blend uses a dedicated sampler-free program. A uniform branch inside the LUT shader had preserved pixels but triggered an Apple driver warning for an unbound sampler. In the complete paired shipped series the dedicated program delivered 790.3 / 185.8 / 14.37 at 1280×960 and 708.8 / 145.0 / 15.02 on Retina (FPS / 1% low / worst ms). These ten-trial cells use the final shipped harness.
+
+The alternate color-only blit also preserved all 30 presentation captures. With gamma 1.3, the ten-trial RGB copy and RGBA copy results above overlap. A second paired trial of an RGBA copy and drawable-to-FBO blit produced the following results.
+
+| Custom gamma | 1280×960 | 3024×1964 |
+|---|---:|---:|
+| RGBA8 copy | 667.9 / 164.7 / 14.40 | 487.8 / 111.4 / 18.82 |
+| Color framebuffer blit | 668.8 / 162.1 / 14.98 | 493.6 / 117.3 / 17.04 |
+
+**Readback and compatibility.** Ordinary screenshots are queued before presentation and retain the renderer’s existing software gamma correction. The same applies to the screenshot sequence produced by `cl_avidemo`. Three scripted runs switched gamma 1 → 1.3 → 1 and compared all 24 output files with the old binary, including levelshots, named screenshots and the four captured video frames per run. This engine has no separate `r_aviMotionJpeg` encoder. The presentation probe independently checked the displayed RGBA pixels on all 30 cases.
+
+The workspace passed 479 tests. All nine `retail_game_parity` scenarios ran. All 15 demo screenshots matched the former Rust output byte-for-byte, including the existing single different pixel against adjusted C at q3ctf2 frame 160. The JPEG comparison matched all 1,132 inputs, the mixer matched 2,179,642 stereo pairs and patch collisions matched on 36 maps. Clippy had the same warning messages and files as the previous workspace build.
+
+AppKit checks exercised Cyrillic input, mouse click and wheel bindings, mouse capture and release, Cmd+Q, Cmd+Tab, minimization, focus and sound mute. The restart test returned from fullscreen to the original 1280×960 window with gamma enabled. Both a runtime gamma change and context recreation were exercised. The swap-interval test read interval 1 from the current context and measured 119.8 FPS on the 120 Hz display.
+
+In the final two-arm control the standard pass and identity differed by 0.2% in median Retina FPS (733.5 and 731.8). Separate samples before and after the pass found the same GL state in six frames per path, including texture bindings and units, the shader program, blend factors, polygon mode, viewport, masks, read buffer and client-array enables.
+
+**Retina GPU profile.** Metal System Trace recorded all 1,260 ticks of `four` at each gamma setting. The process submitted 2,628 Metal encoders at default gamma and 5,182 at gamma 1.3, counting startup. The OpenGL driver labeled them all `metal.gl`. Instruments uses its own frame numbering, with multiple submissions per timedemo frame. [Default trace](target/gamma/split-default.trace) · [Custom gamma trace](target/gamma/split-custom.trace).
+
+Two separate diagnostic runs sampled every eighth presentation after warmup, yielding 156 samples per path. Median CPU wall time inside `glCopyTexSubImage2D` on the custom path was 65.3 µs. Submitting the triangle took 12.4 µs for the custom lookup and 2.5 µs for the drawable blend. GPU elapsed queries around the triangle gave 0.380 and 0.349 ms respectively. The driver returned zero for every isolated GPU copy query, so the GPU copy duration remains unmeasured. The additional encoders, full-resolution color copy and lookup draw explain why the nonlinear path retains a resolution-dependent cost. CPU call time, GPU intervals and total frame time overlap. [Diagnostic logs](target/gamma).
