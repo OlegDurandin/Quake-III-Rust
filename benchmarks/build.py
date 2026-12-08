@@ -37,6 +37,11 @@ patch(p,'self.cl.clc.time_demo_frames += 1;', 'q3_common::probe::tick(); self.cl
 patch(p,'self.call_cgame(&args)?;\n\n        // we will send','{let _span=q3_common::probe::span("init");self.call_cgame(&args)?;}\n\n        // we will send')
 calls=['CG_R_REGISTERMODEL','CG_R_REGISTERSKIN','CG_R_REGISTERSHADER','CG_R_REGISTERSHADERNOMIP','CG_R_REGISTERFONT','CG_S_REGISTERSOUND']
 patch(p,'let common = match a.num() {','let _scope=matches!(a.num(), '+' | '.join(calls)+').then(|| q3_common::probe::span("resource"));\n        let common = match a.num() {')
+# Confirm the module selected by the factory, even with developer logging disabled.
+for branch, marker in [('return Ok(Some(Module::Native(factory())));', 'native'),
+                       ('Ok(Some(Module::Qvm(Vm::load(K::NAME, &image)?)))', 'qvm')]:
+    patch('q3-client/src/modules.rs', branch,
+          f'eprintln!("PERF module {{}} {marker}", K::NAME);\n        ' + branch)
 patch('q3-server/src/game.rs','(self.sv.time, self.com.milliseconds())','(self.sv.time, 1)')
 base=Path(os.environ.get('Q3_C_BUILD',root/'../Quake-III-Arena/build')).resolve()
 obj=base/'CMakeFiles/quake3.dir'

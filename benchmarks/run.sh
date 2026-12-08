@@ -11,7 +11,9 @@ main() {
     pmset -g batt | grep -q 'AC Power' || { echo 'Connect AC power' >&2; return 1; }
     /usr/bin/python3 benchmarks/provenance.py
     /usr/bin/python3 benchmarks/build.py >"$Q3_BENCH_RUN/build.log" 2>&1
-    /usr/bin/python3 benchmarks/native.py >"$Q3_BENCH_RUN/native.log" 2>&1
+    if [ "$#" -ne 1 ] || [ "$1" != shipped ]; then
+        /usr/bin/python3 benchmarks/native.py >"$Q3_BENCH_RUN/native.log" 2>&1
+    fi
     if [ ! -e "$Q3_BENCH_RUN/processes-at-start.txt" ]; then
         ps -axo pid,pcpu,comm >"$Q3_BENCH_RUN/processes-at-start.txt"
     fi
@@ -19,7 +21,9 @@ main() {
     # Run one foreground workload at a time. An explicit run directory
     # resumes on the same sources, toolchain, display and power supply.
     /usr/bin/python3 benchmarks/measure.py "$@"
-    if [ "$#" -eq 0 ]; then
+    if [ "$#" -eq 1 ] && [ "$1" = shipped ]; then
+        /usr/bin/python3 benchmarks/shipped_report.py
+    elif [ "$#" -eq 0 ]; then
         /usr/bin/python3 benchmarks/run_micro.py
         /usr/bin/python3 benchmarks/report.py
     fi

@@ -33,10 +33,15 @@ def run(engine,case,rep,options,commands,demo=None,spans=False):
     dest=raw/(key+'.json')
     opts=dict(fs_basepath=base,dedicated=0,vm_ui=2,vm_cgame=2,vm_game=2,sv_pure=0,r_fullscreen=0,r_mode=3,r_gamma=1,r_picmip=1,r_swapInterval=0,s_khz=22,com_introplayed=1,com_maxfps=0,fixedtime=50,net_ip='127.0.0.1',net_port=0,sv_master1='',sv_master2='',cl_motd=0,g_log='',in_mouse=0)
     opts.update(options)
-    if rep == 1 and engine == 'C':
+    shipped = case.startswith('shipped-')
+    if shipped:
+        for key_name in ['vm_game', 'vm_cgame', 'vm_ui']:
+            if key_name not in options:
+                opts.pop(key_name)
+    if rep == 1 and (engine == 'C' or shipped):
         inputs = raw / 'inputs'
         inputs.mkdir(exist_ok=True)
-        (inputs / (case+'.json')).write_text(json.dumps(
+        (inputs / (case+('-'+engine if shipped else '')+'.json')).write_text(json.dumps(
             {'cvars': opts, 'commands': commands, 'demo': demo, 'seed': 1},
             default=str, indent=2) + '\n')
     if dest.exists(): return
@@ -49,7 +54,8 @@ def run(engine,case,rep,options,commands,demo=None,spans=False):
         if demo and demo!='four':
             (game/'demos').mkdir()
             shutil.copyfile(fixtures/(demo+'.dm_68'),game/'demos'/(demo+'.dm_68'))
-        for dll in (out/'native').glob('*.dylib'): (game/dll.name).symlink_to(dll)
+        if not shipped:
+            for dll in (out/'native').glob('*.dylib'): (game/dll.name).symlink_to(dll)
         (game/'bench.cfg').write_text('\n'.join(commands)+'\n')
         native=(case.startswith('cgame') or case.startswith('server') and options.get('vm_game')==0)
         exe=out/'C-native' if engine=='C' and native else engines[engine]
@@ -75,7 +81,7 @@ def run(engine,case,rep,options,commands,demo=None,spans=False):
                 if rc:raise RuntimeError((key,rc))
     s=log.read_text(errors='replace')
     result={'engine':engine,'case':case,'trial':rep,'rss_MiB':int(re.search(r'(\d+)\s+maximum resident set size',s)[1])/1048576}
-    if case.startswith('render') or case.startswith('cgame'):
+    if case.startswith(('render','cgame')) or shipped:
         ticks=list(map(int,re.findall(r'^PERF tick (\d+)',s,re.M)))
         if len(ticks)<100 or (demo=='four' and len(ticks)!=1260):raise ValueError((key,len(ticks)))
         ms=[(b-a)/1e6 for a,b in zip(ticks,ticks[1:])]
@@ -83,8 +89,20 @@ def run(engine,case,rep,options,commands,demo=None,spans=False):
         result.update(frames=len(ticks),FPS=1000/stats.mean(ms),low1=low(.01),low01=low(.001),worst_ms=max(ms))
         modes=re.findall(r'MODE:.*?, (\d+) x (\d+)',s)
         result['size']='x'.join(modes[-1])
-        if case.startswith('render') and result['size']!=case.split('-')[2]:raise ValueError((key,result['size']))
-        if case.startswith('render') and 'rendering primitives: single glDrawElements' not in s:raise ValueError(key)
+        if (case.startswith('render') or shipped) and result['size']!=case.split('-')[2]:raise ValueError((key,result['size']))
+        if (case.startswith('render') or shipped) and 'rendering primitives: single glDrawElements' not in s:raise ValueError(key)
+    if shipped:
+        expected = 'native' if case.endswith('-native') else 'qvm'
+        for module in ('ui', 'cgame'):
+            if engine == 'Rust':
+                loaded = re.findall(r'^PERF module '+module+r' (\w+)$',s,re.M)
+            else:
+                loaded = re.findall(r'^Loading vm file vm/'+module+r'\.(qvm)\.',s,re.M)
+            if set(loaded) != {expected}:
+                raise ValueError((key, module, expected, loaded))
+        if len(ticks) != {'four':1260,'q3dm6':357,'q3ctf2':357}[demo]:
+            raise ValueError((key, 'incomplete demo'))
+        result['module'] = expected
     if native and engine=='C':
         dll='qagamearm64.dylib' if case.startswith('server') else 'cgamearm64.dylib'
         if not re.search(r'Sys_LoadDll\([^\n]*'+dll+r'\): succeeded',s):raise ValueError((key,'native module not loaded'))
@@ -130,6 +148,19 @@ def main():
         metadata.write_text(json.dumps(env,indent=2))
     for rep in range(1,args.trials+1):
         order=list(engines) if rep%2 else list(reversed(engines))
+        if 'shipped' in args.suites:
+            arms = [('C','qvm',{}), ('Rust','native',{}), ('Rust','qvm',{'vm_ui':2,'vm_cgame':2})]
+            # Balance position and alternate the direction of the three-way comparison.
+            offset = (rep - 1) % 3
+            arms = arms[offset:] + arms[:offset]
+            if rep % 2 == 0:
+                arms.reverse()
+            for demo in ['four','q3dm6','q3ctf2']:
+                for w,h in [(1280,960),(1920,1080),retina]:
+                    for engine,mode,vm in arms:
+                        run(engine,f'shipped-{demo}-{w}x{h}-{mode}',rep,
+                            dict(r_mode=-1,r_customwidth=w//2,r_customheight=h//2,
+                                 timedemo=1,nextdemo='quit',**vm),['demo '+demo],demo)
         if 'render' in args.suites:
             for demo in ['four','q3dm6','q3ctf2']:
                 for w,h in [(1280,960),(1920,1080),retina]:

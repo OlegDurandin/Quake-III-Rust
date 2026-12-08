@@ -6,7 +6,7 @@ import csv, json, os, re, statistics as st, subprocess as sp
 root=Path(__file__).resolve().parents[1]
 raw=Path(os.environ['Q3_BENCH_RUN'])
 env=json.loads((raw/'environment.json').read_text())
-rows=sorted((json.loads(p.read_text()) for p in raw.glob('*.json') if p.name!='environment.json'),key=lambda r:(r['case'],r['engine'],r['trial']))
+rows=sorted((json.loads(p.read_text()) for p in raw.glob('*.json') if p.name!='environment.json' and not p.name.startswith('shipped-')),key=lambda r:(r['case'],r['engine'],r['trial']))
 groups=defaultdict(list)
 for r in rows:
     if 'game_ms' in r:r['sum_ms']=r['game_ms']+r['bot_ms']
@@ -96,6 +96,12 @@ text=f'''# Quake III Arena на Apple Silicon · C и Rust
 Числа в ячейках — медиана и [минимум–максимум] по независимым процессам. `n` — завершённые и предпринятые запуски. Скрипт сохраняет ошибки отдельно и исключает их из статистики. Peak RSS берётся из `/usr/bin/time -l` как maximum resident set size, байты переведены в МиБ.
 
 {(raw/'conditions.md').read_text().strip() if (raw/'conditions.md').exists() else ''}
+
+## Штатный клиент baseq3
+
+Команда `bash benchmarks/run.sh shipped` запускает отдельную серию на Apple Silicon. Для каждого демо и разрешения сравниваются штатный C, штатный Rust и Rust с принудительными `vm_cgame 2` и `vm_ui 2`. У двух штатных клиентов стенд оставляет `vm_*` без переопределений. Каждый старт получает пустой fs_homepath. Стенд проверяет журнал загрузки обоих модулей, разрешение, способ отправки геометрии и полное число кадров. Режимы чередуются внутри каждого из десяти повторов. Время измеряется между активными кадрами timedemo, включая рендерер и вывод в окно. Графические настройки и фиксированный шаг времени заданы стендом. Термин «штатный» относится к выбору игровых модулей. Для демо локальный сервер не запускается.
+
+В каталоге запуска `shipped.csv` содержит медианы, минимум и максимум FPS, 1% low, 0,1% low, худшего кадра и пикового RSS. `shipped.md` содержит итоговую таблицу. [Результаты штатных клиентов](COMPARISON.md#штатный-клиент-baseq3).
 
 ## Клиент с retail cgame.qvm
 

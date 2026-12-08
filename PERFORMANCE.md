@@ -594,3 +594,7 @@ A separate diagnostic read the back buffer immediately after the gamma pass at s
 На `four` в окне 1280×960 разница FPS с C составила -7.3%, худший кадр Rust — 22.04 мс. Целевые границы составляют −5% и 11 мс.
 
 A follow-up at swap 120 confirmed that both Retina windows had a 1512×982-point view, 3024×1964 backing and viewport, and visible occlusion state 0x2002. The throughput ordering on Retina reversed relative to the historical series. The measurements confirm the dimensions and submission mode, but do not establish why the C baseline changed between dates. With interval zero the only shipping code change forwards the same zero already applied at context creation. The cross-date FPS differences cannot be attributed to that fix.
+
+## Shipped client modules on Apple Silicon
+
+На Apple M2 Pro штатный Rust-клиент показал более высокий средний FPS в **9 из 9** сценариев. На `four` в окне 1280×960 штатные клиенты дали **658.0 FPS у Rust и 483.0 у C**. Тот же Rust-клиент с retail QVM дал 452.4 FPS. На всём наборе замена QVM на встроенные модули внутри Rust изменила FPS на +15.6%…+59.8%. Медиана худшего кадра Rust оказалась меньше C в 1 из 9 сценариев. Подтверждение выбора модулей получено из журналов их загрузки. [Три варианта клиента, все разрешения и методика](COMPARISON.md#штатный-клиент-baseq3).
