@@ -453,3 +453,144 @@ Fat LTO changed median throughput by +1.81% in this control. The workspace defau
 | 10 | `mach_vm_reclaim_try_enter` | 0.7% (1) | `_xzm_xzone_malloc_small_freelist` | 0.2% (2) |
 
 </details>
+
+## macOS presentation and the frame-time tail (M2 Pro)
+
+The C executable used for these measurements builds `code/sdl/sdl_glimp.c`. Its SDL2 compatibility library uses SDL3 Cocoa. The older `code/macosx/macosx_glimp.m` is a source reference only. The table combines source inspection with a query of each live NSOpenGL context on swap 20 of `four`. Sizes in points and pixels are reported separately.
+
+| Setting | C executable | Rust executable | Interpretation or change |
+|---|---|---|---|
+| Double buffer / accelerated / no recovery / backing store | 1 / 1 / 0 / 0 | 1 / 1 / 0 / 0 | Effective pixel format. NSWindow backing-store policy is a separate setting. |
+| Color / alpha / depth / stencil bits | 32 / 8 / 32 / 8 | 32 / 8 / 32 / 8 | Both request 24 depth bits. |
+| Multisample / sample buffers / samples | 0 / 0 / 0 | 0 / 0 / 0 | Same sample coverage. |
+| Allow offline renderers | 1 | 0 | Tested independently. |
+| GL profile / multithreaded engine | Legacy (4096) / off | Legacy (4096) / off | Queried with NSOpenGLPixelFormat and CGLIsEnabled. |
+| Surface opacity / order | 1 / 0 | 1 / 0 | Effective context values. |
+| Swap interval, default | 0 | 0 | Both uncapped. |
+| Swap interval, requested 1 | SDL produces ~120 FPS, NSOpenGL reports 0 | Originally reported 0 and ran uncapped | The renderer calls a trait object. PlatformWindow implemented an inherent setter but inherited the empty trait method. The trait now forwards to the existing platform setter. |
+| High-resolution surface / wantsLayer | yes / no | yes / yes | Both views actually have an _NSOpenGLViewBackingLayer. |
+| Window content / backing / GL viewport | 640×480 pt / 1280×960 / 1280×960 | same | No discrepancy between drawable and viewport. |
+| Windowed style / occlusion | 0x7 / 0x2002 | 0x7 / 0x2002 | Both visible in this sample. Occlusion can change when focus moves. |
+| Desktop fullscreen | style 0x400f, 1512×949 pt / 3024×1898 px | style 0x4009, same dimensions | Both acquire the native fullscreen style bit. These dimensions differ from the 3024×1964 windowed Retina benchmark. |
+| Presentation order | GLW_ApplyGamma, SDL_GL_SwapWindow, Cocoa flushBuffer | GammaPass::apply, NSOpenGLContext.flushBuffer | One presentation per ordinary active frame. |
+| GPU synchronisation | r_finish controls the renderer finish, readback for screenshots/overdraw | same on the timed path | With r_finish 0 the 3D view marks finish handled. Neither trace on the control frame contains a glFinish or glReadPixels. RE_BeginFrame checks glGetError when r_ignoreGLErrors is 0. |
+
+In ioq3, SDL owns the swap interval and GLimp_EndFrame presents the back buffer. Rust runs the game once from winit's about_to_wait with ControlFlow::Poll. WindowEvent delivery handles input. RedrawRequested does not run a second engine frame. SDL's Sys_SendKeyEvents drains SDL_PollEvent. Cocoa's nextEventMatchingMask deadline alone does not measure a stall, since an event may already be available.
+
+### Fence immediately before presentation
+
+A diagnostic hook placed glFinish **after** the gamma draw and immediately before the original flushBuffer. Ten launches per engine and condition, 1,260 ticks per launch. The following medians include hook overhead. Some early launches overlapped background work and variant compilation. Use these numbers to locate the wait and use the uninstrumented full series for engine comparisons.
+
+| four, 1280×960 | FPS | 1% low FPS | Worst ms | Frames above 12 ms with a single measured swap | Median glFinish / flushBuffer in those frames (ms) |
+|---|---:|---:|---:|---:|---:|
+| C, ordinary swap | 500.3 | 154.8 | 9.49 | 8 | — / 13.98 |
+| C, finish first | 396.3 | 143.9 | 8.74 | 8 | 4.92 / 2.48 |
+| Rust, ordinary swap | 444.7 | 135.4 | 17.58 | 15 | — / 14.68 |
+| Rust, finish first | 365.1 | 131.8 | 15.79 | 11 | 0.80 / 13.89 |
+
+On Rust, the median slow-frame swap still took 13.89 ms after the GPU completed all earlier GL commands. This localizes that delay to presentation, including driver queue admission, drawable availability and compositor scheduling. The experiment cannot allocate the residual among those three. An unconditional finish also reduced throughput in both engines. Raw logs are in `target/present/{window,finish}-{C,Rust}-*.log`.
+
+### Isolated pixel-format and view trials
+
+Ten uncapped launches per binary, rotating launch order, fresh home directory, same display and demo. “Higher FPS” counts paired repetitions versus the original binary. These test binaries were built in disposable source copies.
+
+| Variant | FPS | 1% low FPS | Worst ms | Higher FPS / 10 |
+|---|---:|---:|---:|---:|
+| Original | 458.2 | 139.6 | 15.60 | — |
+| wantsLayer = false | 458.6 | 144.4 | 15.12 | 4 |
+| AllowOfflineRenderers | 461.1 | 138.8 | 15.88 | 6 |
+| Both changes | 461.1 | 140.9 | 15.75 | 7 |
+| Fat LTO + one codegen unit | 461.3 | 141.8 | 15.53 | 7 |
+
+The layer change raised 1% low in eight pairs, while the worst frame improved in six and FPS improved in four. The offline-renderer flag produced a 0.6% median FPS increase alongside a worse median maximum. Neither isolated window change resolved the stall. Shipping pixel-format and view settings retain their original values. Clean release builds for the comparison took 45.45 s (workspace profile) and 50.75 s (fat LTO + one codegen unit), one build each during diagnostic activity.
+
+A source-level difference outside these runs is front-buffer debugging. C skips the final swap for r_drawBuffer GL_FRONT. Rust calls window.swap_buffers at the end of RB_SwapBuffers. All reported comparisons use GL_BACK.
+
+### Paired Time Profiler captures
+
+Each engine ran the same 1,260-tick four timedemo with retail cgame.qvm, windowed 1280×960 and vsync off. The table ranks differences in sampled main-thread **self** CPU time. The interval starts at the first sample in world/view rendering and ends at the last (2.463 s C, 2.707 s Rust). Each column divides captured CPU time by 1,260. A zero is zero observed leaf samples. Inlining can move samples to a caller. The unresolved program-counter row pools unsymbolicated leaves. Waiting off CPU is outside this table. Raw traces and exported XML are in `target/present/{C,Rust}.{trace,xml}`.
+
+| Main-thread leaf | C µs/frame | Rust µs/frame | Rust − C |
+|---|---:|---:|---:|
+| `VM interpreter` | 384.9 | 491.3 | +106.3 |
+| `S_PaintChannels` | 22.2 | 0.0 | -22.2 |
+| `<q3_renderer::TrRenderer>::rb_surface` | 0.0 | 12.7 | +12.7 |
+| `iokit_user_client_trap` | 101.6 | 113.5 | +11.9 |
+| `RB_StageIteratorGeneric` | 17.5 | 6.3 | -11.1 |
+| `CM_TracePointThroughPatchCollide` | 9.5 | 0.0 | -9.5 |
+| `_xzm_free` | 0.0 | 9.5 | +9.5 |
+| `RB_SurfaceMesh` | 9.5 | 0.0 | -9.5 |
+| `q3_renderer::tr_surface::lerp_mesh_vertexes` | 0.0 | 8.7 | +8.7 |
+| `__CFRunLoopDoTimer` | 0.0 | 7.9 | +7.9 |
+| `ProjectDlightTexture` | 4.8 | 11.9 | +7.1 |
+| `Unresolved program counter` | 32.5 | 39.7 | +7.1 |
+| `q3_sound::mix::paint_channel` | 0.0 | 6.3 | +6.3 |
+| `_platform_memset` | 1.6 | 7.9 | +6.3 |
+| `<q3_renderer::TrRenderer>::compute_colors` | 0.0 | 6.3 | +6.3 |
+| `qsortFast` | 15.1 | 8.7 | -6.3 |
+| `<q3_renderer::TrRenderer>::compute_tex_coords` | 0.0 | 5.6 | +5.6 |
+| `CL_CgameSystemCalls` | 5.6 | 0.0 | -5.6 |
+| `BoxOnPlaneSide` | 5.6 | 0.0 | -5.6 |
+| `CM_TraceThroughBrush` | 5.6 | 0.0 | -5.6 |
+
+The largest matched difference was the retail bytecode interpreter, about 106 µs per frame. This sample measures the interpreter as a whole. It does not isolate a particular opcode or bounds check.
+
+### Window, fullscreen and swap interval
+
+| Mode on four | C FPS / worst ms | Rust FPS / worst ms |
+|---|---:|---:|
+| Window, interval 0 | 500.27 / 9.49 | 444.72 / 17.58 |
+| Window, interval 1 | 119.97 / 13.02 | 119.83 / 21.57 |
+| Desktop fullscreen, interval 0 | 276.47 / 19.70 | 261.07 / 36.73 |
+| Desktop fullscreen, interval 1 | 114.30 / 232.20 | 119.87 / 18.36 |
+
+Instrumented runs. Windowed interval 0 and corrected Rust windowed interval 1 are ten-run medians. Each other entry is one diagnostic launch, including the 232 ms C maximum. The fullscreen drawable is larger. Before the trait forwarding fix, requesting interval 1 in the Rust window yielded interval 0 at the driver and 299.76 FPS in the single diagnostic launch. Afterward the driver reports 1. SDL achieves comparable average refresh pacing with an effective driver interval of 0. Reporting the interval and achieved rate separately avoids equating the different pacing mechanisms.
+
+Workspace checks passed 479 tests, including the new renderer-to-platform interval regression. Clippy had the same 160 warning locations and messages as the previous workspace/all-targets run. All nine retail_game_parity scenarios retained their expected outcomes. All 15 Rust screenshots matched their previous TGA files byte for byte. Against the adjusted C reference, q3ctf2 frame 160 retained one differing pixel and the other 14 frames matched. All 1,132 JPEG images, 2,179,642 stereo pairs and patch-collision results on all 36 maps matched their controls.
+
+Other renderer leaves in the same captures (C / Rust µs per demo frame) included R_AddWorldSurfaces 4.8 / 5.6, R_RecursiveWorldNode 15.9 / 10.3, qsortFast 15.1 / 8.7 and RB_EndSurface 1.6 / 0.8. No sample landed directly in R_SortDrawSurfs in either engine. Symbol-level self time excludes its sorting callees.
+
+### Window regression checks
+
+The live window used Retina scale 2. A scripted vid_restart to fullscreen and back produced screenshots at 1280×960 → 3024×1898 → 1280×960, with the shader gamma pass initialized each time. AppKit minimization muted audio and made the mouse inactive. On restore the game reacquired input. Wheel and click events reached game bindings with grabbing enabled. Disabling in_mouse suppressed the scripted click until re-enabled. Cmd+Q, the Quit menu item and the window close button each reached CL_Shutdown and RE_Shutdown. These checks use delivered AppKit events, not physical input devices.
+
+### Fat LTO across the six display/demo combinations
+
+Both binaries were built from the same corrected source. Ten repetitions alternated their order within each pair. The cells show median FPS / 1% low FPS / worst frame ms. Raw trials are in `target/present/matrix/{interval,lto}`.
+
+| Демо и размер | Release | Fat LTO, CGU 1 | Δ FPS |
+|---|---:|---:|---:|
+| four-1280x960 | 458.7 / 128.0 / 15.39 | 463.7 / 127.0 / 15.67 | +1.08% |
+| four-3024x1964 | 327.4 / 90.7 / 18.08 | 327.2 / 98.8 / 17.12 | -0.05% |
+| q3ctf2-1280x960 | 446.0 / 93.7 / 16.24 | 452.7 / 95.8 / 15.77 | +1.52% |
+| q3ctf2-3024x1964 | 317.1 / 63.8 / 19.02 | 320.6 / 68.8 / 18.18 | +1.09% |
+| q3dm6-1280x960 | 593.8 / 94.0 / 15.60 | 596.5 / 96.5 / 15.99 | +0.45% |
+| q3dm6-3024x1964 | 450.7 / 78.6 / 17.04 | 458.8 / 74.9 / 18.50 | +1.79% |
+
+
+The FPS change ranged from −0.05% to +1.79%. At four 1280×960 the 1% low decreased and the worst frame increased. The worst frame also increased at both q3dm6 resolutions. The release profile retains its original settings.
+
+### AppKit event dispatch
+
+In one 1,259-interval windowed capture SDL called nextEventMatchingMask 7,435 times (5.91/frame), with no dequeued events. Median / p99 / maximum time per frame in that method was 19.5 / 39.3 / 57.8 µs. Rust recorded 11 returned calls and 11 dequeued events. The base and concrete content-view drawRect hooks both recorded zero calls during the active intervals on each engine. setNeedsDisplay(true) was observed four times on Rust, zero on C. Neither recorded displayIfNeeded there.
+
+Winit's AppKit queue calls used future deadlines in the default run-loop mode. Measuring elapsed time around such a call overcounts input processing: a second probe recorded one call entering on swap 42 and returning on swap 1,295, with 1,253 swaps executed inside that call. Winit's poll-mode run-loop observer continues advancing frames during the call. These results rule out a compulsory blocking input wait or a repeated drawRect for each frame in this capture; an occasional AppKit scheduling delay remains possible.
+
+A separate diagnostic read the back buffer immediately after the gamma pass at swap 121 on four. Mean RGB intensity on the 0–255 scale was 49.31 with gamma 1 and overbright 0, 54.61 with gamma 1 and overbright 1, and 94.34 with gamma 1.4 and overbright 1. These diagnostic readbacks were excluded from the timing series.
+
+### Final uninstrumented engine series
+
+В ячейках указаны FPS / 1% low FPS / худший кадр в мс. Каждый показатель — медиана десяти отдельных запусков с retail cgame.qvm и интервалом 0. Худший кадр — медиана максимумов за запуск.
+
+| Демо и размер | Rust, было | Rust, стало | C, текущая серия | Разница FPS с C |
+|---|---:|---:|---:|---:|
+| four-1280x960 | 459.2 / 136.3 / 15.97 | 451.9 / 108.4 / 22.04 | 487.7 / 155.5 / 8.83 | -7.3% |
+| four-3024x1964 | 322.3 / 111.3 / 18.92 | 318.3 / 86.3 / 22.14 | 280.4 / 131.8 / 11.95 | +13.5% |
+| q3ctf2-1280x960 | 446.7 / 98.1 / 16.59 | 447.4 / 92.4 / 15.77 | 488.3 / 123.4 / 11.74 | -8.4% |
+| q3ctf2-3024x1964 | 307.7 / 81.6 / 19.70 | 317.7 / 69.5 / 18.74 | 271.1 / 107.7 / 12.28 | +17.2% |
+| q3dm6-1280x960 | 586.1 / 89.2 / 16.77 | 594.0 / 94.2 / 16.10 | 614.1 / 129.5 / 16.47 | -3.3% |
+| q3dm6-3024x1964 | 368.9 / 78.0 / 19.68 | 449.2 / 66.6 / 17.86 | 333.6 / 112.2 / 15.92 | +34.6% |
+
+На `four` в окне 1280×960 разница FPS с C составила -7.3%, худший кадр Rust — 22.04 мс. Целевые границы составляют −5% и 11 мс.
+
+A follow-up at swap 120 confirmed that both Retina windows had a 1512×982-point view, 3024×1964 backing and viewport, and visible occlusion state 0x2002. The throughput ordering on Retina reversed relative to the historical series. The measurements confirm the dimensions and submission mode, but do not establish why the C baseline changed between dates. With interval zero the only shipping code change forwards the same zero already applied at context creation. The cross-date FPS differences cannot be attributed to that fix.

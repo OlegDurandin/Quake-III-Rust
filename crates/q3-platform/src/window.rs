@@ -188,6 +188,11 @@ fn apply_mode(window: &Window, mode: &VideoMode) {
 }
 
 impl GlWindow for PlatformWindow {
+    /// `GLimp_EndFrame`: forward renderer interval changes to the platform context.
+    fn set_swap_interval(&mut self, interval: i32) {
+        PlatformWindow::set_swap_interval(self, interval);
+    }
+
     /// `GLimp_Init` / `GLimp_SetMode`.
     fn set_mode(&mut self, mode: VideoMode) -> Option<ContextInfo> {
         if self.ctx.is_some()
@@ -282,5 +287,18 @@ impl GlWindow for PlatformWindow {
                 w.set_fullscreen(None);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renderer_interval_is_retained_until_context_creation() {
+        let mut platform = PlatformWindow::new(SharedWindow::default());
+        let renderer_window: &mut dyn GlWindow = &mut platform;
+        renderer_window.set_swap_interval(1);
+        assert_eq!(platform.swap_interval, 1);
     }
 }
