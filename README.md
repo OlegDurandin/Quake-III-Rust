@@ -13,6 +13,53 @@ function each piece comes from. Bug and security fixes from
 No game data is included. To play or run the data-dependent tests you need the
 retail `baseq3` paks (`pak0.pk3` … `pak8.pk3`) from your own copy of the game.
 
+## Why Rust
+
+The C engine is 1999 code. It has fixed-size pools, unchecked `strcpy` and
+`memcpy`, and network input parsed straight into raw buffers. ioquake3 has
+spent two decades patching it. A port to Rust keeps the game and the retail
+protocol bit-compatible and removes whole classes of bugs instead of chasing
+them one by one:
+
+- **Memory safety.** We confirmed 219 defects of the C original in 212
+  functions, all fixed in the port. 64 are out-of-bounds accesses, 18 are
+  reads of uninitialized data and 4 are hangs. 16 can be reached from network
+  input. During benchmarking, macOS aborted the native C server in
+  `EasyClientName` on an overlapping `strcpy`. See [SAFETY.md](SAFETY.md).
+- **Native game modules without the sandbox cost.** The C engine on Apple
+  Silicon runs `qagame`, `cgame` and `ui` as interpreted QVM bytecode; 1.32
+  has no arm64 JIT. Our own game modules are safe Rust, so they run natively
+  by default. Third-party mods still run as sandboxed QVMs.
+- **No hard-coded limits where they hurt.** With 32 bots the Rust server
+  finished 30 of 30 runs. The C engine, native and QVM, exhausted the 256 KiB
+  game pool in all 90 attempts.
+- **Same behaviour.** Game state matches the retail QVM bit for bit (except
+  for documented ioquake3 fixes). The sound mixer and 14 of 15 reference demo
+  frames are bit-exact against the C build.
+
+### Results (Apple M2 Pro, shipped configuration)
+
+| | C 1.32 (retail QVMs) | Rust (native modules) |
+|---|---:|---:|
+| `four` demo, 1280×960 | 506 FPS | **790 FPS** (+56%) |
+| `four` demo, 3024×1964 Retina | 364 FPS | **709 FPS** (+95%) |
+| All 9 demo × resolution scenarios | — | **+14% … +95% FPS** |
+| Server frame, q3dm17, 8 bots | 0.752 ms | **0.224 ms** (3.4× less CPU) |
+| Map load to first frame | 1.00 | 0.87–0.91 |
+
+What is still behind C:
+
+- The worst single frame at low resolutions: about 14 ms against 7 ms.
+  The time is spent in the macOS window server during buffer swap.
+- 1% low FPS on two of the three demos at 1280×960 and 1920×1080.
+- Client memory use: 1.09–1.33× the RSS of C.
+- Native C modules (a build retail players never had) still use less CPU per
+  server frame than native Rust.
+
+Full comparison: **[COMPARISON.md](COMPARISON.md)** (in Russian).
+Methodology and raw numbers: [BENCHMARKS.md](BENCHMARKS.md) and
+[PERFORMANCE.md](PERFORMANCE.md). Reproduce with `bash benchmarks/run.sh`.
+
 ## Status
 
 Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
@@ -29,7 +76,7 @@ Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
 | ✅ | `q3-client` — client: connection, snapshots, input, console, cgame / ui VM interfaces, RoQ cinematics (headless until the renderer) |
 | ✅ | `q3-renderer` + `q3-platform` — OpenGL renderer and window/input: the game runs in a window |
 | ✅ | `q3-sound` — sound mixer (spatialized channels, looping sounds, music) with cpal output |
-| ✅ | `q3-game` + `q3-cgame` + `q3-ui` — game logic, client game and menus in Rust (bots included); all three run natively with `vm_game 0 vm_cgame 0 vm_ui 0` |
+| ✅ | `q3-game` + `q3-cgame` + `q3-ui` — game logic, client game and menus in Rust (bots included); all three run natively by default (`vm_game`/`vm_cgame`/`vm_ui` 1 or 2 = QVM) |
 
 ## Building
 
