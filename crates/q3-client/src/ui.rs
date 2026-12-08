@@ -863,7 +863,7 @@ impl ClCtx<'_> {
             UI_VERIFY_CDKEY => {
                 let key = str_arg(vm, i(1))?;
                 let checksum = if i(2) == 0 { None } else { Some(str_arg(vm, i(2))?) };
-                ClCtx::cd_key_validate(&key, checksum.as_deref()) as i32
+                ClCtx::ui_verify_cd_key(&key, checksum.as_deref()) as i32
             }
             n => q3_common::drop_error!("Bad UI system trap: {n}"),
         })

@@ -2535,6 +2535,15 @@ impl ClCtx<'_> {
         status.pending = true;
     }
 
+    /// `UI_VERIFY_CDKEY` as the ui sees it: always valid, as in ioquake3's
+    /// `STANDALONE` build of `CL_CDKeyValidate`. id's authorize server is
+    /// gone, so the key checks nothing; without this the main menu opens
+    /// the CD key prompt until any key (even an empty one) is accepted.
+    /// [`Self::cd_key_validate`] keeps the retail format check.
+    pub fn ui_verify_cd_key(_key: &str, _checksum: Option<&str>) -> bool {
+        true
+    }
+
     /// `CL_CDKeyValidate`.
     pub fn cd_key_validate(key: &str, checksum: Option<&str>) -> bool {
         if key.len() != CDKEY_LEN {

@@ -751,7 +751,7 @@ impl UiImport for UiImports<'_, '_> {
         Ok(())
     }
     fn verify_cd_key(&mut self, key: &str, checksum: Option<&str>) -> bool {
-        ClCtx::cd_key_validate(key, checksum)
+        ClCtx::ui_verify_cd_key(key, checksum)
     }
     fn set_pb_cl_status(&mut self, _status: i32) {}
 }
