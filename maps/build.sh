@@ -37,6 +37,10 @@ fi
 cp maps/scripts/rq3maps.shader "$work/scripts/"
 grep -qx rq3maps "$work/scripts/shaderlist.txt" || echo rq3maps >>"$work/scripts/shaderlist.txt"
 
+# our own textures (generated, so nothing binary in the repo)
+/usr/bin/python3 -I maps/tools/facade.py "$work/textures/rq3"
+mkdir -p "$root/target/maps/out/baseq3/textures/rq3"
+cp "$work/textures/rq3/facade.tga" "$root/target/maps/out/baseq3/textures/rq3/"
 /usr/bin/python3 -I maps/mapgen.py "$work/maps"
 cd "$work/maps"
 for m in rq3dm1 rq3dm2 rq3dm3; do
@@ -52,6 +56,6 @@ done
 # a pak for the game directory: maps, bot navigation and the menu entry
 pk3=$root/target/maps/out/baseq3/zz-rq3maps.pk3
 rm -f "$pk3"
-(cd "$root/target/maps/out/baseq3" && zip -qr "$pk3" maps)
+(cd "$root/target/maps/out/baseq3" && zip -qr "$pk3" maps textures)
 (cd "$root/maps" && zip -qr "$pk3" scripts/rq3maps.arena scripts/rq3maps.shader)
 echo "$pk3"

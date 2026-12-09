@@ -9,7 +9,7 @@ stored here.
 |---|---|---|
 | `rq3dm1` | Ashen Cloister | Gothic. A cloister open to a red sky, ringed by a balcony on stone piers. It has two staircases and two jump pads, and an altar with the rocket launcher between four tall pillars. |
 | `rq3dm2` | Coolant Works | Tech base. Three bays split by bulkheads, with catwalks along both long walls and ramps up to them. A reactor platform is reached by jump pads, and a teleporter leads from the west bay to the south catwalk. |
-| `rq3dm3` | Komsomolskaya Square | Laid out from OpenStreetMap data for Komsomolskaya Square, Nizhny Novgorod. It has the ring road around a park with a circular alley, the pavilion and canopy, the "Wheelset" memorial, the one-storey buildings around the ring and the surrounding high-rises. Plan positions are scaled about 3.2× down. Heights use game scale. |
+| `rq3dm3` | Komsomolskaya Square | Built from OpenStreetMap data for Komsomolskaya Square, Nizhny Novgorod, at true scale (20 units per metre, about 320 × 320 m of play area). Building footprints, storeys and roofs come from the map data. So do the roads with their lane markings, zebra crossings, the tram tracks, kerbs, fences, lawns, woods, street lamps, traffic lights and stops. The "Wheelset" memorial stands at its real spot. Five buildings around the square can be entered, and the canopy roof is reached by a jump pad. Outside the fence stands the city for about 700 m around, with real footprints and storey counts: the blocks of flats, the 25-storey towers, the streets and the woods. Trees and cars are stylised. |
 
 The maps are for FFA or duel with 2–6 players and have AAS navigation for
 bots.
@@ -26,8 +26,24 @@ You need the retail paks in `../Quake-III-Arena/build/baseq3`, or set
 extracted under `target/maps`.
 
 The output is `target/maps/out/baseq3/zz-rq3maps.pk3`. Put it in your
-`baseq3` and start a map with `map rq3dm1` or `map rq3dm2`.
+`baseq3` and pick a map in Skirmish or Start Server, or use `map rq3dm1`… `map rq3dm3`
+in the console.
 
+- `komsomolskaya.py` turns the cached OpenStreetMap extracts into rq3dm3:
+  `osm/komsomolskaya.json` for the square (±230 m, every tag) and
+  `osm/komsomolskaya-skyline.json` for the city around it (±700 m:
+  buildings, streets, woods and parks). Decoration is detail brushes, so
+  vis stays fast. Past the fence the surfaces use the `rq3f/` shaders,
+  which have no lightmap, and each far building is one brush with the
+  window texture from `tools/facade.py`. That texture is ours and is
+  generated at build time.
+- Light time in rq3dm3 depends on what the tracer sees. Almost everything
+  is detail, so one open leaf holds every surface, and each ray tests all
+  of them. Flat ground shaders and the far city are `surfaceparm trans`
+  (no shadow), and the sky (`rq3/sky`) has a sun but no surface light. A
+  sky box that big would otherwise turn into thousands of area lights,
+  and the light would take hours instead of minutes. q3map runs on every
+  core (see `tools/build-tools.sh`).
 - `mapgen.py` builds the brushes and entities. It refuses to write a map
   where a spawn point or item starts inside a brush.
 - `tools/build-tools.sh` builds q3map and bspc for 64-bit macOS. It lists
@@ -42,4 +58,6 @@ rq3dm3 map data © OpenStreetMap contributors, available under the Open
 Database License (ODbL), https://www.openstreetmap.org/copyright.
 
 `scripts/rq3maps.shader` holds our own shaders. They tint retail images: green
-grass and foliage, and asphalt.
+grass and foliage, asphalt, pavement, road markings, facade panels, glass,
+bark, car paint, rails and signals, plus the lightmap-free `rq3f/` set
+for the far city.
