@@ -1363,6 +1363,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "q3-map"
+version = "0.1.0"
+dependencies = [
+ "jpeg-decoder",
+ "q3-common",
+ "q3-shared",
+]
+
+[[package]]
 name = "q3-platform"
 version = "0.1.0"
 dependencies = [
