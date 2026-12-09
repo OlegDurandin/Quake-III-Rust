@@ -21,7 +21,6 @@ q3-sound = { path = "crates/q3-sound" }
 q3-cgame = { path = "crates/q3-cgame" }
 q3-ui = { path = "crates/q3-ui" }
 q3-bg = { path = "crates/q3-bg" }
-q3-map = { path = "crates/q3-map" }
 miniz_oxide = "0.9"
 jpeg-decoder = { version = "0.3", default-features = false }
 winit = "0.30"

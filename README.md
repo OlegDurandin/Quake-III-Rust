@@ -77,6 +77,7 @@ Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
 | ✅ | `q3-renderer` + `q3-platform` — OpenGL renderer and window/input: the game runs in a window |
 | ✅ | `q3-sound` — sound mixer (spatialized channels, looping sounds, music) with cpal output |
 | ✅ | `q3-game` + `q3-cgame` + `q3-ui` — game logic, client game and menus in Rust (bots included); all three run natively by default (`vm_game`/`vm_cgame`/`vm_ui` 1 or 2 = QVM) |
+| ✅ | `q3-map` — map compiler: `q3map` (BSP, vis, light) and `bspc` (bot AAS), output byte-identical to the C tools |
 
 ## Building
 
@@ -94,6 +95,16 @@ cargo run -p q3-common --example fsinfo -- /path/to/quake3
 cargo run -p q3-vm --example qagame_smoke -- /path/to/quake3
 # connect to a real Quake 3 server (protocol 68), fetch the gamestate, disconnect
 cargo run -p q3-common --example q3probe -- 127.0.0.1:27960
+```
+
+### Compiling maps
+
+`tools/map/compile-map.sh` compiles a `.map` with the Rust `q3map` and
+`bspc`, producing `.bsp` and `.aas`. It needs the retail paks for their
+shaders and textures. See [tools/map/README.md](tools/map/README.md).
+
+```sh
+bash tools/map/compile-map.sh mymap.map
 ```
 
 ## Running
