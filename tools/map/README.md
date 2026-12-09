@@ -159,18 +159,18 @@ Times on an Apple M2 Pro with 12 cores, macOS:
 
 | Stage | C, s | Rust, s | Speed-up | C peak, MiB | Rust peak, MiB | Output |
 |-------|-----:|--------:|---------:|------------:|---------------:|--------|
-| bsp | 4.0 | 3.8 | 1.05× | 110 | 171 | identical |
-| vis | 10.0 | 20.3 | 0.49× | 62 | 86 | identical |
-| light -extra | 240.6 | 61.8 | 3.89× | 52 | 99 | identical |
-| bspc -bsp2aas | 29.0 | 22.7 | 1.28× | 169 | 118 | identical |
-| **Total** | **283.6** | **108.6** | **2.6×** | | | |
+| bsp | 4.0 | 4.3 | 0.93× | 127 | 176 | identical |
+| vis | 9.7 | 9.6 | 1.01× | 62 | 78 | identical |
+| light -extra | 243.2 | 64.6 | 3.76× | 52 | 94 | identical |
+| bspc -bsp2aas | 29.4 | 22.4 | 1.31× | 157 | 129 | identical |
+| **Total** | **286.3** | **100.9** | **2.84×** | | | |
 
-- **Light** is where the time goes. The Rust tracer runs 3.9× faster on
+- **Light** is where the time goes. The Rust tracer runs 3.8× faster on
   the same algorithm and gives the same lightmaps.
-- **Vis** is 2× slower. It reproduces the serial C pass order, so its
-  output is the same on every run. Multi-threaded C vis is not: on rq3dm2
-  two runs can write different visibility, and every later stage differs
-  with it.
+- **Vis** fell from 20.3 to 9.6 s on rq3dm3. Reusing winding and flow
+  buffers preserves the serial C portal order. Rust produces the same BSP
+  at 1, 2, 4, 8 and 12 threads on rq3dm1–3. Concurrent C runs can differ on rq3dm2.
+  [Thread scaling and wait measurements](../../crates/q3-map/src/light/PARITY.md#full-vis-profile).
 - **Small maps** (rq3dm1, rq3dm2) compile in under 2 s with either tool.
   There the difference is noise, except for bspc memory: 10 MiB against
   78 MiB.

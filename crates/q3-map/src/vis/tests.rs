@@ -113,7 +113,26 @@ fn generated_map_pvs_matches_c() {
             let mut cflags = vec!["-vis", "-threads", "1"];
             cflags.extend(&mode);
             f.c(&cflags, "c.bsp");
-            f.rust(main, &mode, "rust.bsp");
+            if mode.is_empty() {
+                let reference = std::fs::read(f.maps.join("c.bsp")).unwrap();
+                // The thread sweep runs on the small maps; rq3dm3 takes
+                // minutes per debug-build pass, so it checks all cores once.
+                let (sweep, runs): (&[&str], _) = if map == "rq3dm3" {
+                    (&["12"], 1)
+                } else {
+                    (&["1", "2", "4", "8", "12"], 2)
+                };
+                for &threads in sweep {
+                    for run in 1..=runs {
+                        f.copy("input.bsp", "rust.bsp");
+                        f.rust(main, &["-threads", threads, "-saveprt"], "rust.bsp");
+                        let actual = std::fs::read(f.maps.join("rust.bsp")).unwrap();
+                        assert!(reference == actual, "{map}, {threads} threads, run {run}");
+                    }
+                }
+            } else {
+                f.rust(main, &mode, "rust.bsp");
+            }
             let c = f.read("c.bsp");
             let r = f.read("rust.bsp");
             assert!(c.visibility == r.visibility, "{map} {mode:?} PVS mismatch");

@@ -26,6 +26,47 @@ Rust uses all cores by default. On rq3dm2 two all-core C full-vis runs differed 
 
 The test compares the whole visibility lump, loads each BSP into a separate q3-common ClipMap, and compares 8,192 deterministic random cluster-pair queries per map and mode. rq3dm1 also exercises leaf merging, portal-only flow, passage-only flow and unsorted traversal.
 
+Full vis also compares the **entire BSP** against a fresh serial C reference, twice at each of 1, 2, 4, 8 and 12 threads on all three maps. Every run starts with the same pre-vis BSP and PRT.
+
+| Map | Serial C BSP SHA-256 prefix after full vis |
+|---|---|
+| rq3dm1 | `dfff64b5d674ce49` |
+| rq3dm2 | `eb67bf4d366e8ee0` |
+| rq3dm3 | `736e8aad489a7e79` |
+
+These prefixes identify the measured fixtures. The regression test compares all bytes to its local C output.
+
+```sh
+cargo test --release -p q3-map --lib vis::tests::generated_map_pvs_matches_c -- --nocapture
+```
+
+### Full-vis profile
+
+On the 12-core M2 Pro, the original CPU sample put winding clipping and heap allocation on the hot path. The table shows two instrumented release runs on rq3dm3. Worker time is summed across portal jobs. A timer around an unresolved `OnceLock::wait` measures elapsed time until it returns. The non-wait column is the difference and includes time spent descheduled. Flow wall time excludes flood, passage creation and BSP I/O.
+
+| Rust implementation | Flow wall, s | Aggregate worker time, s | Waiting, s | Outside waits, s |
+|---|---:|---:|---:|---:|
+| Before | 17.68 | 210.52 | 24.78 | 185.74 |
+| After | 9.81 | 116.85 | 14.38 | 102.48 |
+
+The full flow reuses each recursion level's bit vector and two separator lists. The intersection and the test for an unseen bit share a single pass over 64-bit words. Chopped polygons use C's 12-point scratch capacity and retain the input on overflow. Four-point windings use fixed-size distance and side arrays with the same classification, edge order and floating-point operations as the general path. The sorted dependency rule and the lifetime of a partially populated separator list are unchanged.
+
+Wall seconds for `q3map -vis -threads N -saveprt map.bsp`, including BSP I/O. Each cell is one release run with the original BSP restored. The series ran sequentially on identical inputs. The multi-threaded C times on rq3dm2 describe speed only. Serial C supplied the reference BSP.
+
+| Map | Implementation | 1 thread | 2 | 4 | 8 | 12 |
+|---|---|---:|---:|---:|---:|---:|
+| rq3dm1 | C | 0.875 | 0.479 | 0.232 | 0.124 | 0.112 |
+| rq3dm1 | Rust before | 0.964 | 0.627 | 0.312 | 0.224 | 0.208 |
+| rq3dm1 | Rust after | 0.659 | 0.418 | 0.206 | 0.131 | 0.117 |
+| rq3dm2 | C | 1.155 | 0.569 | 0.293 | 0.159 | 0.135 |
+| rq3dm2 | Rust before | 1.222 | 0.785 | 0.448 | 0.320 | 0.282 |
+| rq3dm2 | Rust after | 0.837 | 0.470 | 0.276 | 0.179 | 0.160 |
+| rq3dm3 | C | 83.442 | 41.595 | 20.995 | 10.957 | 9.772 |
+| rq3dm3 | Rust before | 117.202 | 73.785 | 34.285 | 21.834 | 17.916 |
+| rq3dm3 | Rust after | 71.090 | 37.116 | 19.456 | 11.199 | 9.170 |
+
+On rq3dm3 at 12 threads the process used 180.08 CPU seconds before optimization and 92.03 after (user plus system time). The separate end-to-end `tools/map/bench.sh` run measured 9.7 s for C and 9.6 s for Rust for the same stage.
+
 ## Lighting
 
 Results below apply **individually to every indicated 128 × 128 atlas**, in both plain and extra modes. Mean and maximum are absolute RGB-channel differences on a 0–255 scale. A texel is within tolerance if all three channel differences are at most two. Vertex comparisons include alpha. Grid comparisons include ambient and directed RGB and both direction bytes.
@@ -50,7 +91,7 @@ Across the six outputs this covers 252 atlases and 4,128,768 RGB texels. rq3dm3 
 
 Experimental volume lighting from lightv.c and soundv.c is excluded. The dormant coloured-filter experiment after the unconditional return in CreateFilters is also excluded. C sets the patch-shadow flag in TraceLtm after vertex lighting, and leaves it uninitialized in TraceGrid. Rust initializes it to false in both cases and enables global or shader-requested patch shadows for lightmap tracing at the same point as C. A curved patch under a targeted spotlight reproduced the C lightmap, vertex colours and grid exactly in plain, extra and patch-shadow modes on this build. It skips malformed autosprite geometry that lacks the four points required to position a light. Console progress and internal trace counters differ from C. The comparisons establish parity for the listed inputs and modes.
 
-## Stage wall times
+## Stage wall times before the full-vis optimization
 
 Apple Silicon, macOS 26.6.2. One process invocation per cell, ten workers, release Rust and the patched C reference, identical BSP/PRT inputs. Each pair ran consecutively. Values are wall seconds, C / Rust.
 
