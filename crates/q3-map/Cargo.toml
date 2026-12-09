@@ -7,7 +7,6 @@ license.workspace = true
 
 [dependencies]
 q3-shared.workspace = true
-jpeg-decoder.workspace = true
-
-[dev-dependencies]
+q3-botlib.workspace = true
 q3-common.workspace = true
+jpeg-decoder.workspace = true

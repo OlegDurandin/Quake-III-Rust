@@ -1367,6 +1367,7 @@ name = "q3-map"
 version = "0.1.0"
 dependencies = [
  "jpeg-decoder",
+ "q3-botlib",
  "q3-common",
  "q3-shared",
 ]
