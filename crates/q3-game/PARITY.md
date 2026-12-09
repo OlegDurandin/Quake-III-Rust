@@ -1,3 +1,5 @@
+**English** · [Русский](PARITY.ru.md)
+
 # Retail qagame differential replay
 
 From the repository root on macOS, with the original baseq3 packs in

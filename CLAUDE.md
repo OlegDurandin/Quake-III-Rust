@@ -12,3 +12,7 @@ status table current when a module lands.
 - Test data: `../Quake-III-Arena/build/baseq3` (retail paks + built QVMs).
   Tests that need it must skip silently when it is absent.
 - `cargo test --workspace` must pass before committing.
+- Documents are bilingual: English `X.md` (main) and Russian `X.ru.md`
+  next to it, each starting with a language switch line. Change both in
+  the same commit; new documents get both versions. CLAUDE.md itself is
+  English only.

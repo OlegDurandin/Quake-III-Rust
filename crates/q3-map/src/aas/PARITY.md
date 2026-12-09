@@ -1,3 +1,5 @@
+**English** · [Русский](PARITY.ru.md)
+
 # Quake III BSP to AAS
 
 Build and exercise the native compiler from the repository root. Create the output directory first.

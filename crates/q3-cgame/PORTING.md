@@ -1,3 +1,5 @@
+**English** · [Русский](PORTING.ru.md)
+
 # baseq3 cgame port inventory
 
 Source scope follows the GPL cgame.q3asm with Q3_VM defined and MISSIONPACK undefined. Counts below are function definitions reported by Clang. A candidate is a Rust function matched by normalized name or a C name in its doc comment. A matching name is insufficient to establish behavioral equivalence. A dash means the search found no candidate. Inlined implementations and renamed functions require manual inspection.

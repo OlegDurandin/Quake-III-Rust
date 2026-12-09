@@ -1,3 +1,5 @@
+**English** · [Русский](README.ru.md)
+
 # Map tools
 
 Compiling Quake III maps with the Rust port of the GPL map compiler

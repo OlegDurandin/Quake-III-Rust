@@ -1,3 +1,5 @@
+**English** · [Русский](PORTING.ru.md)
+
 # Native baseq3 UI
 
 The retail linker list `code/q3_ui/ui.q3asm` contains 39 UI translation units. Counts use Clang function definitions with `Q3_VM` defined and `MISSIONPACK` undefined. The assembler syscall bridge and the shared game/math objects are linked dependencies. The baseline is the working tree at the start of this pass, including the unfinished menu work. Stub entry points count as missing. Each link below identifies an implementation. The frame and interaction tests cover the paths listed here.

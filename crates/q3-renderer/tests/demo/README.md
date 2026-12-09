@@ -1,3 +1,5 @@
+**English** · [Русский](README.ru.md)
+
 # macOS engine replay comparison
 
 Run from the Rust workspace with a logged-in macOS graphics session, ffmpeg on PATH, the adjacent original CMake build and retail pak0–pak8 in its baseq3 directory. The two team recordings in fixtures are protocol 68. The name four.dm_68 selects the retail recording in the paks. An additional q3dm19 recording turns the view and walks off a platform on a map with a fog volume.

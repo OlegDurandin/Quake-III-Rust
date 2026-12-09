@@ -1,3 +1,5 @@
+**English** · [Русский](PARITY.ru.md)
+
 # q3map visibility and lighting parity
 
 The reference is the project's 64-bit build of q3map 1.0s. Each test compiles a fresh BSP and PRT from the generated .map with C, then gives each implementation its own copy. Lighting starts from identical C-visible BSPs. The tests use the shaders, light images and models from the same game directory. Neither Rust stage invokes the C binary.

@@ -1,43 +1,45 @@
-# Quake III Arena на Apple Silicon · C и Rust
+**English** · [Русский](BENCHMARKS.ru.md)
 
-Штатный baseq3-клиент Rust после изменения GammaPass на `four` в окне 1280×960 дал **790.3 FPS**, штатный C — **506.2 FPS**. Медиана худшего кадра составила 14.37 и 7.14 мс соответственно. [Сравнение с предыдущей сборкой по девяти сценариям](COMPARISON.md#штатный-клиент-после-изменения-gammapass).
+# Quake III Arena on Apple Silicon · C and Rust
 
-На одном и том же retail cgame.qvm медианный FPS `four` в окне 1280×960 составил **487.7 у C и 451.9 у Rust**. Измеряется весь клиент, включая интерпретатор и драйвер. В сцене с 32 ботами штатный пул игровых данных qagame ограничивает сравнение. В матрице 720 запусков движков, из них 630 прошли измерительное окно. Все зарегистрированные отказы пришлись на набор 32 ботов.
+The shipped Rust baseq3 client after the GammaPass change gave **790.3 FPS** on `four` in a 1280×960 window. The shipped C client gave **506.2 FPS**. The median worst frame was 14.37 and 7.14 ms respectively. [Comparison with the previous build across nine scenarios](COMPARISON.md#shipped-client-after-the-gammapass-change).
 
-Время двух серверных экспортов Rust / C при восьми ботах — **1.57–1.91×** для нативных модулей и **1.27–1.30×** для двух интерпретаторов одного QVM. У нативного cgame диапазон по трём демо — 1.00–1.04×, у запуска до первого кадра карты — 0.92–0.94×. Значение ниже единицы означает, что на эту работу Rust затратил меньше времени. Среди микронагрузок лучшие относительные результаты Rust у `S_PaintChannels_512` (0.39×), худшие — у `adaptive_Huffman_256` (1.36×).
+With the same retail cgame.qvm, the median FPS on `four` in a 1280×960 window was **487.7 for C and 451.9 for Rust**. The whole client is measured, including the interpreter and the driver. In the 32-bot scene the fixed qagame game-data pool limits the comparison. The matrix has 720 engine runs, of which 630 passed the measurement window. All recorded failures fall in the 32-bot set.
 
-## Сравнение сборок GammaPass
+The time of the two server exports, Rust / C, with eight bots is **1.57–1.91×** for native modules and **1.27–1.30×** for two interpreters running the same QVM. For native cgame the range over the three demos is 1.00–1.04×. For the run up to the first map frame it is 0.92–0.94×. A value below one means Rust spent less time on that work. Among the micro workloads, Rust's best relative result is `S_PaintChannels_512` (0.39×) and its worst is `adaptive_Huffman_256` (1.36×).
 
-На Apple M2 Pro при штатном overbright замена копии на смешивание в drawable дала на `four` 1280×960 **668.7 → 790.3 FPS** (C 506.2), на 3024×1964 **494.3 → 708.8 FPS** (C 363.7). Серия содержит 360 запусков. В каждом из десяти повторов для трёх демо и трёх размеров окна запускались штатный C, обе сборки штатного Rust и новая сборка Rust с QVM. Графические настройки, разрешения и число активных кадров проверяет стенд. [Таблица по всем девяти сценариям](COMPARISON.md#штатный-клиент-после-изменения-gammapass).
+## Comparing GammaPass builds
 
-Для воспроизведения укажите в `Q3_SHIPPED_BASELINE` путь к сохранённому исполняемому файлу старой сборки с инструментированием из `benchmarks/build.py` и запустите `bash benchmarks/run.sh shipped`. Журналы и JSON исходной сборки находятся в `before/`, там же записан SHA-256 исполняемого файла. Обе таблицы создаёт `shipped_report.py`. [Результаты этой серии](target/bench/runs/gamma-final-m2pro/shipped.md).
+On Apple M2 Pro with the default overbright, replacing the copy with blending into the drawable raised `four` at 1280×960 from **668.7 to 790.3 FPS** (C 506.2) and at 3024×1964 from **494.3 to 708.8 FPS** (C 363.7). The series has 360 runs. In each of ten repeats, for three demos and three window sizes, the shipped C client, both builds of the shipped Rust client and the new Rust build with QVM were run. The test stand checks graphics settings, resolutions and the number of active frames. [Table for all nine scenarios](COMPARISON.md#shipped-client-after-the-gammapass-change).
 
-Исходная и итоговая сборки запускались на питании от сети. В снимке процессов на старте индексатор C/C++ среды VS Code занимал около 90% одного ядра, а в середине серии — около 85%. Это ограничивает сравнение абсолютных FPS между сессиями. [Снимок процессов](target/bench/runs/gamma-final-m2pro/processes-at-start.txt).
+To reproduce, set `Q3_SHIPPED_BASELINE` to the path of the saved executable of the old build with the instrumentation from `benchmarks/build.py`, then run `bash benchmarks/run.sh shipped`. The logs and JSON of the original build are in `before/`; the SHA-256 of the executable is recorded there too. `shipped_report.py` produces both tables. [Results of this series](target/bench/runs/gamma-final-m2pro/shipped.md).
 
-## Воспроизведение
+The original and the final builds were run on mains power. In the process snapshot at the start, the VS Code C/C++ indexer used about 90% of one core, and in the middle of the series about 85%. This limits the comparison of absolute FPS between sessions. [Process snapshot](target/bench/runs/gamma-final-m2pro/processes-at-start.txt).
 
-Из корня проекта выполните `bash benchmarks/run.sh` на Mac с активным Retina-дисплеем 2×, подключённым питанием и без фоновых сборок. Требуются Cargo, Apple clang, CMake-объекты соседней release-сборки, системный Python 3 и Rscript для графиков. Для первой сборки Criterion нужны зависимости Cargo из кэша или доступ к реестру. `Q3_C_BUILD` указывает на каталог CMake build с baseq3/pak*.pk3. Ожидается дерево code рядом с этим каталогом. Базовый коммит Rust для приведённой серии — `6e4a75c`. Изменённые рабочие файлы на момент сборки перечислены в provenance.txt. Стенд использует временные профили и не копирует PK3 в артефакты. Сырые журналы, JSON отдельных запусков и CSV агрегатов находятся в [каталоге этой серии](target/bench/runs/presentation-m2pro). Для возобновления на тех же исходниках и оборудовании задайте `Q3_BENCH_RUN` равным абсолютному пути этой серии. По умолчанию создаётся новый каталог.
+## Reproduction
 
-Apple M2 Pro, Mac14,9, macOS 26.6.2, arm64. rustc 1.100.0 (0ef1bc386 2026-11-09). Apple clang version 21.0.0 (clang-2100.3.34.2). C-сборка 2838dba, release с оптимизацией -O3, Rust workspace release. Скрипт проверяет AC перед запуском. Рабочие нагрузки идут последовательно, запуск C и Rust чередуется в обратном порядке в каждом втором повторе. Управление температурой и частотами оставлено macOS. Файловый кэш остаётся прогретым.
+From the project root, run `bash benchmarks/run.sh` on a Mac with an active 2× Retina display, connected to power and with no background builds. You need Cargo, Apple clang, the CMake objects of the neighbouring release build, system Python 3 and Rscript for the plots. The first Criterion build needs the Cargo dependencies from the cache or access to the registry. `Q3_C_BUILD` points to the CMake build directory with baseq3/pak*.pk3. The code tree is expected next to that directory. The base Rust commit of the series shown here is `6e4a75c`. The modified working files at build time are listed in provenance.txt. The test stand uses temporary profiles and does not copy PK3 files into the artifacts. Raw logs, JSON of the individual runs and CSV aggregates are in the [directory of this series](target/bench/runs/presentation-m2pro). To resume on the same sources and hardware, set `Q3_BENCH_RUN` to the absolute path of this series. By default a new directory is created.
 
-Числа в ячейках — медиана и [минимум–максимум] по независимым процессам. `n` — завершённые и предпринятые запуски. Скрипт сохраняет ошибки отдельно и исключает их из статистики. Peak RSS берётся из `/usr/bin/time -l` как maximum resident set size, байты переведены в МиБ.
+Apple M2 Pro, Mac14,9, macOS 26.6.2, arm64. rustc 1.100.0 (0ef1bc386 2026-11-09). Apple clang version 21.0.0 (clang-2100.3.34.2). C build 2838dba, release with -O3 optimization, Rust workspace release. The script checks AC power before the run. Workloads run sequentially, and the C and Rust launch order is reversed in every second repeat. Temperature and frequency control is left to macOS. The file cache stays warm.
 
-Перед запуском проверены питание от сети и нагрузка процессов. Два последовательных снимка и данные pmset записаны в preflight.txt. Серия выполнялась отдельно от профилирования и проверок паритета. Разбор вывода кадра и опыт с glFinish приведены в [PERFORMANCE.md](PERFORMANCE.md).
-В десятом повторе серверный блок q3ctf1 отдельно повторён из-за секундной компиляции диагностического инструмента. Первичные журналы сохранены в target/present/initial-q3ctf1-server. Клиентские замеры не пересекались с этой компиляцией.
+The numbers in the cells are the median and [minimum–maximum] over independent processes. `n` is completed and attempted runs. The script stores errors separately and excludes them from the statistics. Peak RSS is taken from `/usr/bin/time -l` as the maximum resident set size, with bytes converted to MiB.
 
-## Штатный клиент baseq3
+Before the run, mains power and process load were checked. Two consecutive snapshots and the pmset data are recorded in preflight.txt. The series was run separately from profiling and from the parity checks. The analysis of frame presentation and the glFinish experiment are in [PERFORMANCE.md](PERFORMANCE.md).
+In the tenth repeat the q3ctf1 server block was repeated separately because of a one-second compilation of a diagnostic tool. The primary logs are kept in target/present/initial-q3ctf1-server. The client measurements did not overlap with this compilation.
 
-Команда `bash benchmarks/run.sh shipped` запускает отдельную серию на Apple Silicon. Для каждого демо и разрешения сравниваются штатный C, штатный Rust и Rust с принудительными `vm_cgame 2` и `vm_ui 2`. У двух штатных клиентов стенд оставляет `vm_*` без переопределений. Каждый старт получает пустой fs_homepath. Стенд проверяет журнал загрузки обоих модулей, разрешение, способ отправки геометрии и полное число кадров. Режимы чередуются внутри каждого из десяти повторов. Время измеряется между активными кадрами timedemo, включая рендерер и вывод в окно. Графические настройки и фиксированный шаг времени заданы стендом. Термин «штатный» относится к выбору игровых модулей. Для демо локальный сервер не запускается.
+## Shipped baseq3 client
 
-В каталоге запуска `shipped.csv` содержит медианы, минимум и максимум FPS, 1% low, 0,1% low, худшего кадра и пикового RSS. `shipped.md` содержит итоговую таблицу. [Результаты штатных клиентов](COMPARISON.md#штатный-клиент-baseq3).
+The command `bash benchmarks/run.sh shipped` runs a separate series on Apple Silicon. For each demo and resolution it compares shipped C, shipped Rust and Rust with `vm_cgame 2` and `vm_ui 2` forced. For the two shipped clients the test stand leaves `vm_*` without overrides. Every start gets an empty fs_homepath. The test stand checks the load log of both modules, the resolution, the geometry submission method and the full frame count. The modes alternate inside each of the ten repeats. Time is measured between the active timedemo frames, including the renderer and output to the window. Graphics settings and the fixed time step are set by the test stand. The term "shipped" refers to the choice of game modules. No local server is started for a demo.
 
-## Клиент с retail cgame.qvm
+In the run directory, `shipped.csv` holds the medians, minimum and maximum of FPS, 1% low, 0.1% low, worst frame and peak RSS. `shipped.md` holds the summary table. [Results of the shipped clients](COMPARISON.md#shipped-baseq3-client).
 
-Три демо, 50 мс игрового времени на кадр, `timedemo 1`, `r_picmip 1`, `r_gamma 1`, `r_swapInterval 0`, стерео 22,05 кГц, UI и cgame в режиме 2. Разрешения — пиксели drawable, проверены по журналам **обоих** процессов. Последняя часть имени сценария — значение `r_primitives`. На этой сборке и дисплее 0 (автовыбор) и 2 (принудительно) дают single glDrawElements. Native Retina — 3024×1964. Все случаи измерены в окне. При выключенной синхронизации SDL у C сообщает 60 Гц, оконный backend Rust сообщает 120 Гц. C использует SDL audio с кольцом на 32 768 сэмплов, Rust использует CoreAudio с кольцом на 16 384.
+## Client with retail cgame.qvm
 
-В обеих копиях запись монотонного времени привязана к инкременту timeDemoFrames. FPS — обратная величина среднего интервала. Для 1% и 0,1% low берётся обратная величина среднего среди самых медленных интервалов, их число округляется вверх. На коротком демо 0,1% может соответствовать всего одному кадру. В обоих движках совпало число меток активных кадров — 1 260 на four и по 357 на q3dm6 и q3ctf2. Пики RSS включают загрузку. Различия отдельных выбросов чувствительны к планировщику, драйверу и активности окон.
+Three demos, 50 ms of game time per frame, `timedemo 1`, `r_picmip 1`, `r_gamma 1`, `r_swapInterval 0`, stereo 22.05 kHz, UI and cgame in mode 2. Resolutions are drawable pixels, checked in the logs of **both** processes. The last part of a scenario name is the value of `r_primitives`. On this build and display, 0 (auto-select) and 2 (forced) both give a single glDrawElements. Native Retina is 3024×1964. All cases were measured in a window. With synchronization off, SDL in C reports 60 Hz and the Rust window backend reports 120 Hz. C uses SDL audio with a ring of 32,768 samples, Rust uses CoreAudio with a ring of 16,384.
 
-| Демо · пиксели · режим | Движок | n | FPS | 1% low | 0,1% low | Худший, мс | RSS, МиБ |
+In both copies the monotonic time stamp is tied to the timeDemoFrames increment. FPS is the reciprocal of the mean interval. For 1% and 0.1% low, the reciprocal of the mean over the slowest intervals is taken, with their count rounded up. On a short demo, 0.1% may correspond to a single frame. Both engines matched in the number of active-frame stamps: 1,260 on four and 357 each on q3dm6 and q3ctf2. RSS peaks include loading. Differences in individual outliers are sensitive to the scheduler, the driver and window activity.
+
+| Demo · pixels · mode | Engine | n | FPS | 1% low | 0.1% low | Worst, ms | RSS, MiB |
 |---|---|---|---|---|---|---|---|
 | four-1280x960-0 | C | 10/10 | 487.7 [473.8–503.9] | 155.5 [128.2–203.4] | 125.4 [67.7–180.7] | 8.828 [5.834–18.831] | 170.3 [169.2–171.5] |
 | four-1280x960-0 | Rust | 10/10 | 451.9 [440.7–466.4] | 108.4 [71.3–122.3] | 53.2 [19.7–75.1] | 22.041 [15.120–84.981] | 193.2 [192.3–194.8] |
@@ -76,15 +78,15 @@ Apple M2 Pro, Mac14,9, macOS 26.6.2, arm64. rustc 1.100.0 (0ef1bc386 2026-11-09)
 | q3dm6-3024x1964-2 | C | 10/10 | 337.1 [293.6–343.0] | 108.5 [93.8–119.5] | 64.0 [61.8–67.0] | 15.636 [14.922–16.181] | 162.2 [142.0–162.7] |
 | q3dm6-3024x1964-2 | Rust | 10/10 | 446.6 [414.2–460.4] | 72.4 [31.9–82.8] | 58.4 [13.4–62.8] | 17.145 [15.914–74.904] | 181.7 [180.6–184.8] |
 
-![Средний FPS с диапазоном по запускам](benchmarks/render.png)
+![Mean FPS with the range over runs](benchmarks/render.png)
 
-## Сервер, игровой модуль и интерпретатор
+## Server, game module and interpreter
 
-Первые 200 вызовов каждого экспорта после `status`, шаг сервера и входного игрового времени 50 мс, сид G_InitGame 1. Восемь персонажей одной последовательности повторяются до заданного числа ботов. При 32 ботах они входят группами по четыре, между группами четыре кадра. На CTF команда чередуется. Два статуса позволяют проверить число ботов в начале и конце окна. В первом повторе четырёх вариантов q3dm17 с восемью ботами сохранён только первый статус. Для всех этих запусков проверены восемь слотов перед окном и 200 измерений каждого экспорта. «Сумма» получена сложением средних по двум экспортам в каждом запуске. Каждый экспорт включает вызываемые им службы движка и BotLib.
+The first 200 calls of each export after `status`, with a server step and input game time of 50 ms, G_InitGame seed 1. Eight characters of one sequence are repeated up to the given number of bots. With 32 bots they join in groups of four, with four frames between groups. In CTF the team alternates. Two statuses let the bot count be checked at the start and at the end of the window. In the first repeat of the four q3dm17 variants with eight bots, only the first status is saved. For all these runs, the eight slots before the window and 200 measurements of each export were checked. "Sum" is obtained by adding the means of the two exports in each run. Each export includes the engine services and BotLib that it calls.
 
-Режим 0 использует встроенный модуль Rust или оригинальный нативный C-модуль. Список C-файлов берётся из q3asm, QVM-библиотека функций языка заменяется стандартной нативной libc. Для ABI Apple Silicon сборочный стенд переносит указатели нативных вызовов в слоты intptr_t и вызывает vmMain с фиксированными аргументами. Этот адаптер предназначен для измеряемых baseq3-модулей. Исходный .app не изменяется. Режим 2 с обеих сторон интерпретирует retail qagame.qvm. C собран с NO_VM_COMPILED, JIT в измерениях отсутствует. Один сценарий входа и одинаковый сид не гарантируют одинаковую траекторию ботов между нативной libc, QVM и нативным Rust.
+Mode 0 uses the built-in Rust module or the original native C module. The list of C files is taken from q3asm, and the QVM library of language functions is replaced with the standard native libc. For the Apple Silicon ABI, the build stand moves the pointers of native calls into intptr_t slots and calls vmMain with fixed arguments. This adapter is meant for the measured baseq3 modules. The original .app is not modified. Mode 2 on both sides interprets the retail qagame.qvm. C is built with NO_VM_COMPILED, so there is no JIT in the measurements. One entry scenario and the same seed do not guarantee the same bot trajectory across native libc, QVM and native Rust.
 
-| Карта · боты · VM | Движок | n | G_RunFrame, мс | BotAIStartFrame, мс | Сумма, мс | RSS, МиБ |
+| Map · bots · VM | Engine | n | G_RunFrame, ms | BotAIStartFrame, ms | Sum, ms | RSS, MiB |
 |---|---|---|---|---|---|---|
 | q3ctf1-32-0 | C | 0/10 | — | — | — | — |
 | q3ctf1-32-0 | Rust | 10/10 | 0.171 [0.168–0.174] | 3.442 [3.407–3.553] | 3.612 [3.576–3.725] | 45.6 [44.5–47.2] |
@@ -111,24 +113,24 @@ Apple M2 Pro, Mac14,9, macOS 26.6.2, arm64. rustc 1.100.0 (0ef1bc386 2026-11-09)
 | q3dm6-8-2 | C | 10/10 | 0.283 [0.280–0.343] | 0.510 [0.506–0.640] | 0.791 [0.787–0.984] | 28.0 [28.0–28.0] |
 | q3dm6-8-2 | Rust | 10/10 | 0.353 [0.349–0.362] | 0.673 [0.666–0.695] | 1.025 [1.016–1.058] | 40.4 [39.4–41.4] |
 
-Контроль повторяемости на q3dm17 — счёт восьми слотов на втором status. Последовательность команд и сид воспроизводят результат внутри каждой конфигурации. Между движками игровая траектория уже различается, в том числе при одинаковом QVM. Поэтому в таблице измерена стоимость сценария с ботами, включая обработку различающихся игровых событий.
+The repeatability check on q3dm17 is the score of the eight slots in the second status. The command sequence and the seed reproduce the result within each configuration. Between engines the game trajectory already differs, including with the same QVM. So the table measures the cost of the bot scenario, including the handling of differing game events.
 
-| VM | Движок | Конечных статусов | Разных векторов счёта | Счёт в первом доступном статусе конца окна |
+| VM | Engine | Final statuses | Distinct score vectors | Score in the first available status at the end of the window |
 |---|---|---|---|---|
 | 0 | C | 10 | 1 | 0, 1, 0, 2, 2, 0, 0, 2 |
 | 0 | Rust | 10 | 1 | 0, 1, 0, 1, 0, 0, 1, 1 |
 | 2 | C | 10 | 1 | 2, 0, 1, 1, 1, 0, 1, 0 |
 | 2 | Rust | 10 | 1 | 1, 1, 1, 1, 0, 0, 1, 1 |
 
-Исходный G_Alloc выделяет память из фиксированных 256 КиБ. BotAISetupClient резервирует полное состояние каждого бота. При нехватке пула игра останавливает карту и процесс иногда завершается даже с кодом 0. Поэтому стенд проверяет статусы внутри игры. Все попытки с 32 ботами на нативном C и на retail QVM завершились до полного измерительного окна. Нативный Rust хранит состояния ботов в собственных структурах. Его успешный запуск с 32 ботами показывает отличие управления памятью. В 30 попытках нативного C последний запрос составлял 9 152 байта. В 60 попытках с QVM у двух движков последним был запрос на 9 088 байт. Пики памяти в прерванном матче исключены из таблицы.
+The original G_Alloc allocates from a fixed 256 KiB. BotAISetupClient reserves the full state of each bot. When the pool runs out, the game stops the map, and the process sometimes exits even with code 0. So the test stand checks the statuses inside the game. All attempts with 32 bots on native C and on the retail QVM ended before the full measurement window. Native Rust keeps bot states in its own structures. Its successful 32-bot run shows the difference in memory management. In the 30 attempts of native C, the last request was 9,152 bytes. In the 60 attempts with QVM for the two engines, the last one was a request for 9,088 bytes. Memory peaks in an aborted match are excluded from the table.
 
-Нативный C также выявил ошибку EasyClientName в более длинной предварительной партии. На q3dm17 после нескольких сотен кадров macOS остановила C в проверке перекрытия strcpy. Стек ведёт через BotChat_Death. Эта партия исключена из основной серии. [Разбор](SAFETY.md).
+Native C also exposed the EasyClientName bug in a longer preliminary batch. On q3dm17, after several hundred frames, macOS stopped C in the strcpy overlap check. The stack leads through BotChat_Death. This batch is excluded from the main series. [Analysis](SAFETY.md).
 
-## Нативный cgame
+## Native cgame
 
-Измерен CG_DRAW_ACTIVE_FRAME через C и Rust на одном демо с vm_cgame 0. Это время вызова cgame с его обращениями к движку, включая сборку сцены. Swap и ожидание остальных событий окна лежат вне вызова. Экспорты учитываются для активных кадров демо. Единица — мс на вызов.
+CG_DRAW_ACTIVE_FRAME was measured through C and Rust on the same demo with vm_cgame 0. This is the time of the cgame call with its calls into the engine, including scene assembly. Swap and waiting for other window events are outside the call. Exports are counted for the active frames of the demo. The unit is ms per call.
 
-| Демо | Движок | n | CG_DRAW_ACTIVE_FRAME, мс |
+| Demo | Engine | n | CG_DRAW_ACTIVE_FRAME, ms |
 |---|---|---|---|
 | four | C | 10/10 | 0.119 [0.116–0.122] |
 | four | Rust | 10/10 | 0.120 [0.117–0.123] |
@@ -137,11 +139,11 @@ Apple M2 Pro, Mac14,9, macOS 26.6.2, arm64. rustc 1.100.0 (0ef1bc386 2026-11-09)
 | q3dm6 | C | 10/10 | 0.094 [0.090–0.102] |
 | q3dm6 | Rust | 10/10 | 0.094 [0.091–0.099] |
 
-## Загрузка карты
+## Map loading
 
-Каждый процесс запускается с новым профилем. Движок использует retail QVM. Первое время включает запуск процесса и построение первой сцены в состоянии CA_ACTIVE. Наблюдатель фиксирует получение метки по каналу вывода; ожидание физической развёртки дисплея в этот показатель не входит. Далее показаны первый CM_LoadMap, первый RE_LoadWorldMap, вызов CG_INIT и сумма вызовов регистрации моделей, скинов, шейдеров, шрифтов и звуков до возврата из него. Вложенные интервалы перекрываются.
+Each process starts with a fresh profile. The engine uses the retail QVM. The first time includes process start and building the first scene in the CA_ACTIVE state. The observer records receiving the stamp through the output channel. Waiting for the physical display scan-out is not part of this figure. Next come the first CM_LoadMap, the first RE_LoadWorldMap, the CG_INIT call, and the sum of the calls that register models, skins, shaders, fonts and sounds before CG_INIT returns. The nested intervals overlap.
 
-| Карта | Движок | n | Старт → кадр, мс | CM_LoadMap, мс | RE_LoadWorldMap, мс | CG_INIT, мс | Регистрация, мс |
+| Map | Engine | n | Start → frame, ms | CM_LoadMap, ms | RE_LoadWorldMap, ms | CG_INIT, ms | Registration, ms |
 |---|---|---|---|---|---|---|---|
 | q3ctf1 | C | 10/10 | 728.321 [717.056–744.046] | 12.723 [12.463–13.810] | 138.626 [137.418–152.759] | 284.002 [278.058–292.609] | 80.468 [79.492–85.590] |
 | q3ctf1 | Rust | 10/10 | 668.868 [660.615–704.905] | 13.049 [12.722–13.347] | 107.793 [106.467–109.165] | 222.684 [215.985–232.787] | 59.976 [59.359–62.009] |
@@ -150,11 +152,11 @@ Apple M2 Pro, Mac14,9, macOS 26.6.2, arm64. rustc 1.100.0 (0ef1bc386 2026-11-09)
 | q3dm6 | C | 10/10 | 707.067 [692.161–728.568] | 14.985 [14.653–15.095] | 106.463 [105.418–109.029] | 254.933 [252.457–263.080] | 81.322 [79.015–82.375] |
 | q3dm6 | Rust | 10/10 | 667.545 [653.772–690.301] | 15.118 [14.793–15.866] | 90.602 [89.534–95.164] | 209.171 [203.890–219.846] | 59.396 [58.548–62.050] |
 
-## Criterion и оригинальные C-функции
+## Criterion and the original C functions
 
-Каждый парный замер вызывает реализацию на одной и той же подготовленной рабочей нагрузке. В каждой из десяти независимых сессий Criterion берёт десять выборок; в таблице приведены медиана и разброс сессионных медиан. Время в наносекундах на **весь блок**. Названия содержат размер блока. Для независимого исследования доступны sample.json и estimates.json в каталогах micro-01…micro-10.
+Each paired measurement calls the implementation on the same prepared workload. In each of ten independent Criterion sessions, ten samples are taken. The table shows the median and the spread of the session medians. Time is in nanoseconds per **whole block**. The names contain the block size. For independent study, sample.json and estimates.json are available in the micro-01…micro-10 directories.
 
-| Нагрузка | C, нс | Rust, нс | Rust / C по времени |
+| Workload | C, ns | Rust, ns | Rust / C by time |
 |---|---|---|---|
 | CM_BoxTrace_64 | 50295.2 [50062.2–50979.6] | 46099.3 [45961.2–46240.4] | 0.92× |
 | CM_PointContents_64 | 2993.5 [2983.1–3002.8] | 3543.8 [3497.4–3555.4] | 1.18× |
@@ -166,21 +168,21 @@ Apple M2 Pro, Mac14,9, macOS 26.6.2, arm64. rustc 1.100.0 (0ef1bc386 2026-11-09)
 | jpg | 753084.4 [749879.1–762161.7] | 1013826.2 [1010052.4–1024630.1] | 1.35× |
 | tga | 6737.0 [6713.0–6775.0] | 5497.4 [5449.1–5597.2] | 0.82× |
 
-![Относительное время парных микробенчмарков](benchmarks/micro.png)
+![Relative time of the paired microbenchmarks](benchmarks/micro.png)
 
-* CM — 64 координаты на q3dm17, части карты и исходные данные загружены до таймера. Сверяется сумма долей попадания, округлённых до 0,0001, или масок содержимого.
-* Delta — запись и чтение 64 состояний сущностей с изменёнными номером, кадром и координатой. Huffman — полный цикл адаптивного сжатия и восстановления 256 байт. Учитываются расходы публичного API обеих реализаций. C использует буфер вызывающей стороны и адреса узлов дерева, Rust размещает узлы и промежуточные байты в Vec и связывает узлы индексами. Отдельная стоимость аллокатора здесь не измерялась.
-* JPEG и TGA — одинаковые файлы retail, уже в памяти. C получает байты через callback файловой системы; декодирование и выделение RGBA включены с обеих сторон. Имена выбранных текстур есть в micro-build.log. Для выбранного JPEG в Rust работает порт декодера IJG с вещественным IDCT. Библиотека jpeg-decoder обслуживает другие кодировки.
-* Pmove — 32 команды по 16 мс в режиме noclip. Изолирован расчёт движения без столкновений. S_PaintChannels — 512 стереопар из raw-канала без активных пространственных источников. SV_BuildClientSnapshot — неподвижный клиент в загруженной q3dm17 с retail qagame.qvm. Перед измерением проверяется согласованность результатов, в том числе числа сущностей снапшота.
+* CM: 64 coordinates on q3dm17, with map parts and source data loaded before the timer. The check compares the sum of hit fractions rounded to 0.0001, or the content masks.
+* Delta: writing and reading 64 entity states with changed number, frame and coordinate. Huffman: a full cycle of adaptive compression and restoration of 256 bytes. The costs of the public API of both implementations are counted. C uses the caller's buffer and the addresses of tree nodes. Rust places nodes and intermediate bytes in a Vec and links nodes by indices. The separate cost of the allocator was not measured here.
+* JPEG and TGA: identical retail files, already in memory. C gets the bytes through the file system callback. Decoding and RGBA allocation are included on both sides. The names of the chosen textures are in micro-build.log. For the chosen JPEG, Rust runs a port of the IJG decoder with a floating-point IDCT. The jpeg-decoder library serves other encodings.
+* Pmove: 32 commands of 16 ms in noclip mode. This isolates movement calculation without collisions. S_PaintChannels: 512 stereo pairs from a raw channel with no active spatial sources. SV_BuildClientSnapshot: a stationary client in a loaded q3dm17 with the retail qagame.qvm. Before the measurement, the consistency of the results is checked, including the number of snapshot entities.
 
-Источник расхождения в больших сценариях нельзя вывести только из итогового времени. В рендере выровнены GL-примитивы, но различаются оконный backend, интерпретатор cgame и обработка команд. Предыдущий профиль Rust-сервера относил 2 164 из 3 158 самостоятельных выборок к интерпретатору. В серверной паре с QVM одинаков байткод, различаются VM, обработчики системных вызовов и BotLib. В Rust также учитываются проверка границ VM и копирование сущностей на её границе. Каждая микронагрузка лучше локализует разницу, но не отделяет автоматически язык от выбора алгоритма, структуры памяти или параметров компилятора. [Профили и предыдущая серия](PERFORMANCE.md).
-Несжатая BGRA TGA 256×256 преобразуется построчно в RGBA. При сборке снапшота Rust читает из памяти QVM поля видимости, сохраняет номера в локальном массиве и копирует состояние видимых сущностей в кольцевой буфер. [TGA](crates/q3-renderer/src/tr_image_tga.rs), [снапшот](crates/q3-server/src/snapshot.rs).
+The source of the divergence in the large scenarios cannot be derived from total time alone. In rendering, the GL primitives are aligned, but the window backend, the cgame interpreter and command handling differ. The earlier profile of the Rust server attributed 2,164 of 3,158 self samples to the interpreter. In the server pair with QVM the bytecode is the same, while the VM, the syscall handlers and BotLib differ. Rust also pays for VM bounds checks and for copying entities across the VM boundary. Each microworkload localizes the difference better, but it does not automatically separate the language from the choice of algorithm, memory layout or compiler options. [Profiles and the previous series](PERFORMANCE.md).
+An uncompressed BGRA TGA of 256×256 is converted to RGBA row by row. When building a snapshot, Rust reads the visibility fields from QVM memory, stores the numbers in a local array and copies the state of visible entities into a ring buffer. [TGA](crates/q3-renderer/src/tr_image_tga.rs), [snapshot](crates/q3-server/src/snapshot.rs).
 
-## Сравнение с предыдущей серией
+## Comparison with the previous series
 
-В ячейках указаны FPS / 1% low FPS / худший кадр в мс. Каждый показатель — медиана десяти отдельных запусков с retail cgame.qvm и интервалом 0. Худший кадр — медиана максимумов за запуск.
+The cells show FPS / 1% low FPS / worst frame in ms. Each figure is the median of ten separate runs with the retail cgame.qvm and interval 0. The worst frame is the median of per-run maxima.
 
-| Демо и размер | Rust, было | Rust, стало | C, текущая серия | Разница FPS с C |
+| Demo and size | Rust, before | Rust, after | C, current series | FPS difference from C |
 |---|---:|---:|---:|---:|
 | four-1280x960 | 459.2 / 136.3 / 15.97 | 451.9 / 108.4 / 22.04 | 487.7 / 155.5 / 8.83 | -7.3% |
 | four-3024x1964 | 322.3 / 111.3 / 18.92 | 318.3 / 86.3 / 22.14 | 280.4 / 131.8 / 11.95 | +13.5% |
@@ -189,6 +191,6 @@ Apple M2 Pro, Mac14,9, macOS 26.6.2, arm64. rustc 1.100.0 (0ef1bc386 2026-11-09)
 | q3dm6-1280x960 | 586.1 / 89.2 / 16.77 | 594.0 / 94.2 / 16.10 | 614.1 / 129.5 / 16.47 | -3.3% |
 | q3dm6-3024x1964 | 368.9 / 78.0 / 19.68 | 449.2 / 66.6 / 17.86 | 333.6 / 112.2 / 15.92 | +34.6% |
 
-На `four` в окне 1280×960 разница FPS с C составила -7.3%, худший кадр Rust — 22.04 мс. Целевые границы составляют −5% и 11 мс. [Проверка настроек и профили C и Rust](PERFORMANCE.md#macos-presentation-and-the-frame-time-tail-m2-pro).
+On `four` in a 1280×960 window, the FPS difference from C was -7.3% and the worst Rust frame was 22.04 ms. The target limits are −5% and 11 ms. [Settings check and C and Rust profiles](PERFORMANCE.md#macos-presentation-and-the-frame-time-tail-m2-pro).
 
-Диагностика редких длинных кадров включает по десять повторов four на двух разрешениях с внешним циклом событий, прямым CGL swap, тождественной гаммой и фиксированными 60 Гц. [Результаты и гистограммы времени кадра](PERFORMANCE.md#frame-pacing-on-the-built-in-promotion-display).
+Diagnostics of rare long frames include ten repeats each of four at two resolutions with an external event loop, direct CGL swap, identity gamma and a fixed 60 Hz. [Results and frame time histograms](PERFORMANCE.md#frame-pacing-on-the-built-in-promotion-display).

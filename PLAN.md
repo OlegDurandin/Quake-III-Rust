@@ -1,3 +1,5 @@
+**English** · [Русский](PLAN.ru.md)
+
 # Quake III Arena → Rust
 
 Goal: a 100% Rust rewrite of the Quake III Arena engine **and** game code
@@ -37,6 +39,7 @@ Conventions:
 - Engine-wide printing via `com_printf!` / `com_dprintf!`.
 - Cvars are `Rc<Cvar>` handles with interior mutability (like `cvar_t *`).
 - `unsafe` only at real boundaries (GL, OS audio).
+- Documents are kept in English (`X.md`, main) and Russian (`X.ru.md`). A change to one is made in both in the same commit. `CLAUDE.md` is not translated: it holds agent instructions.
 
 ## Phases
 

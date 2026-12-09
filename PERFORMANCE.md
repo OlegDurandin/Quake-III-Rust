@@ -1,3 +1,5 @@
+**English** · [Русский](PERFORMANCE.ru.md)
+
 # macOS release performance and bot-route reproducibility
 
 Apple M2 Pro, macOS 26.6.2, OpenGL 2.1 Metal 90.5, rustc 1.100.0. Rust used the workspace release profile with debug info. The C reference used the adjacent arm64 CMake build with -O3, NO_VM_COMPILED and the project's SDL2 macOS changes. Both engines interpreted the retail cgame.qvm.
@@ -308,16 +310,16 @@ RSS, vmmap and leaks](target/mac-followup/endurance-verified).
 
 Release builds used the workspace profile on AC. The comparison uses the same retail cgame.qvm, window drawable, OpenGL geometry mode, assets and paired workloads as the preceding series. The old raw run is `target/bench/runs/mac-m2-pro`. The new run is `target/bench/runs/speed-m2pro`. Background CPU use by separate simulations was visible on this shared machine. Changes in absolute times across the two series include the effect of this load.
 
-| Нагрузка | Rust до | Rust после | C после | Rust / C после | Цель |
+| Workload | Rust before | Rust after | C after | Rust / C after | Target |
 |---|---:|---:|---:|---:|---:|
-| SV_BuildClientSnapshot, нс | 6,391.3 | 1,419.8 | 1,197.8 | 1.19× | ≤ 1.5× |
-| tga, нс | 44,706.5 | 5,492.4 | 6,702.3 | 0.82× | ≤ 1.5× |
-| delta_entity_64, нс | 74,694.9 | 23,990.0 | 32,997.8 | 0.73× | ≤ 1.3× |
-| jpg, нс | 1,912,660.1 | 1,005,112.6 | 746,554.7 | 1.35× | ≤ 1.5× |
-| S_PaintChannels_512, нс | 888.2 | 206.5 | 527.0 | 0.39× | ≤ 1.2× |
-| adaptive_Huffman_256, нс | 23,465.7 | 21,036.5 | 15,483.6 | 1.36× | ≤ 1.2× |
+| SV_BuildClientSnapshot, ns | 6,391.3 | 1,419.8 | 1,197.8 | 1.19× | ≤ 1.5× |
+| tga, ns | 44,706.5 | 5,492.4 | 6,702.3 | 0.82× | ≤ 1.5× |
+| delta_entity_64, ns | 74,694.9 | 23,990.0 | 32,997.8 | 0.73× | ≤ 1.3× |
+| jpg, ns | 1,912,660.1 | 1,005,112.6 | 746,554.7 | 1.35× | ≤ 1.5× |
+| S_PaintChannels_512, ns | 888.2 | 206.5 | 527.0 | 0.39× | ≤ 1.2× |
+| adaptive_Huffman_256, ns | 23,465.7 | 21,036.5 | 15,483.6 | 1.36× | ≤ 1.2× |
 | four 1280×960, FPS | 426.5 | 459.2 | 510.1 | -10.0% | ≥ −5% |
-| Худший кадр, мс | 15.5 | 16.0 | 8.5 | +88.5% | ≤ 11 мс |
+| Worst frame, ms | 15.5 | 16.0 | 8.5 | +88.5% | ≤ 11 ms |
 
 ### Changes measured
 
@@ -558,7 +560,7 @@ The live window used Retina scale 2. A scripted vid_restart to fullscreen and ba
 
 Both binaries were built from the same corrected source. Ten repetitions alternated their order within each pair. The cells show median FPS / 1% low FPS / worst frame ms. Raw trials are in `target/present/matrix/{interval,lto}`.
 
-| Демо и размер | Release | Fat LTO, CGU 1 | Δ FPS |
+| Demo and size | Release | Fat LTO, CGU 1 | Δ FPS |
 |---|---:|---:|---:|
 | four-1280x960 | 458.7 / 128.0 / 15.39 | 463.7 / 127.0 / 15.67 | +1.08% |
 | four-3024x1964 | 327.4 / 90.7 / 18.08 | 327.2 / 98.8 / 17.12 | -0.05% |
@@ -580,9 +582,9 @@ A separate diagnostic read the back buffer immediately after the gamma pass at s
 
 ### Final uninstrumented engine series
 
-В ячейках указаны FPS / 1% low FPS / худший кадр в мс. Каждый показатель — медиана десяти отдельных запусков с retail cgame.qvm и интервалом 0. Худший кадр — медиана максимумов за запуск.
+Cells show FPS / 1% low FPS / worst frame in ms. Each figure is the median of ten separate runs with retail cgame.qvm and interval 0. Worst frame is the median of per-run maxima.
 
-| Демо и размер | Rust, было | Rust, стало | C, текущая серия | Разница FPS с C |
+| Demo and size | Rust, before | Rust, after | C, current series | FPS difference vs C |
 |---|---:|---:|---:|---:|
 | four-1280x960 | 459.2 / 136.3 / 15.97 | 451.9 / 108.4 / 22.04 | 487.7 / 155.5 / 8.83 | -7.3% |
 | four-3024x1964 | 322.3 / 111.3 / 18.92 | 318.3 / 86.3 / 22.14 | 280.4 / 131.8 / 11.95 | +13.5% |
@@ -591,13 +593,13 @@ A separate diagnostic read the back buffer immediately after the gamma pass at s
 | q3dm6-1280x960 | 586.1 / 89.2 / 16.77 | 594.0 / 94.2 / 16.10 | 614.1 / 129.5 / 16.47 | -3.3% |
 | q3dm6-3024x1964 | 368.9 / 78.0 / 19.68 | 449.2 / 66.6 / 17.86 | 333.6 / 112.2 / 15.92 | +34.6% |
 
-На `four` в окне 1280×960 разница FPS с C составила -7.3%, худший кадр Rust — 22.04 мс. Целевые границы составляют −5% и 11 мс.
+On `four` in a 1280×960 window the FPS difference from C was -7.3% and the Rust worst frame was 22.04 ms. The target bounds are −5% and 11 ms.
 
 A follow-up at swap 120 confirmed that both Retina windows had a 1512×982-point view, 3024×1964 backing and viewport, and visible occlusion state 0x2002. The throughput ordering on Retina reversed relative to the historical series. The measurements confirm the dimensions and submission mode, but do not establish why the C baseline changed between dates. With interval zero the only shipping code change forwards the same zero already applied at context creation. The cross-date FPS differences cannot be attributed to that fix.
 
 ## Shipped client modules on Apple Silicon
 
-На Apple M2 Pro штатный Rust-клиент показал более высокий средний FPS в **9 из 9** сценариев. На `four` в окне 1280×960 штатные клиенты дали **658.0 FPS у Rust и 483.0 у C**. Тот же Rust-клиент с retail QVM дал 452.4 FPS. На всём наборе замена QVM на встроенные модули внутри Rust изменила FPS на +15.6%…+59.8%. Медиана худшего кадра Rust оказалась меньше C в 1 из 9 сценариев. Подтверждение выбора модулей получено из журналов их загрузки. [Три варианта клиента, все разрешения и методика](COMPARISON.md#штатный-клиент-baseq3).
+On the Apple M2 Pro the shipped Rust client showed a higher mean FPS in **9 of 9** scenarios. On `four` in a 1280×960 window the shipped clients gave **658.0 FPS for Rust and 483.0 for C**. The same Rust client with the retail QVM gave 452.4 FPS. Across the whole set, replacing the QVM with the built-in modules inside Rust changed FPS by +15.6%…+59.8%. The median Rust worst frame was lower than C in 1 of 9 scenarios. Module selection was confirmed from their load logs. [Three client variants, all resolutions and methodology](COMPARISON.md#shipped-baseq3-client).
 
 ## Frame pacing on the built-in ProMotion display
 

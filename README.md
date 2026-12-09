@@ -1,4 +1,8 @@
+**English** · [Русский](README.ru.md)
+
 # Quake-III-Rust
+
+Every document of the project exists in English and Russian (`*.ru.md`). English is the main version.
 
 [![CI](https://github.com/OlegDurandin/Quake-III-Rust/actions/workflows/ci.yml/badge.svg)](https://github.com/OlegDurandin/Quake-III-Rust/actions/workflows/ci.yml)
 
@@ -59,7 +63,7 @@ What is still behind C:
 - Native C modules (a build retail players never had) still use less CPU per
   server frame than native Rust.
 
-Full comparison: **[COMPARISON.md](COMPARISON.md)** (in Russian).
+Full comparison: **[COMPARISON.md](COMPARISON.md)**.
 Methodology and raw numbers: [BENCHMARKS.md](BENCHMARKS.md) and
 [PERFORMANCE.md](PERFORMANCE.md). Reproduce with `bash benchmarks/run.sh`.
 
