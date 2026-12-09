@@ -12,6 +12,10 @@
 //! | [`imagelib`]| common/imagelib.c (TGA) + JPEG, shaders.c image lookup |
 //! | [`threads`] | common/threads.c                               |
 //! | [`cmdlib`]  | common/cmdlib.c (printing, errors, paths)      |
+//! | [`bsp`]     | q3map BSP stage (bsp.c and what it drives)      |
+//! | [`vis`]     | q3map -vis (vis.c, visflow.c)                  |
+//! | [`light`]   | q3map -light (light.c, light_trace.c, lightmaps.c) |
+//! | [`aas`]     | bspc -bsp2aas (code/bspc, Quake 3 path)        |
 //!
 //! # Precision
 //!
@@ -23,13 +27,17 @@
 //! IEEE without fused multiply-add: clang on arm64 may contract `a*b+c` into
 //! `fmadd`, so bit equality with a particular C binary is not guaranteed.
 
+pub mod aas;
+pub mod bsp;
 pub mod bspfile;
 pub mod cmdlib;
 pub mod imagelib;
+pub mod light;
 pub mod mathlib;
 pub mod polylib;
 pub mod scriplib;
 pub mod threads;
+pub mod vis;
 
 pub use cmdlib::{Error, Result};
 pub use q3_shared::math::Vec3;
