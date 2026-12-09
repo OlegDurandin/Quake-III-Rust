@@ -110,16 +110,40 @@ fn signbits_for_normal(n: &[f32; 4]) -> usize {
     (0..3).filter(|&j| n[j] < 0.0).fold(0, |b, j| b | (1 << j))
 }
 
+/// Math and winding operations linked by `CM_GeneratePatchCollide`.
+/// The game links cm_polylib; bspc links its own l_poly and l_math.
+pub trait PatchGeometry {
+    fn dot(a: Vec3, b: Vec3) -> f32 {
+        a.dot(b)
+    }
+    fn cross(a: Vec3, b: Vec3) -> Vec3 {
+        a.cross(b)
+    }
+    fn normalize(v: &mut Vec3) -> f32 {
+        v.normalize()
+    }
+    fn base(n: Vec3, d: f32) -> Q3Result<Winding> {
+        Winding::base_for_plane(n, d)
+    }
+    fn chop(w: Winding, n: Vec3, d: f32) -> Q3Result<Option<Winding>> {
+        w.chop(n, d, 0.1)
+    }
+    const BACK_PLANE: bool = true;
+}
+
+struct GameGeometry;
+impl PatchGeometry for GameGeometry {}
+
 /// `CM_PlaneFromPoints`: `None` if the triangle is degenerate. The normal
 /// points out of the clock for clockwise ordered points.
-fn plane_from_points(a: Vec3, b: Vec3, c: Vec3) -> Option<[f32; 4]> {
+fn plane_from_points<G: PatchGeometry>(a: Vec3, b: Vec3, c: Vec3) -> Option<[f32; 4]> {
     let d1 = b - a;
     let d2 = c - a;
-    let mut n = d2.cross(d1);
-    if n.normalize() == 0.0 {
+    let mut n = G::cross(d2, d1);
+    if G::normalize(&mut n) == 0.0 {
         return None;
     }
-    Some([n[0], n[1], n[2], a.dot(n)])
+    Some([n[0], n[1], n[2], G::dot(a, n)])
 }
 
 // ===========================================================================
@@ -341,13 +365,13 @@ impl GridPlanes {
 }
 
 /// The `planes`/`facets` work arrays of `CM_PatchCollideFromGrid`.
-#[derive(Default)]
-struct Generator {
+struct Generator<G> {
+    geometry: std::marker::PhantomData<G>,
     planes: Vec<PatchPlane>,
     facets: Vec<Facet>,
 }
 
-impl Generator {
+impl<G: PatchGeometry> Generator<G> {
     fn add_plane(&mut self, plane: [f32; 4]) -> Q3Result<i32> {
         if self.planes.len() == MAX_PATCH_PLANES {
             crate::drop_error!("MAX_PATCH_PLANES");
@@ -369,16 +393,16 @@ impl Generator {
 
     /// `CM_FindPlane`.
     fn find_plane(&mut self, p1: Vec3, p2: Vec3, p3: Vec3) -> Q3Result<i32> {
-        let Some(plane) = plane_from_points(p1, p2, p3) else {
+        let Some(plane) = plane_from_points::<G>(p1, p2, p3) else {
             return Ok(-1);
         };
         let off = |p: Vec3, pl: &[f32; 4]| {
-            let d = (pdot(p, pl) - pl[3]) as f64;
+            let d = (G::dot(p, pnormal(pl)) - pl[3]) as f64;
             !(-PLANE_TRI_EPSILON..=PLANE_TRI_EPSILON).contains(&d)
         };
         // see if the points are close enough to an existing plane
         for (i, pp) in self.planes.iter().enumerate() {
-            if pdot(pnormal(&plane), &pp.plane) < 0.0 {
+            if G::dot(pnormal(&plane), pnormal(&pp.plane)) < 0.0 {
                 continue; // allow backwards planes?
             }
             if off(p1, &pp.plane) || off(p2, &pp.plane) || off(p3, &pp.plane) {
@@ -395,7 +419,7 @@ impl Generator {
             return SIDE_ON;
         }
         let plane = &self.planes[plane_num as usize].plane;
-        let d = (pdot(p, plane) - plane[3]) as f64;
+        let d = (G::dot(p, pnormal(plane)) - plane[3]) as f64;
         if d > PLANE_TRI_EPSILON {
             SIDE_FRONT
         } else if d < -PLANE_TRI_EPSILON {
@@ -475,7 +499,7 @@ impl Generator {
     /// The facet's surface winding chopped by its (inward facing) borders.
     fn facet_winding(&self, facet: &Facet, skip_surface: bool) -> Q3Result<Option<Winding>> {
         let plane = self.planes[facet.surface_plane as usize].plane;
-        let mut w = Some(Winding::base_for_plane(pnormal(&plane), plane[3])?);
+        let mut w = Some(G::base(pnormal(&plane), plane[3])?);
         for j in 0..facet.num_borders {
             let Some(cur) = w else { break };
             let bp = facet.border_planes[j];
@@ -488,7 +512,7 @@ impl Generator {
                 // VectorSubtract( vec3_origin, plane, plane )
                 plane = [0.0 - plane[0], 0.0 - plane[1], 0.0 - plane[2], -plane[3]];
             }
-            w = cur.chop(pnormal(&plane), plane[3], 0.1)?;
+            w = G::chop(cur, pnormal(&plane), plane[3])?;
         }
         Ok(w)
     }
@@ -527,7 +551,7 @@ impl Generator {
         let (mins, maxs) = w.bounds();
         let surface = self.planes[facet.surface_plane as usize];
 
-        let present = |g: &Generator, facet: &Facet, plane: &[f32; 4]| {
+        let present = |g: &Self, facet: &Facet, plane: &[f32; 4]| {
             facet.border_planes[..facet.num_borders]
                 .iter()
                 .any(|&b| plane_equal(&g.planes[b as usize], plane).is_some())
@@ -557,7 +581,7 @@ impl Generator {
             let k = (j + 1) % n;
             let mut vec = w.p[j] - w.p[k];
             // if it's a degenerate edge
-            if vec.normalize() < 0.5 {
+            if G::normalize(&mut vec) < 0.5 {
                 continue;
             }
             snap_vector(&mut vec);
@@ -571,15 +595,15 @@ impl Generator {
                     // construct a plane
                     let mut vec2 = Vec3::ZERO;
                     vec2[axis] = dir;
-                    let mut normal = vec.cross(vec2);
-                    if normal.normalize() < 0.5 {
+                    let mut normal = G::cross(vec, vec2);
+                    if G::normalize(&mut normal) < 0.5 {
                         continue;
                     }
-                    let plane = [normal[0], normal[1], normal[2], w.p[j].dot(normal)];
+                    let plane = [normal[0], normal[1], normal[2], G::dot(w.p[j], normal)];
 
                     // if all the points of the facet winding are behind
                     // this plane, it is a proper edge bevel
-                    if w.p.iter().any(|&p| ((pdot(p, &plane) - plane[3]) as f64) > 0.1) {
+                    if w.p.iter().any(|&p| ((G::dot(p, pnormal(&plane)) - plane[3]) as f64) > 0.1) {
                         continue; // point in front
                     }
                     // if it's the surface plane
@@ -602,7 +626,7 @@ impl Generator {
                     if !flipped {
                         newplane = negate(&newplane);
                     }
-                    if w.clone().chop(pnormal(&newplane), newplane[3], 0.1)?.is_none() {
+                    if G::chop(w.clone(), pnormal(&newplane), newplane[3])?.is_none() {
                         q3_shared::com_dprintf!("WARNING: CM_AddFacetBevels... invalid bevel\n");
                         continue;
                     }
@@ -612,7 +636,9 @@ impl Generator {
         }
 
         // add opposite plane
-        facet.push_border(facet.surface_plane, true);
+        if G::BACK_PLANE {
+            facet.push_border(facet.surface_plane, true);
+        }
         Ok(())
     }
 
@@ -756,6 +782,11 @@ impl PatchCollide {
     /// `CM_GeneratePatchCollide`: builds the facet structure for a patch
     /// mesh. `points` is packed as concatenated rows.
     pub fn generate(width: usize, height: usize, points: &[Vec3]) -> Q3Result<PatchCollide> {
+        Self::generate_with::<GameGeometry>(width, height, points)
+    }
+
+    /// `CM_GeneratePatchCollide` with the geometry routines of the calling tool.
+    pub fn generate_with<G: PatchGeometry>(width: usize, height: usize, points: &[Vec3]) -> Q3Result<Self> {
         if width <= 2 || height <= 2 || points.len() < width * height {
             crate::drop_error!("CM_GeneratePatchFacets: bad parameters: ({width}, {height})");
         }
@@ -798,7 +829,7 @@ impl PatchCollide {
             }
         }
 
-        let mut generator = Generator::default();
+        let mut generator = Generator::<G> { planes: Vec::new(), facets: Vec::new(), geometry: std::marker::PhantomData };
         generator.from_grid(&grid)?;
 
         // expand by one unit for epsilon purposes

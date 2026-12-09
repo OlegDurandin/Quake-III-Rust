@@ -585,6 +585,7 @@ fn winding_error_impl(w: &Winding, bspc_variant: bool) -> Option<(i32, String)> 
 /// `WindingOnPlaneSide` are identical; use the [`Winding`] methods.
 pub mod bspc {
     use super::*;
+    use crate::bsp::fp::{cross, dot, vector_normalize};
 
     /// `MAX_POINTS_ON_WINDING` of code/bspc/l_poly.h.
     pub const MAX_POINTS_ON_WINDING: usize = 96;

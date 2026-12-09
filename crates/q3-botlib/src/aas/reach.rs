@@ -15,6 +15,8 @@
 //!
 //! All travel times are in hundredths of a second.
 
+use super::vec_math::AasVector;
+
 use std::time::Instant;
 
 use q3_shared::math::{angle_vectors, Vec3};
@@ -161,14 +163,14 @@ fn vector_middle(v1: Vec3, v2: Vec3) -> Vec3 {
 
 /// `VectorDistance`.
 fn vector_distance(v1: Vec3, v2: Vec3) -> f32 {
-    (v2 - v1).length()
+    (v2 - v1).aas_length()
 }
 
 /// `VectorBetweenVectors`: true if `v` lies between `v1` and `v2`.
 fn vector_between_vectors(v: Vec3, v1: Vec3, v2: Vec3) -> bool {
     let dir1 = v - v1;
     let dir2 = v - v2;
-    dir1.dot(dir2) <= 0.0
+    dir1.aas_dot(dir2) <= 0.0
 }
 
 /// One candidate of [`closest_edge_points`]: the point `a` on one edge and
@@ -244,11 +246,11 @@ pub fn closest_edge_points(
     // p1, p2: projections of v1, v2 onto the line of the second edge
     if dir2[0] != 0.0 {
         let a2 = dir2[1] / dir2[0];
-        let b2 = v3[1] - a2 * v3[0];
-        p1[0] = (v1.dot(dir2) - (a2 * dir2[0] + b2 * dir2[1])) / dir2[0];
-        p1[1] = a2 * p1[0] + b2;
-        p2[0] = (v2.dot(dir2) - (a2 * dir2[0] + b2 * dir2[1])) / dir2[0];
-        p2[1] = a2 * p2[0] + b2;
+        let b2 = (-a2).mul_add(v3[0], v3[1]);
+        p1[0] = (v1.aas_dot(dir2) - (a2.mul_add(dir2[0], b2 * dir2[1]))) / dir2[0];
+        p1[1] = a2.mul_add(p1[0], b2);
+        p2[0] = (v2.aas_dot(dir2) - (a2.mul_add(dir2[0], b2 * dir2[1]))) / dir2[0];
+        p2[1] = a2.mul_add(p2[0], b2);
     } else {
         p1[0] = v3[0];
         p1[1] = v1[1];
@@ -258,11 +260,11 @@ pub fn closest_edge_points(
     // p3, p4: projections of v3, v4 onto the line of the first edge
     if dir1[0] != 0.0 {
         let a1 = dir1[1] / dir1[0];
-        let b1 = v1[1] - a1 * v1[0];
-        p3[0] = (v3.dot(dir1) - (a1 * dir1[0] + b1 * dir1[1])) / dir1[0];
-        p3[1] = a1 * p3[0] + b1;
-        p4[0] = (v4.dot(dir1) - (a1 * dir1[0] + b1 * dir1[1])) / dir1[0];
-        p4[1] = a1 * p4[0] + b1;
+        let b1 = (-a1).mul_add(v1[0], v1[1]);
+        p3[0] = (v3.aas_dot(dir1) - (a1.mul_add(dir1[0], b1 * dir1[1]))) / dir1[0];
+        p3[1] = a1.mul_add(p3[0], b1);
+        p4[0] = (v4.aas_dot(dir1) - (a1.mul_add(dir1[0], b1 * dir1[1]))) / dir1[0];
+        p4[1] = a1.mul_add(p4[0], b1);
     } else {
         p3[0] = v1[0];
         p3[1] = v3[1];
@@ -270,10 +272,10 @@ pub fn closest_edge_points(
         p4[1] = v4[1];
     }
     // heights from the ground planes (z is still zero in the dot products)
-    p1[2] = (plane2.dist - plane2.normal.dot(p1)) / plane2.normal[2];
-    p2[2] = (plane2.dist - plane2.normal.dot(p2)) / plane2.normal[2];
-    p3[2] = (plane1.dist - plane1.normal.dot(p3)) / plane1.normal[2];
-    p4[2] = (plane1.dist - plane1.normal.dot(p4)) / plane1.normal[2];
+    p1[2] = (plane2.dist - plane2.normal.aas_dot(p1)) / plane2.normal[2];
+    p2[2] = (plane2.dist - plane2.normal.aas_dot(p2)) / plane2.normal[2];
+    p3[2] = (plane1.dist - plane1.normal.aas_dot(p3)) / plane1.normal[2];
+    p4[2] = (plane1.dist - plane1.normal.aas_dot(p4)) / plane1.normal[2];
 
     let mut founddist = false;
     if vector_between_vectors(p1, v3, v4) {
@@ -365,8 +367,8 @@ impl AasWorld {
             let edge = self.r_edge(edgenum);
             let d1 = self.r_vert(edge.v[side]) - v;
             let d2 = self.r_vert(edge.v[1 - side]) - v;
-            let cross = d1.cross(d2);
-            total = (total as f64 + 0.5 * cross.length() as f64) as f32;
+            let cross = d1.aas_cross(d2);
+            total = (total as f64 + 0.5 * cross.aas_length() as f64) as f32;
         }
         total
     }
@@ -386,7 +388,7 @@ impl AasWorld {
             let face = self.r_face(facenum);
             let side = (face.backarea != areanum) as i32;
             let plane = self.r_plane(face.planenum ^ side);
-            let d = -(corner.dot(plane.normal) - plane.dist);
+            let d = -(corner.aas_dot(plane.normal) - plane.dist);
             let a = self.face_area(facenum);
             volume += d * a;
         }
@@ -476,7 +478,7 @@ impl AasWorld {
             return None;
         }
         let mut velocity = ent2origin - origin;
-        let dist = velocity.normalize();
+        let dist = velocity.aas_normalize();
         let mut forward = dist / time;
         forward *= 1.1f32;
         velocity *= forward;
@@ -838,8 +840,8 @@ impl AasWorld {
     pub fn nearby_solid_or_gap(&self, start: Vec3, end: Vec3) -> bool {
         let mut dir = end - start;
         dir[2] = 0.0;
-        dir.normalize();
-        let mut testpoint = end.ma(48.0, dir);
+        dir.aas_normalize();
+        let mut testpoint = end.aas_ma(48.0, dir);
         let mut areanum = self.point_area_num(testpoint);
         if areanum == 0 {
             testpoint[2] += 16.0;
@@ -848,7 +850,7 @@ impl AasWorld {
                 return true;
             }
         }
-        let testpoint = end.ma(64.0, dir);
+        let testpoint = end.aas_ma(64.0, dir);
         let areanum = self.point_area_num(testpoint);
         areanum != 0 && !self.area_swim(areanum) && !self.area_grounded(areanum)
     }
@@ -896,7 +898,7 @@ impl AasWorld {
                         facenum: face1num,
                         edgenum: 0,
                         start,
-                        end: start.ma(-INSIDEUNITS, plane.normal),
+                        end: start.aas_ma(-INSIDEUNITS, plane.normal),
                         traveltype: TRAVEL_SWIM,
                         traveltime,
                         next: NIL,
@@ -960,19 +962,19 @@ impl AasWorld {
                         let edge = self.r_edge(edgenum);
                         let ev0 = self.r_vert(edge.v[0]);
                         let ev1 = self.r_vert(edge.v[1]);
-                        let length = (ev1 - ev0).length();
+                        let length = (ev1 - ev0).aas_length();
                         let mut start = (ev0 + ev1) * 0.5;
                         let mut end = start;
                         // the face edges wind counter clockwise, so this
                         // normal points into area 2
                         let edgevec = self.r_vert(edge.v[side]) - self.r_vert(edge.v[1 - side]);
                         let plane2 = self.r_plane(face2.planenum);
-                        let mut normal = edgevec.cross(plane2.normal);
-                        normal.normalize();
-                        end = end.ma(INSIDEUNITS_WALKEND, normal);
+                        let mut normal = edgevec.aas_cross(plane2.normal);
+                        normal.aas_normalize();
+                        end = end.aas_ma(INSIDEUNITS_WALKEND, normal);
                         start = ma64(start, INSIDEUNITS_WALKSTART, normal);
                         end[2] += 0.125;
-                        let height = invgravity.dot(start);
+                        let height = invgravity.aas_dot(start);
                         if height < bestheight || (height < bestheight + 1.0 && length > bestlength) {
                             bestheight = height;
                             bestlength = length;
@@ -1059,7 +1061,7 @@ impl AasWorld {
                 if area1swim {
                     // from a liquid area, any roughly horizontal face
                     let plane = self.r_plane(groundface1.planenum ^ (!faceside1) as i32);
-                    if (plane.normal.dot(invgravity) as f64) < 0.7 {
+                    if (plane.normal.aas_dot(invgravity) as f64) < 0.7 {
                         continue;
                     }
                 } else {
@@ -1080,11 +1082,11 @@ impl AasWorld {
                 let mut v2 = self.r_vert(edge1.v[side1 as usize]);
                 // vertical plane through the edge, normal into area 2
                 let edgevec = v2 - v1;
-                let mut normal = edgevec.cross(invgravity);
-                normal.normalize();
+                let mut normal = edgevec.aas_cross(invgravity);
+                normal.aas_normalize();
                 // NOTE: C reuses this variable for the step height below,
                 // so later edges of area 2 are tested against that value
-                let mut dist = normal.dot(v1);
+                let mut dist = normal.aas_dot(v1);
                 for j in 0..area2.numfaces {
                     let groundface2 = self.r_face(self.r_faceindex(area2.firstface + j));
                     if groundface2.faceflags & FACE_GROUND == 0 {
@@ -1096,26 +1098,26 @@ impl AasWorld {
                         let mut v3 = self.r_vert(edge2.v[0]);
                         let mut v4 = self.r_vert(edge2.v[1]);
                         // both end points must be in the vertical plane
-                        let diff = (normal.dot(v3) - dist) as f64;
+                        let diff = (normal.aas_dot(v3) - dist) as f64;
                         if diff < -0.1 || diff > 0.1 {
                             continue;
                         }
-                        let diff = (normal.dot(v4) - dist) as f64;
+                        let diff = (normal.aas_dot(v4) - dist) as f64;
                         if diff < -0.1 || diff > 0.1 {
                             continue;
                         }
                         // project both edges into the plane: x along the
                         // edge, y up (gravity is vertical, so y is z)
-                        let ort = invgravity.cross(normal);
-                        let ortdot = ort.dot(ort);
+                        let ort = invgravity.aas_cross(normal);
+                        let ortdot = ort.aas_dot(ort);
                         let mut y1 = v1[2];
                         let mut y2 = v2[2];
                         let mut y3 = v3[2];
                         let mut y4 = v4[2];
-                        let mut x1 = v1.dot(ort) / ortdot;
-                        let mut x2 = v2.dot(ort) / ortdot;
-                        let mut x3 = v3.dot(ort) / ortdot;
-                        let mut x4 = v4.dot(ort) / ortdot;
+                        let mut x1 = v1.aas_dot(ort) / ortdot;
+                        let mut x2 = v2.aas_dot(ort) / ortdot;
+                        let mut x3 = v3.aas_dot(ort) / ortdot;
+                        let mut x4 = v4.aas_dot(ort) / ortdot;
                         if x1 > x2 {
                             std::mem::swap(&mut x1, &mut x2);
                             std::mem::swap(&mut y1, &mut y2);
@@ -1198,7 +1200,7 @@ impl AasWorld {
                             end = p2area2;
                         }
                         // length of the overlapping part
-                        let length = (p2area2 - p1area2).length();
+                        let length = (p2area2 - p1area2).aas_length();
                         if groundface1.faceflags & FACE_GROUND != 0 {
                             if dist < ground_bestdist || (dist < ground_bestdist + 1.0 && length > ground_bestlength) {
                                 ground_bestdist = dist;
@@ -1236,7 +1238,7 @@ impl AasWorld {
                 facenum: 0,
                 edgenum: ground_bestarea2groundedgenum,
                 start: ma64(ground_beststart, INSIDEUNITS_WALKSTART, ground_bestnormal),
-                end: ground_bestend.ma(INSIDEUNITS_WALKEND, ground_bestnormal),
+                end: ground_bestend.aas_ma(INSIDEUNITS_WALKEND, ground_bestnormal),
                 traveltype: TRAVEL_WALK,
                 traveltime,
                 next: NIL,
@@ -1251,7 +1253,7 @@ impl AasWorld {
         // a water jump: higher than a step with liquid deep enough below
         // the ledge
         if water_foundreach {
-            let mut testpoint = water_bestend.ma(-INSIDEUNITS, water_bestnormal);
+            let mut testpoint = water_bestend.aas_ma(-INSIDEUNITS, water_bestnormal);
             testpoint[2] -= self.settings.phys_maxwaterjump;
             let testarea = self.point_area_num(testpoint);
             if self.r_settings(testarea).areaflags & AREA_LIQUID != 0
@@ -1266,7 +1268,7 @@ impl AasWorld {
                     facenum: 0,
                     edgenum: water_bestarea2groundedgenum,
                     start: water_beststart,
-                    end: water_bestend.ma(INSIDEUNITS_WATERJUMP, water_bestnormal),
+                    end: water_bestend.aas_ma(INSIDEUNITS_WATERJUMP, water_bestnormal),
                     traveltype: TRAVEL_WATERJUMP,
                     traveltime: to_traveltime(self.settings.rs_waterjump as f64),
                     next: NIL,
@@ -1293,7 +1295,7 @@ impl AasWorld {
                 facenum: 0,
                 edgenum: ground_bestarea2groundedgenum,
                 start: ma64(ground_beststart, INSIDEUNITS_WALKSTART, ground_bestnormal),
-                end: ground_bestend.ma(INSIDEUNITS_WALKEND, ground_bestnormal),
+                end: ground_bestend.aas_ma(INSIDEUNITS_WALKEND, ground_bestnormal),
                 traveltype: TRAVEL_BARRIERJUMP,
                 traveltime: to_traveltime(self.settings.rs_barrierjump as f64),
                 next: NIL,
@@ -1314,7 +1316,7 @@ impl AasWorld {
                     facenum: 0,
                     edgenum: ground_bestarea2groundedgenum,
                     start: ma64(ground_beststart, INSIDEUNITS_WALKSTART, ground_bestnormal),
-                    end: ground_bestend.ma(INSIDEUNITS_WALKEND, ground_bestnormal),
+                    end: ground_bestend.aas_ma(INSIDEUNITS_WALKEND, ground_bestnormal),
                     traveltype: TRAVEL_WALK,
                     traveltime: 1,
                     next: NIL,
@@ -1327,7 +1329,7 @@ impl AasWorld {
             }
             if self.settings.rs_maxfallheight == 0.0 || ground_bestdist.abs() < self.settings.rs_maxfallheight {
                 // the fall path must be free of solids
-                ground_bestend = ground_bestend.ma(INSIDEUNITS, ground_bestnormal);
+                ground_bestend = ground_bestend.aas_ma(INSIDEUNITS, ground_bestnormal);
                 let mut start = ground_bestend;
                 start[2] = ground_beststart[2];
                 let mut end = ground_bestend;
@@ -1394,7 +1396,7 @@ impl AasWorld {
         }
         if trace.fraction < 1.0 {
             let plane = self.r_plane(trace.planenum);
-            if (plane.normal.dot(up) as f64) >= 0.7
+            if (plane.normal.aas_dot(up) as f64) >= 0.7
                 && imp.point_contents(trace.endpos) & (CONTENTS_LAVA | CONTENTS_SLIME) == 0
                 && teststart[2] - trace.endpos[2] <= self.settings.phys_maxbarrier
             {
@@ -1498,18 +1500,18 @@ impl AasWorld {
             // reject jumps with hardly any horizontal distance
             let mut dir = bestend - beststart;
             dir[2] = 0.0;
-            if dir.length() < 10.0 {
+            if dir.aas_length() < 10.0 {
                 return false;
             }
         }
         // there must be a real gap just past the start and before the end
         let mut dir = bestend - beststart;
-        dir.normalize();
-        let teststart = beststart.ma(1.0, dir);
+        dir.aas_normalize();
+        let teststart = beststart.aas_ma(1.0, dir);
         if self.r_jump_gap_check(imp, teststart).is_none() {
             return false;
         }
-        let teststart = bestend.ma(-1.0, dir);
+        let teststart = bestend.aas_ma(-1.0, dir);
         if self.r_jump_gap_check(imp, teststart).is_none() {
             return false;
         }
@@ -1519,8 +1521,8 @@ impl AasWorld {
         cmdmove[2] = if traveltype & TRAVELTYPE_MASK == TRAVEL_JUMP { self.settings.phys_jumpvel } else { 0.0 };
         let mut dir = bestend - beststart;
         dir[2] = 0.0;
-        dir.normalize();
-        let sidewards = dir.cross(up);
+        dir.aas_normalize();
+        let sidewards = dir.aas_cross(up);
         let mut stopevent = SE_HITGROUND | SE_ENTERWATER | SE_ENTERSLIME | SE_ENTERLAVA | SE_HITGROUNDDAMAGE;
         if !self.area_cluster_portal(area1num) && !self.area_cluster_portal(area2num) {
             stopevent |= SE_TOUCHCLUSTERPORTAL;
@@ -1536,7 +1538,7 @@ impl AasWorld {
             };
             let mut dir = testend - beststart;
             dir[2] = 0.0;
-            dir.normalize();
+            dir.aas_normalize();
             let velocity = dir * speed;
             let mv = self.predict_client_movement(
                 imp,
@@ -1566,7 +1568,7 @@ impl AasWorld {
             }
             // it must land in area 2; trace back a little as the jump may
             // have rushed through the area
-            let mut teststart = mv.endpos.ma(-64.0, dir);
+            let mut teststart = mv.endpos.aas_ma(-64.0, dir);
             teststart[2] += 1.0;
             let (areas, _) = self.trace_areas(mv.endpos, teststart, 10);
             if areas.contains(&area2num) {
@@ -1581,7 +1583,7 @@ impl AasWorld {
         let mut dir = bestend - beststart;
         let height = dir[2];
         dir[2] = 0.0;
-        let mut traveltime = if traveltype & TRAVELTYPE_MASK == TRAVEL_WALKOFFLEDGE && height > dir.length() {
+        let mut traveltime = if traveltype & TRAVELTYPE_MASK == TRAVEL_WALKOFFLEDGE && height > dir.aas_length() {
             to_traveltime(
                 (self.settings.rs_startwalkoffledge + height * 50.0 / self.settings.phys_gravity) as f64,
             )
@@ -1687,16 +1689,16 @@ impl AasWorld {
         // move the points well into the areas (32 is more than the bot's
         // half width of 16)
         let sharededgevec = v2 - v1;
-        let mut dir = plane1.normal.cross(sharededgevec);
-        dir.normalize();
-        area1point = area1point.ma(-32.0, dir);
-        area2point = area2point.ma(32.0, dir);
+        let mut dir = plane1.normal.aas_cross(sharededgevec);
+        dir.aas_normalize();
+        area1point = area1point.aas_ma(-32.0, dir);
+        area2point = area2point.aas_ma(32.0, dir);
 
         // ioq3 fix: fabsf instead of the integer abs() of the original,
         // which truncated the dot products to 0 and made nearly every face
         // count as vertical
-        let ladderface1vertical = (plane1.normal.dot(up).abs() as f64) < 0.1;
-        let ladderface2vertical = (plane2.normal.dot(up).abs() as f64) < 0.1;
+        let ladderface1vertical = (plane1.normal.aas_dot(up).abs() as f64) < 0.1;
+        let ladderface2vertical = (plane2.normal.aas_dot(up).abs() as f64) < 0.1;
         // only vertical ladder faces have reachabilities
         if !ladderface1vertical && !ladderface2vertical {
             return false;
@@ -1705,15 +1707,15 @@ impl AasWorld {
         // and a shared edge that isn't too steep: climb both ways
         if ladderface1vertical
             && ladderface2vertical
-            && (plane1.normal.dot(plane2.normal) as f64) > 0.7
-            && (sharededgevec.dot(up).abs() as f64) < 0.7
+            && (plane1.normal.aas_dot(plane2.normal) as f64) > 0.7
+            && (sharededgevec.aas_dot(up).abs() as f64) < 0.7
         {
             let r = LReachability {
                 areanum: area2num,
                 facenum: ladderface1num,
                 edgenum: sharededgenum.abs(),
                 start: area1point,
-                end: area2point.ma(-3.0, plane1.normal),
+                end: area2point.aas_ma(-3.0, plane1.normal),
                 traveltype: TRAVEL_LADDER,
                 traveltime: 10,
                 next: NIL,
@@ -1727,7 +1729,7 @@ impl AasWorld {
                 facenum: ladderface2num,
                 edgenum: sharededgenum.abs(),
                 start: area2point,
-                end: area1point.ma(-3.0, plane1.normal),
+                end: area1point.aas_ma(-3.0, plane1.normal),
                 traveltype: TRAVEL_LADDER,
                 traveltime: 10,
                 next: NIL,
@@ -1743,7 +1745,7 @@ impl AasWorld {
         if ladderface1vertical && ladderface2.faceflags & FACE_GROUND != 0 {
             let mut end = area2point;
             end[2] += 16.0;
-            let end = end.ma(-15.0, plane1.normal);
+            let end = end.aas_ma(-15.0, plane1.normal);
             let r = LReachability {
                 areanum: area2num,
                 facenum: ladderface1num,
@@ -1792,7 +1794,7 @@ impl AasWorld {
             }
             let plane1 = self.r_plane(ladderface1.planenum);
             // trace down from the middle of that edge (no entities)
-            let mut start = lowestpoint.ma(5.0, plane1.normal);
+            let mut start = lowestpoint.aas_ma(5.0, plane1.normal);
             let mut end = start;
             start[2] += 5.0;
             end[2] -= 100.0;
@@ -1806,7 +1808,7 @@ impl AasWorld {
                 if face2.faceflags & FACE_LADDER != 0 {
                     let plane2 = self.r_plane(face2.planenum);
                     // ioq3 fix: fabsf, see above
-                    if (plane2.normal.dot(up).abs() as f64) < 0.1 {
+                    if (plane2.normal.aas_dot(up).abs() as f64) < 0.1 {
                         hasvertical = true;
                         break;
                     }
@@ -1836,7 +1838,7 @@ impl AasWorld {
                 }
                 self.reach.counts.ladder += 1;
                 // jump to a point a little into and up the ladder
-                let mut end = lowestpoint.ma(-5.0, plane1.normal);
+                let mut end = lowestpoint.aas_ma(-5.0, plane1.normal);
                 end[2] += 10.0;
                 let r = LReachability {
                     areanum: area1num,
@@ -2069,9 +2071,9 @@ impl AasWorld {
             pos2[2] -= height;
             // just above the plat in its bottom and top positions
             let mids = mins + maxs;
-            let mut platbottom = pos2.ma(0.5, mids);
+            let mut platbottom = pos2.aas_ma(0.5, mids);
             platbottom[2] = maxs[2] - (pos1[2] - pos2[2]) + 2.0;
-            let mut plattop = pos2.ma(0.5, mids);
+            let mut plattop = pos2.aas_ma(0.5, mids);
             plattop[2] = maxs[2] + 2.0;
             for i in 0..3 {
                 mins[i] -= 1.0;
@@ -2157,7 +2159,7 @@ impl AasWorld {
                         // the start point, a bit out from the plat; skip it
                         // when it is still inside the plat bounds
                         let mut dir = bottomorg - platbottom;
-                        dir.normalize();
+                        dir.aas_normalize();
                         dir[0] = bottomorg[0] + 24.0 * dir[0];
                         dir[1] = bottomorg[1] + 24.0 * dir[1];
                         dir[2] = bottomorg[2];
@@ -2262,7 +2264,7 @@ impl AasWorld {
             }
             let mut hordir = bestend - beststart;
             hordir[2] = 0.0;
-            let hordist = hordir.length();
+            let hordist = hordir.aas_length();
             if hordist > maxjump {
                 continue;
             }
@@ -2284,7 +2286,7 @@ impl AasWorld {
             // ioq3 fix: no plane yet (no ground face seen) gives a height
             // of zero instead of a null pointer dereference
             if let Some(bp) = bestfaceplane {
-                testpoint[2] = (bp.dist - bp.normal.dot(testpoint)) / bp.normal[2];
+                testpoint[2] = (bp.dist - bp.normal.aas_dot(testpoint)) / bp.normal[2];
             }
             // C passes the signed face number (out of bounds when
             // negative); the face itself is meant
@@ -2418,10 +2420,10 @@ impl AasWorld {
                         let srstart = self.reach.heap[sr].start;
                         let mut dir = srstart - org;
                         dir[2] = 0.0;
-                        dir.normalize();
-                        let mut start = srstart.ma(1.0, dir);
+                        dir.aas_normalize();
+                        let mut start = srstart.aas_ma(1.0, dir);
                         start[2] += 1.0;
-                        let mut end = srstart.ma(16.0, dir);
+                        let mut end = srstart.aas_ma(16.0, dir);
                         end[2] += 1.0;
                         let (areas, points) = self.trace_areas(start, end, 10);
                         if areas.is_empty() {
@@ -2483,6 +2485,11 @@ impl AasWorld {
     pub fn reachability_jump_pad(&mut self, imp: &mut dyn BotImport, vars: &mut LibVars) {
         let bot_visualizejumppads = vars.value("bot_visualizejumppads", "0") as i32;
         let mut ent = self.next_bsp_entity(0);
+        // Both GPL bspc and ioquake3 leave the fast horizontal pad's entity -1
+        // links in place on their early continue. Later overlapping triggers
+        // therefore see only newly linked areas. Track membership locally so
+        // this compiler bookkeeping does not consume the game's link heap.
+        let mut linked_fast_pad_areas = std::collections::HashSet::new();
         'ents: while ent != 0 {
             let this = ent;
             ent = self.next_bsp_entity(ent);
@@ -2494,7 +2501,8 @@ impl AasWorld {
                 continue;
             };
             // the areas the trigger brush is in
-            let areas = self.r_client_bbox_areas(absmins, absmaxs, PRESENCE_CROUCH);
+            let mut areas = self.r_client_bbox_areas(absmins, absmaxs, PRESENCE_CROUCH);
+            areas.retain(|a| !linked_fast_pad_areas.contains(a));
             if !areas.iter().any(|&a| self.area_jump_pad(a)) {
                 bot_print!(PRT_MESSAGE, "trigger_push not in any jump pad area\n");
                 continue;
@@ -2572,6 +2580,7 @@ impl AasWorld {
                 }
             }
             if velocity[0].abs() > 100.0 || velocity[1].abs() > 100.0 {
+                linked_fast_pad_areas.extend(areas);
                 continue;
             }
             // areas reachable with air control
@@ -2606,7 +2615,7 @@ impl AasWorld {
                     }
                     let mut dir = facecenter - areastart;
                     dir[2] = 0.0;
-                    dir.normalize();
+                    dir.aas_normalize();
                     let cmdmove = dir * speed;
                     let mv = self.predict_client_movement(
                         imp,
@@ -2714,7 +2723,7 @@ impl AasWorld {
             // the face must face the start point
             let v = self.r_vert(self.r_edge(self.r_edgeindex(face2.firstedge)).v[0]);
             let dir = v - areastart;
-            if faceplane.normal.dot(dir) > 0.0 {
+            if faceplane.normal.aas_dot(dir) > 0.0 {
                 continue;
             }
             let facecenter = self.face_center(face2num);
@@ -2722,13 +2731,13 @@ impl AasWorld {
             if facecenter[2] < areastart[2] + 64.0 {
                 continue;
             }
-            if faceplane.normal.dot(down) < 0.0 {
+            if faceplane.normal.aas_dot(down) < 0.0 {
                 continue;
             }
             let mut dir = facecenter - areastart;
             let z = dir[2];
             dir[2] = 0.0;
-            let hordist = dir.length();
+            let hordist = dir.aas_length();
             if hordist == 0.0 {
                 continue;
             }
@@ -2740,7 +2749,7 @@ impl AasWorld {
                 continue;
             }
             start = facecenter;
-            let end = facecenter.ma(-500.0, faceplane.normal);
+            let end = facecenter.aas_ma(-500.0, faceplane.normal);
             let bsptrace = imp.trace(start, Vec3::ZERO, Vec3::ZERO, end, 0, CONTENTS_SOLID);
             // not into the sky, and the wall must be near the AAS face
             if bsptrace.surface.flags & SURF_SKY != 0 || bsptrace.fraction * 500.0 > 32.0 {
@@ -2748,12 +2757,12 @@ impl AasWorld {
             }
             // a full box from the ground to the hook point
             let mut dir = facecenter - areastart;
-            dir.normalize();
-            start = areastart.ma(4.0, dir);
+            dir.aas_normalize();
+            start = areastart.aas_ma(4.0, dir);
             let end = bsptrace.endpos;
             let trace = self.trace_client_bbox(imp, start, end, PRESENCE_NORMAL, -1);
             let dir = trace.endpos - facecenter;
-            if dir.length() > 24.0 {
+            if dir.aas_length() > 24.0 {
                 continue;
             }
             // and down from there to safe ground
@@ -2794,7 +2803,7 @@ impl AasWorld {
                 end,
                 traveltype: TRAVEL_GRAPPLEHOOK,
                 traveltime: to_traveltime(
-                    self.settings.rs_startgrapple as f64 + (end - areastart).length() as f64 * 0.25,
+                    self.settings.rs_startgrapple as f64 + (end - areastart).aas_length() as f64 * 0.25,
                 ),
                 next: NIL,
             };
@@ -2908,7 +2917,7 @@ impl AasWorld {
             }
             let mut dir = facecenter - areastart;
             dir[2] = 0.0;
-            dir.normalize();
+            dir.aas_normalize();
             let cmdmove = dir * speed;
             let velocity = Vec3::new(0.0, 0.0, zvel);
             let mv = self.predict_client_movement(
@@ -3026,10 +3035,10 @@ impl AasWorld {
                         let plane = self.r_plane(face1.planenum);
                         // a point just past the edge
                         let sharededgevec = v2 - v1;
-                        let mut dir = plane.normal.cross(sharededgevec);
-                        dir.normalize();
+                        let mut dir = plane.normal.aas_cross(sharededgevec);
+                        dir.aas_normalize();
                         let mut mid = (v1 + v2) * 0.5;
-                        mid = mid.ma(8.0, dir);
+                        mid = mid.aas_ma(8.0, dir);
                         let mut testend = mid;
                         testend[2] -= 1000.0;
                         let trace = self.trace_client_bbox(imp, mid, testend, PRESENCE_CROUCH, -1);

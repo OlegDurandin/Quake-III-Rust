@@ -57,6 +57,7 @@ fn parse_entity(script: &mut Script) -> Result<Option<Entity>> {
     Ok(Some(Entity { epairs }))
 }
 /// `Q3_ParseEntities`. BSPC disables escape processing and adjacent string concatenation.
+/// Includes `LoadScriptMemory`.
 pub(super) fn entities(bytes: &[u8]) -> Result<Vec<Entity>> {
     let mut script = Script::load_memory(bytes, "*Quake3 bsp file");
     script.set_flags(SCFL_NOSTRINGWHITESPACES | SCFL_NOSTRINGESCAPECHARS);
@@ -76,6 +77,7 @@ struct Face<'a> {
     dist: f32,
 }
 /// `Q3_SurfacePlane`.
+/// Includes `VectorNormalize`, `CrossProduct`.
 fn surface_plane(verts: &[DrawVert]) -> (Vec3, f32) {
     let p0 = Vec3(verts[0].xyz);
     let mut n = Vec3::ZERO;
@@ -118,6 +120,7 @@ fn face_on_winding(face: &Face, mut w: Winding) -> Result<f32> {
     Ok(winding_area(&w))
 }
 /// `Q3_BrushSideWinding`.
+/// Includes `CopyWinding`.
 fn side_winding(planes: &[DPlane], sides: &[DBrushSide], base: usize) -> Result<Option<Winding>> {
     let p = planes[base];
     let mut w = base_winding_for_plane(p.normal_vec(), p.dist)?;
@@ -148,6 +151,7 @@ pub(super) fn winding_is_tiny(w: &Winding) -> bool {
         < 3
 }
 /// `Q3_FindVisibleBrushSides`.
+/// Includes `WindingError`.
 pub(super) fn visible_sides(b: &BspFile, force: bool) -> Result<Vec<bool>> {
     for s in &b.brush_sides {
         let i = s.plane_num as usize;

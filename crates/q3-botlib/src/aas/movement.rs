@@ -5,6 +5,8 @@
 //! `AAS_TraceClientBBox`) instead of the BSP, so bots can test what a move
 //! command would do. The C global `aassettings` is [`AasWorld::settings`].
 
+use super::vec_math::AasVector;
+
 use q3_shared::math::{PITCH, ROLL, Vec3, YAW, angle_vectors};
 use q3_shared::surfaceflags::{CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_SOLID, CONTENTS_WATER};
 
@@ -29,6 +31,15 @@ const UP: Vec3 = Vec3([0.0, 0.0, 1.0]);
 /// `a + b * s` computed in double, as C does when `s` is a double literal.
 fn ma_f64(a: Vec3, s: f64, b: Vec3) -> Vec3 {
     Vec3([0, 1, 2].map(|i| (a[i] as f64 + b[i] as f64 * s) as f32))
+}
+
+/// The aliased `VectorMA` in `AAS_PredictClientMovement` re-evaluates
+/// its DotProduct argument after writing each component.
+fn slide_velocity(mut velocity: Vec3, normal: Vec3) -> Vec3 {
+    for axis in 0..3 {
+        velocity[axis] = normal[axis].mul_add(-velocity.aas_dot(normal), velocity[axis]);
+    }
+    velocity
 }
 
 impl AasWorld {
@@ -127,7 +138,7 @@ impl AasWorld {
                 continue;
             }
             let plane = self.move_plane(face.planenum ^ side);
-            if (plane.normal.dot(origin) - plane.dist).abs() < 3.0
+            if (plane.normal.aas_dot(origin) - plane.dist).abs() < 3.0
                 && self.point_inside_face(facenum.abs(), origin, 0.1)
             {
                 return true;
@@ -148,7 +159,7 @@ impl AasWorld {
         if origin[2] - trace.endpos[2] > 10.0 {
             return false;
         }
-        self.move_plane(trace.planenum).normal.dot(UP) >= self.settings.phys_maxsteepness
+        self.move_plane(trace.planenum).normal.aas_dot(UP) >= self.settings.phys_maxsteepness
     }
 
     /// `AAS_Swimming`: whether a bot at `origin` is in a liquid.
@@ -175,7 +186,7 @@ impl AasWorld {
     /// damaging fall.
     pub fn jump_reach_run_start(&mut self, imp: &mut dyn BotImport, reach: &AasReachability) -> Vec3 {
         let mut hordir = Vec3([reach.start[0] - reach.end[0], reach.start[1] - reach.end[1], 0.0]);
-        hordir.normalize();
+        hordir.aas_normalize();
         let mut start = reach.start;
         start[2] += 1.0;
         let cmdmove = hordir * 400.0;
@@ -219,12 +230,12 @@ impl AasWorld {
             start[i] += forward[i] * rocketoffset[0] + right[i] * rocketoffset[1];
         }
         start[2] += rocketoffset[2];
-        let end = start.ma(500.0, forward);
+        let end = start.aas_ma(500.0, forward);
         let bsptrace = imp.trace(start, Vec3::ZERO, Vec3::ZERO, end, 1, CONTENTS_SOLID);
         // splash damage falls off with the distance to the box center
         let center = ma_f64(origin, 0.5, botmins + botmaxs);
         let v = bsptrace.endpos - center;
-        let mut points = (radiusdamage as f64 - 0.5 * v.length() as f64) as f32;
+        let mut points = (radiusdamage as f64 - 0.5 * v.aas_length() as f64) as f32;
         if points < 0.0 {
             points = 0.0;
         }
@@ -233,7 +244,8 @@ impl AasWorld {
         points = (points as f64 * 0.5) as f32;
         let mass = 200.0f32;
         let knockback = points;
-        let (dir, _) = (origin - bsptrace.endpos).normalized();
+        let mut dir = origin - bsptrace.endpos;
+        dir.aas_normalize();
         let scale = 1600.0 * knockback as f64 / mass as f64;
         let kvel_z = (dir[2] as f64 * scale) as f32;
         kvel_z + self.settings.phys_jumpvel
@@ -251,19 +263,19 @@ impl AasWorld {
 
     /// `AAS_Accelerate`: Quake 2 style acceleration towards `wishdir`.
     pub fn accelerate(&self, velocity: Vec3, frametime: f32, wishdir: Vec3, wishspeed: f32, accel: f32) -> Vec3 {
-        let currentspeed = velocity.dot(wishdir);
+        let currentspeed = velocity.aas_dot(wishdir);
         let addspeed = wishspeed - currentspeed;
         if addspeed <= 0.0 {
             return velocity;
         }
         let accelspeed = (accel * frametime * wishspeed).min(addspeed);
-        velocity + wishdir * accelspeed
+        velocity.aas_ma(accelspeed, wishdir)
     }
 
     /// `AAS_ApplyFriction`: ground friction on the horizontal velocity.
     pub fn apply_friction(&self, vel: Vec3, friction: f32, stopspeed: f32, frametime: f32) -> Vec3 {
         let mut vel = vel;
-        let speed = (vel[0] * vel[0] + vel[1] * vel[1]).sqrt();
+        let speed = (vel[0].mul_add(vel[0], vel[1] * vel[1])).sqrt();
         if speed != 0.0 {
             let control = if speed < stopspeed { stopspeed } else { speed };
             let mut newspeed = speed - frametime * control * friction;
@@ -440,7 +452,7 @@ impl AasWorld {
                 } else {
                     wishdir[2] = 0.0;
                 }
-                let mut wishspeed = wishdir.normalize();
+                let mut wishspeed = wishdir.aas_normalize();
                 if wishspeed > maxvel {
                     wishspeed = maxvel;
                 }
@@ -497,7 +509,7 @@ impl AasWorld {
                 org = trace.endpos;
                 if trace.fraction < 1.0 {
                     let plane = self.move_plane(trace.planenum);
-                    if stopevent & SE_HITGROUNDAREA != 0 && plane.normal.dot(UP) > st.phys_maxsteepness {
+                    if stopevent & SE_HITGROUNDAREA != 0 && plane.normal.aas_dot(UP) > st.phys_maxsteepness {
                         let mut start = org;
                         start[2] = (start[2] as f64 + 0.5) as f32;
                         if self.point_area_num(start) == stopareanum {
@@ -524,7 +536,7 @@ impl AasWorld {
                         let steptrace = self.trace_client_bbox(imp, start, stepend, presencetype, entnum);
                         if steptrace.startsolid == 0 {
                             let plane2 = self.move_plane(steptrace.planenum);
-                            if plane2.normal.dot(UP) > st.phys_maxsteepness {
+                            if plane2.normal.aas_dot(UP) > st.phys_maxsteepness {
                                 left_test_vel = end - steptrace.endpos;
                                 left_test_vel[2] = 0.0;
                                 frame_test_vel[2] = 0.0;
@@ -541,10 +553,10 @@ impl AasWorld {
                     if !step {
                         // slide: project the remaining and the frame
                         // velocity onto the plane hit
-                        left_test_vel = left_test_vel.ma(-left_test_vel.dot(plane.normal), plane.normal);
+                        left_test_vel = slide_velocity(left_test_vel, plane.normal);
                         let old_frame_test_vel = frame_test_vel;
-                        frame_test_vel = frame_test_vel.ma(-frame_test_vel.dot(plane.normal), plane.normal);
-                        if plane.normal.dot(UP) > st.phys_maxsteepness {
+                        frame_test_vel = slide_velocity(frame_test_vel, plane.normal);
+                        if plane.normal.aas_dot(UP) > st.phys_maxsteepness {
                             onground = true;
                         }
                         if stopevent & SE_HITGROUNDDAMAGE != 0 {
@@ -750,7 +762,7 @@ impl AasWorld {
         if !self.swimming(imp, origin) {
             dir[2] = 0.0;
         }
-        dir.normalize();
+        dir.aas_normalize();
         let mut cmdmove = dir * 400.0;
         cmdmove[2] = 224.0;
         self.clear_shown_debug_lines(imp);
@@ -795,7 +807,7 @@ impl AasWorld {
         if t + zvel / g == 0.0 {
             return None;
         }
-        let hdist = ((dir[0] * dir[0] + dir[1] * dir[1]) as f64).sqrt();
+        let hdist = ((dir[0].mul_add(dir[0], dir[1] * dir[1])) as f64).sqrt();
         let velocity = (hdist / (t + zvel / g) as f64) as f32;
         if velocity > maxvel {
             return None;

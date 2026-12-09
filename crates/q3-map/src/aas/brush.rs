@@ -63,6 +63,7 @@ fn always_triggered_r(es: &[Entity], target: &str, marked: &mut [bool]) -> bool 
     false
 }
 /// `AAS_ValidEntity`.
+/// Includes `AAS_AlwaysTriggered`.
 fn valid_entity(es: &[Entity], i: usize) -> bool {
     let e = &es[i];
     if i == 0 {
@@ -123,6 +124,7 @@ fn expand(planes: &mut Planes, b: &mut Brush, bbox: &AasBBox, capsule: bool) -> 
     Ok(())
 }
 /// `AAS_MakeBrushWindings`.
+/// Includes `FreeBrushWindings`, `WindingBounds`.
 pub(super) fn make_windings(planes: &Planes, b: &mut Brush) -> Result<()> {
     (b.mins, b.maxs) = clear_bounds();
     for i in 0..b.sides.len() {
@@ -261,6 +263,7 @@ fn rotate_door(ps: &mut Planes, b: &mut Brush, e: &Entity) -> Result<()> {
     Ok(())
 }
 /// `AAS_PositionBrush`.
+/// Includes `GetVectorForKey`, `ValueForKey`, `FloatForKey`.
 fn position(planes: &mut Planes, b: &mut Brush, e: &Entity, model: usize) -> Result<()> {
     let origin = e.vector_for_key("origin");
     if e.value_for_key("classname") == "func_door_rotating" {
@@ -319,6 +322,7 @@ impl Map {
         })
     }
     /// `AAS_CreateMapBrushes`.
+    /// Includes `AAS_CopyMapBrush`.
     fn create_brushes(
         &mut self,
         mut b: Brush,
@@ -361,6 +365,7 @@ impl Map {
         Ok(())
     }
     /// `Q3_BSPBrushToMapBrush`.
+    /// Includes `Q3_BrushContents`.
     fn from_brush(
         &mut self,
         bsp: &BspFile,
@@ -407,6 +412,7 @@ impl Map {
         Ok(b)
     }
     /// `Q3_LoadMapFromBSP`.
+    /// Includes `Q3_ParseBSPBrushes`, `Q3_ParseBSPEntity`, `LoadMapFromBSP`, `Q3_ResetMapLoading`, `ResetMapLoading`.
     pub fn load(
         bsp: &BspFile,
         es: &[Entity],
@@ -479,22 +485,19 @@ impl Map {
                 .iter()
                 .map(|p| Vec3(p.xyz))
                 .collect();
-            let patch =
-                PatchCollide::generate(s.patch_width as usize, s.patch_height as usize, &points)
-                    .map_err(|e| Error(e.to_string()))?;
+            let patch = PatchCollide::generate_with::<BspcGeometry>(
+                s.patch_width as usize,
+                s.patch_height as usize,
+                &points,
+            )
+            .map_err(|e| Error(e.to_string()))?;
             for f in &patch.facets {
                 let mut plane = |i: i32| {
                     let [x, y, z, d] = patch.planes[i as usize].plane;
                     self.planes.find(Vec3([x, y, z]), d)
                 };
                 let front = plane(f.surface_plane)?;
-                // CM_AddFacetBevels adds the final back plane only outside a BSPC build.
-                let count = f.num_borders
-                    - usize::from(
-                        f.num_borders > 0
-                            && f.border_planes[f.num_borders - 1] == f.surface_plane
-                            && f.border_inward[f.num_borders - 1],
-                    );
+                let count = f.num_borders;
                 let mut sides = vec![Side::default(); count + 2];
                 sides[0] = Side {
                     plane: front,
@@ -541,5 +544,35 @@ impl Map {
             }
         }
         Ok(())
+    }
+}
+
+/// `CM_GeneratePatchCollide` in bspc is linked against l_math.c and l_poly.c.
+struct BspcGeometry;
+type PatchWinding = q3_common::cm::polylib::Winding;
+use q3_common::error::{ComError, Q3Result};
+impl q3_common::cm::patch::PatchGeometry for BspcGeometry {
+    const BACK_PLANE: bool = false;
+
+    fn dot(a: Vec3, b: Vec3) -> f32 {
+        dot(a, b)
+    }
+    fn cross(a: Vec3, b: Vec3) -> Vec3 {
+        crate::bsp::fp::cross(a, b)
+    }
+    fn normalize(v: &mut Vec3) -> f32 {
+        let (unit, len) = crate::bsp::fp::vector_normalize(*v);
+        *v = unit;
+        len
+    }
+    fn base(n: Vec3, d: f32) -> Q3Result<PatchWinding> {
+        base_winding_for_plane(n, d)
+            .map(|w| PatchWinding { p: w.p })
+            .map_err(|e| ComError::drop(e.0))
+    }
+    fn chop(w: PatchWinding, n: Vec3, d: f32) -> Q3Result<Option<PatchWinding>> {
+        chop_winding_in_place(Winding { p: w.p }, n, d, 0.1)
+            .map(|w| w.map(|w| PatchWinding { p: w.p }))
+            .map_err(|e| ComError::drop(e.0))
     }
 }

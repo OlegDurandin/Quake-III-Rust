@@ -9,6 +9,7 @@ pub(super) struct Source {
     pub path: PathBuf,
 }
 impl Source {
+    /// Includes `LoadQuakeFile`, `ReadQuakeFile`.
     pub fn bytes(&self) -> Result<Vec<u8>> {
         let r = if let Some((zip, name)) = &self.archive {
             zip.read(
@@ -21,6 +22,7 @@ impl Source {
         r.map_err(|e| Error(format!("{}: {e}", self.path.display())))
     }
 }
+/// Includes `FileFilter`.
 fn matches(pattern: &str, name: &str) -> bool {
     // Com_Filter accepts a prefix. Terminate both with a literal to require
     // the entire filename as FindQuakeFiles does.
@@ -52,6 +54,7 @@ fn paths(pattern: &Path) -> Result<Vec<PathBuf>> {
 }
 /// `FindQuakeFiles`. PK3 entry paths are used only for reads. The output
 /// basename follows `AASOuputFile`.
+/// Includes `GetArgumentFiles`, `FindQuakeFilesInZip`, `FindQuakeFilesWithPakFilter`, `AppendPathSeperator`.
 pub(super) fn sources(pattern: &Path) -> Result<Vec<Source>> {
     let mut out = vec![];
     if let Some(pak) = pattern

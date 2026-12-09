@@ -57,6 +57,7 @@ fn mostly_front(b: &Brush, n: Vec3, d: f32) -> bool {
     far >= 0.
 }
 /// `SplitBrush`.
+/// Includes `CopyBrush`, `AllocBrush`.
 pub(super) fn split(b: &Brush, plane: usize, ps: &Planes) -> Result<[Option<Brush>; 2]> {
     let p = ps.data[plane];
     let mut low = 0f32;
@@ -157,6 +158,7 @@ fn subtract(a: &Brush, b: &Brush, ps: &Planes) -> Result<Option<Vec<Brush>>> {
     Ok(Some(outside))
 }
 /// `ChopBrushes`. CullList reverses the unfinished list after each accepted cut.
+/// Includes `CullList`, `AddBrushListToTail`.
 pub(super) fn chop(brushes: Vec<Brush>, ps: &Planes) -> Result<Vec<Brush>> {
     let mut queue = VecDeque::from(brushes);
     let mut keep = vec![];

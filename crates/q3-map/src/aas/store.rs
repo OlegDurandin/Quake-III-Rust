@@ -38,6 +38,7 @@ struct Store<'a> {
 }
 impl Store<'_> {
     /// `AAS_GetVertex`.
+    /// Includes `AAS_HashVec`.
     fn vertex(&mut self, mut v: Vec3) -> i32 {
         for x in &mut v.0 {
             let r = q_rint(*x);
@@ -58,6 +59,7 @@ impl Store<'_> {
         i
     }
     /// `AAS_GetEdge`.
+    /// Includes `AAS_FindHashedEdge`, `AAS_AddEdgeToHash`.
     fn edge(&mut self, v: [i32; 2]) -> i32 {
         if v[0] == v[1] {
             return 0;
@@ -72,6 +74,7 @@ impl Store<'_> {
         i
     }
     /// `AAS_GetPlane`.
+    /// Includes `AAS_FindHashedPlane`, `AAS_AddPlaneToHash`, `AAS_PlaneEqual`, `AAS_PlaneTypeForNormal`.
     fn plane(&mut self, id: usize) -> i32 {
         let p = self.ps.data[id];
         let h = (p.dist.abs() as usize / 8) & 1023;
@@ -119,9 +122,12 @@ impl Store<'_> {
             winding = winding.reverse()
         }
         let first = self.world.edgeindex.len();
-        let vertices: Vec<_> = winding.p.iter().map(|&v| self.vertex(v)).collect();
-        for j in 0..vertices.len() {
-            let e = self.edge([vertices[j], vertices[(j + 1) % vertices.len()]]);
+        // AAS_GetEdge looks up both endpoints each time. A vertex inserted by
+        // a later edge can become the newest epsilon match for the first point.
+        for j in 0..winding.p.len() {
+            let v1 = self.vertex(winding.p[j]);
+            let v2 = self.vertex(winding.p[(j + 1) % winding.p.len()]);
+            let e = self.edge([v1, v2]);
             if e != 0 {
                 self.world.edgeindex.push(e)
             }
@@ -144,6 +150,7 @@ impl Store<'_> {
         i
     }
     /// `AAS_StoreArea`.
+    /// Includes `AAS_StoreAreaSettings`, `AAS_CreateAreaSettings`.
     fn area(&mut self, node: usize) -> i32 {
         let n = &self.tree.nodes[node];
         let (mins, maxs) = clear_bounds();
@@ -230,6 +237,7 @@ impl Store<'_> {
     }
 }
 /// `AAS_StoreFile`.
+/// Includes `AAS_InitMaxAAS`, `AAS_AllocMaxAAS`, `AAS_StoreBoundingBoxes`.
 pub(super) fn store(
     tree: &Tree,
     portals: &Portals,

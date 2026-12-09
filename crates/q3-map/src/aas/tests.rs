@@ -140,12 +140,20 @@ fn bsp_to_aas_parity() {
         let start = Instant::now();
         let reference = Command::new(&tool)
             .current_dir(&dir)
-            .args(["-bsp2aas", path.to_str().unwrap(), "-noverbose"])
+            .args([
+                "-threads",
+                "1",
+                "-bsp2aas",
+                path.to_str().unwrap(),
+                "-noverbose",
+            ])
             .output()
             .unwrap();
         let ct = start.elapsed();
         let start = Instant::now();
         main(&[
+            "-threads".into(),
+            "1".into(),
             "-noverbose".into(),
             "-output".into(),
             out.to_string_lossy().into_owned(),
@@ -219,6 +227,10 @@ fn bsp_to_aas_parity() {
                     counts(&geometry),
                     types(&geometry)
                 );
+                assert_eq!(
+                    types(&geometry).get(&q3_botlib::aasfile::TRAVEL_JUMPPAD),
+                    types(&other).get(&q3_botlib::aasfile::TRAVEL_JUMPPAD)
+                );
                 geometry.validate_aas_data().unwrap();
             }
             let cmp = routes(&mut other, &mut w);
@@ -241,7 +253,12 @@ fn bsp_to_aas_parity() {
                 }
                 assert!(cmp[2] >= 240, "{name}: routing agreement {cmp:?}");
             }
-            if name == "rq3dm1" || name == "rq3dm2" {
+            if kind == "C" && matches!(name, "rq3dm1" | "rq3dm2" | "rq3dm3" | "q3dm17") {
+                assert!(
+                    std::fs::read(out.join(format!("{name}.aas"))).unwrap()
+                        == std::fs::read(&path).unwrap(),
+                    "{name}: serialized AAS differs from C"
+                );
                 assert_eq!(types(&w), types(&other));
                 assert_eq!(w.areas.len(), other.areas.len());
                 assert_eq!(w.bboxes, other.bboxes);

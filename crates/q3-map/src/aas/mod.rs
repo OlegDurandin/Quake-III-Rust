@@ -28,6 +28,7 @@ struct Options {
     breadth: bool,
 }
 /// `main` (bspc.c), Quake 3 `-bsp2aas` command.
+/// Includes `Q3_LoadBSPFile`, `Q3_SwapBSPFile`, `Q3_CopyLump`, `AAS_WriteAASFile`, `AAS_WriteAASLump`, `AAS_DData`, `AAS_SwapAASData`, `ThreadSetDefault`.
 pub fn main(args: &[String]) -> Result<()> {
     let mut o = Options::default();
     let mut files = vec![];

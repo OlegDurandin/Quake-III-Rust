@@ -16,6 +16,7 @@ pub(super) struct Portals {
 }
 impl Portals {
     /// `AddPortalToNodes`.
+    /// Includes `AllocPortal`.
     fn add(&mut self, ends: [usize; 2], plane: usize, w: Winding) {
         for n in ends {
             self.links[n].push(self.faces.len())
@@ -28,6 +29,7 @@ impl Portals {
         })
     }
     /// `MakeHeadnodePortals`.
+    /// Includes `AllocNode`.
     fn head(tree: &Tree, ps: &mut Planes) -> Result<Self> {
         let outside = tree.nodes.len();
         let mut result = Self {
@@ -61,6 +63,7 @@ impl Portals {
         Ok(result)
     }
     /// `MakeNodePortal`.
+    /// Includes `BaseWindingForNode`.
     fn node_portal(
         &mut self,
         node: usize,
@@ -90,6 +93,7 @@ impl Portals {
         Ok(())
     }
     /// `SplitNodePortals`.
+    /// Includes `RemovePortalFromNode`.
     fn split(&mut self, node: usize, id: usize, child: [usize; 2], ps: &Planes) -> Result<()> {
         let p = ps.data[id];
         for i in std::mem::take(&mut self.links[node]).into_iter().rev() {
@@ -145,6 +149,7 @@ impl Portals {
         Ok(())
     }
     /// `Tree_PruneNodes_r`. Children are allocated after their parent.
+    /// Includes `Tree_PruneNodes`.
     fn prune_nodes(tree: &mut Tree) {
         for i in (0..tree.nodes.len()).rev() {
             if let Some((_, c)) = tree.nodes[i].branch {
@@ -178,6 +183,7 @@ impl Portals {
         Some(i)
     }
     /// `FloodPortals`.
+    /// Includes `P_AddNodeToList`, `P_NextNodeFromList`, `Portal_EntityFlood`.
     fn flood_portals(&self, tree: &Tree, i: usize, seen: &mut [usize]) {
         let outside = tree.nodes.len();
         seen[i] = 1;
@@ -194,6 +200,7 @@ impl Portals {
         }
     }
     /// `LeakFile`. Trace decreasing flood distances back to the entity.
+    /// Includes `WindingCenter`.
     fn leak_file(
         &self,
         seen: &[usize],
@@ -223,6 +230,7 @@ impl Portals {
         std::fs::write(output.with_extension("lin"), line).map_err(|e| Error(e.to_string()))
     }
     /// `FloodEntities`.
+    /// Includes `FillOutside`, `FillOutside_r`.
     pub fn fill(
         &self,
         tree: &mut Tree,

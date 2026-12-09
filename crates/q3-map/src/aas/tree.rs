@@ -26,6 +26,7 @@ pub(super) struct Tree {
     pub bounds: [Vec3; 2],
 }
 /// `BrushFromBounds`.
+/// Includes `CreateBrushWindings`.
 fn box_brush(lo: Vec3, hi: Vec3, ps: &mut Planes) -> Result<Brush> {
     let mut b = Brush {
         sides: vec![Side::default(); 6],
@@ -123,6 +124,7 @@ fn test_side(
     side
 }
 /// `SelectSplitSide`.
+/// Includes `CheckPlaneAgainstParents`, `CheckPlaneAgainstVolume`.
 fn select(bs: &[Brush], cell: &Brush, ps: &Planes) -> Result<Option<(usize, Vec<u8>)>> {
     let mut best = None;
     let mut score = -99999;
@@ -228,6 +230,7 @@ fn process(w: Work, ps: &Planes, all: i32) -> Result<(usize, Step)> {
 }
 /// `BuildTree`. Workers consume front children immediately, and use the
 /// selected stack or queue for deferred back children.
+/// Includes `BrushBSP`, `AddNodeToQueue`, `AddNodeToStack`, `NextNodeFromList`, `RunThreadsOn`, `ThreadLock`, `ThreadUnlock`, `WaitForAllThreadsFinished`.
 fn build_tree(
     root: Work,
     ps: &Planes,
@@ -308,6 +311,7 @@ fn build_tree(
     }
 }
 /// `ProcessWorldBrushes`.
+/// Includes `InitialBrushList`, `MakeBspBrushList`, `Tree_Alloc`.
 pub(super) fn build(
     map: &mut Map,
     all: i32,

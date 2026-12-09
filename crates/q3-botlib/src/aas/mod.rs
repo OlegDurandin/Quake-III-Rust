@@ -31,6 +31,7 @@ pub mod reach;
 pub mod route;
 pub mod routealt;
 pub mod sample;
+mod vec_math;
 
 use q3_shared::math::Vec3;
 use q3_shared::state::Pod;

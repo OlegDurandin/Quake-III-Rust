@@ -8,6 +8,8 @@
 //! entities (`next_ent`/`prev_ent`). Free links are chained through
 //! `next_ent`/`prev_ent`.
 
+use super::vec_math::AasVector;
+
 use q3_shared::math::Vec3;
 use q3_shared::surfaceflags::{CONTENTS_PLAYERCLIP, CONTENTS_SOLID};
 
@@ -169,7 +171,7 @@ impl AasWorld {
         while nodenum > 0 {
             let node = &self.nodes[nodenum as usize];
             let plane = &self.planes[node.planenum as usize];
-            let dist = point.dot(plane.normal) - plane.dist;
+            let dist = point.aas_dot(plane.normal) - plane.dist;
             nodenum = if dist > 0.0 { node.children[0] } else { node.children[1] };
         }
         -nodenum
@@ -251,7 +253,7 @@ impl AasWorld {
                 0.0
             };
         }
-        v1.dot(-normal)
+        v1.aas_dot(-normal)
     }
 
     /// `AAS_AreaEntityCollision`: traces the presence box against the
@@ -319,8 +321,8 @@ impl AasWorld {
             trace.startsolid = 0;
             let mut d = end - start;
             let v2 = tstart - start;
-            let len2 = v2.length();
-            trace.fraction = len2 / d.normalize();
+            let len2 = v2.aas_length();
+            trace.fraction = len2 / d.aas_normalize();
             v1 = d;
             // back off a little towards the start
             tstart = vector_ma_f64(tstart, -0.125, v1);
@@ -331,7 +333,7 @@ impl AasWorld {
         trace.planenum = ts.planenum;
         // report the plane side facing the trace start
         let plane = &self.planes[trace.planenum as usize];
-        if v1.dot(plane.normal) > 0.0 {
+        if v1.aas_dot(plane.normal) > 0.0 {
             trace.planenum ^= 1;
         }
     }
@@ -378,7 +380,7 @@ impl AasWorld {
                     if trace.startsolid == 0 {
                         let v1 = end - start;
                         let v2 = trace.endpos - start;
-                        trace.fraction = v2.length() / v1.length();
+                        trace.fraction = v2.aas_length() / v1.aas_length();
                     }
                     return trace;
                 }
@@ -394,8 +396,8 @@ impl AasWorld {
             let (cur_start, cur_end) = (ts.start, ts.end);
             let plane = &self.planes[node.planenum as usize];
             // C has disabled axial-plane shortcuts here; always the dot product
-            let mut front = cur_start.dot(plane.normal) - plane.dist;
-            let back = cur_end.dot(plane.normal) - plane.dist;
+            let mut front = cur_start.aas_dot(plane.normal) - plane.dist;
+            let back = cur_end.aas_dot(plane.normal) - plane.dist;
             if front >= 0.0 && back >= 0.0 {
                 push!(TraceStack { nodenum: node.children[0], ..ts });
             } else if front < 0.0 && back < 0.0 {
@@ -418,7 +420,7 @@ impl AasWorld {
                 } else if frac > 1.0 {
                     frac = 0.999;
                 }
-                let cur_mid = Vec3(std::array::from_fn(|i| cur_start.0[i] + (cur_end.0[i] - cur_start.0[i]) * frac));
+                let cur_mid = cur_start.aas_ma(frac, cur_end - cur_start);
                 let side = (front < 0.0) as usize;
                 // far part first, so the near part is traced first
                 push!(TraceStack { start: cur_mid, end: cur_end, planenum: node.planenum, nodenum: node.children[1 - side] });
@@ -471,8 +473,8 @@ impl AasWorld {
             let node = self.nodes[nodenum as usize];
             let (cur_start, cur_end) = (ts.start, ts.end);
             let plane = &self.planes[node.planenum as usize];
-            let front = cur_start.dot(plane.normal) - plane.dist;
-            let back = cur_end.dot(plane.normal) - plane.dist;
+            let front = cur_start.aas_dot(plane.normal) - plane.dist;
+            let back = cur_end.aas_dot(plane.normal) - plane.dist;
             if front > 0.0 && back > 0.0 {
                 push!(TraceStack { nodenum: node.children[0], ..ts });
             } else if front <= 0.0 && back <= 0.0 {
@@ -480,7 +482,7 @@ impl AasWorld {
             } else {
                 let tmpplanenum = ts.planenum;
                 let frac = (front / (front - back)).clamp(0.0, 1.0);
-                let cur_mid = Vec3(std::array::from_fn(|i| cur_start.0[i] + (cur_end.0[i] - cur_start.0[i]) * frac));
+                let cur_mid = cur_start.aas_ma(frac, cur_end - cur_start);
                 let side = (front < 0.0) as usize;
                 push!(TraceStack { start: cur_mid, end: cur_end, planenum: node.planenum, nodenum: node.children[1 - side] });
                 push!(TraceStack { start: cur_start, end: cur_mid, planenum: tmpplanenum, nodenum: node.children[side] });
@@ -504,8 +506,8 @@ impl AasWorld {
             let pointvec = point - v0;
             // normal of the plane through the edge and the face normal,
             // pointing into the face
-            let sepnormal = edgevec.cross(pnormal);
-            if pointvec.dot(sepnormal) < -epsilon {
+            let sepnormal = edgevec.aas_cross(pnormal);
+            if pointvec.aas_dot(sepnormal) < -epsilon {
                 return false;
             }
         }
@@ -595,8 +597,8 @@ impl AasWorld {
                 corners[0].0[i] = absmaxs.0[i];
             }
         }
-        let dist1 = p.normal.dot(corners[0]) - p.dist;
-        let dist2 = p.normal.dot(corners[1]) - p.dist;
+        let dist1 = p.normal.aas_dot(corners[0]) - p.dist;
+        let dist2 = p.normal.aas_dot(corners[1]) - p.dist;
         let mut sides = 0;
         if dist1 >= 0.0 {
             sides = 1;

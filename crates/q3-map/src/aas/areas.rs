@@ -22,6 +22,7 @@ struct Areas<'a> {
 }
 impl Areas<'_> {
     /// `AAS_CreateAreas_r`.
+    /// Includes `AAS_CreateAreas`.
     fn visit(&mut self, n: usize, visited: &mut [bool]) {
         let node = &self.tree.nodes[n];
         if let Some((_, c)) = node.branch {
@@ -36,6 +37,7 @@ impl Areas<'_> {
         self.create_area(n, visited);
     }
     /// `AAS_CreateArea`.
+    /// Includes `AAS_GroundFace`, `AAS_AllocTmpArea`.
     fn create_area(&mut self, n: usize, visited: &mut [bool]) {
         let node = &self.tree.nodes[n];
         self.order.push(n);
@@ -79,6 +81,7 @@ impl Areas<'_> {
         self.p.faces[i].flags & (FACE_GROUND | FACE_SOLID) == 0
             && dot(-self.cfg.gravity, self.ps.data[self.inner(i, n)].normal) > self.cfg.steepness
     }
+    /// Includes `AAS_RemoveFaceFromArea`, `AAS_FreeTmpFace`.
     fn remove(&mut self, i: usize) {
         for n in self.p.faces[i].ends {
             if n != self.solid {
@@ -86,6 +89,7 @@ impl Areas<'_> {
             }
         }
     }
+    /// Includes `AAS_AddFaceSideToArea`, `AAS_AllocTmpFace`.
     fn add(&mut self, f: Portal) {
         for n in f.ends {
             if n != self.solid {
@@ -95,6 +99,7 @@ impl Areas<'_> {
         self.p.faces.push(f)
     }
     /// `AAS_TryMergeFaces`.
+    /// Includes `TryMergeWinding`.
     fn try_merge_faces(&mut self, i: usize, k: usize) -> Result<bool> {
         let (a, b) = (&self.p.faces[i], &self.p.faces[k]);
         if a.flags != b.flags || a.ends != b.ends || a.plane != b.plane {
@@ -152,7 +157,7 @@ impl Areas<'_> {
         }
         multiple
     }
-    /// `AAS_MergePlaneFaces`.
+    /// `AAS_MergePlaneFaces`, using `MergeWindings` and `RemoveEqualPoints`.
     fn merge_plane_faces(&mut self, n: usize, plane: usize) -> Result<()> {
         let ids = self.p.links[n].clone();
         let mut iter = ids.into_iter();
@@ -223,6 +228,7 @@ impl Areas<'_> {
         Ok(Some(score))
     }
     /// `AAS_FindBestAreaSplitPlane`.
+    /// Includes `FindPlaneSeperatingWindings`.
     fn best(&mut self, n: usize) -> Result<Option<usize>> {
         let mut best = None;
         let mut value = -999999;
@@ -242,22 +248,27 @@ impl Areas<'_> {
                 if !(g && self.gap(b, n) || gap && other.flags & FACE_GROUND != 0) {
                     continue;
                 }
-                if let Some((normal, d)) =
+                if let Some((mut normal, d)) =
                     find_plane_seperating_windings(&f.w, &other.w, -self.cfg.gravity)
                 {
+                    super::planes::snap_vector(&mut normal);
                     let id = self.ps.find(normal, d)?;
                     if let Some(s) = self.score(n, id, normal, d)? {
                         if s > value {
                             value = s;
-                            best = Some(id)
+                            best = Some((normal, d))
                         }
                     }
                 }
             }
         }
-        Ok(best)
+        // Later candidates can insert a newer matching plane in the hash chain.
+        // AAS_SubdivideArea_r looks up the winning coefficients again.
+        best.map(|(normal, d)| self.ps.find(normal, d)).transpose()
     }
     /// `AAS_SplitArea`.
+    /// Includes `AAS_SplitFace`, `AAS_AllocTmpNode`. Updating the shared node also
+    /// covers `AAS_RefreshLadderSubdividedTree_r`.
     fn subdivide(&mut self, n: usize, id: usize, w: Winding) -> Result<[usize; 2]> {
         let plane = self.ps.data[id];
         let first = self.tree.nodes.len();
@@ -280,7 +291,10 @@ impl Areas<'_> {
             self.remove(i);
             let (a, b) = clip_winding_epsilon(&f.w, plane.normal, plane.dist, 0.2)?;
             for (child, w) in c.into_iter().zip([a, b]) {
-                let Some(w) = w else { continue };
+                // qbsp.h enables the DEBUG tiny-fragment check in AAS_SplitFace.
+                let Some(w) = w.filter(|part| !winding_is_tiny(part)) else {
+                    continue;
+                };
                 let mut ends = f.ends;
                 ends[usize::from(ends[1] == n)] = child;
                 self.add(Portal {
@@ -328,6 +342,7 @@ impl Areas<'_> {
         Ok(Some(self.ps.find(Vec3([0., 0., 1.]), v[2])?))
     }
     /// `AAS_SubdivideArea_r`.
+    /// Includes `AAS_GravitationalSubdivision_r`, `AAS_LadderSubdivision_r`.
     fn recurse(&mut self, n: usize, ladder: bool) -> Result<()> {
         let id = if ladder {
             self.ladder(n)?
@@ -344,6 +359,7 @@ impl Areas<'_> {
         Ok(())
     }
     /// `AAS_TryMergeFaceAreas`.
+    /// Includes `NonConvex`.
     fn join(&mut self, i: usize) -> bool {
         let [a, b] = self.p.faces[i].ends;
         let na = &self.tree.nodes[a];
@@ -404,6 +420,7 @@ impl Areas<'_> {
         true
     }
     /// `AAS_MergeAreas`.
+    /// Includes `AAS_GroundArea`.
     fn merge(&mut self) {
         for ground in [true, false] {
             loop {
@@ -436,6 +453,7 @@ impl Areas<'_> {
         }
     }
     /// `AAS_PruneNodes_r`.
+    /// Includes `AAS_PruneNodes`, `AAS_RefreshMergedTree_r`.
     fn prune(&mut self, mut n: usize) -> Option<usize> {
         while let Some(k) = self.tree.nodes[n].alias {
             n = k
@@ -456,6 +474,7 @@ impl Areas<'_> {
         }
     }
     /// `AAS_FlipFace`. Both links are reinserted at the head.
+    /// Uses `ReverseWinding` when exchanging the face sides.
     fn flip_face(&mut self, id: usize) {
         let f = &mut self.p.faces[id];
         f.ends.swap(0, 1);
@@ -493,6 +512,7 @@ impl Areas<'_> {
         }
     }
     /// `AAS_MeltAreaFaceWindings`.
+    /// Includes `AAS_MeltFaceWinding`, `AAS_MeltFaceWindingsOfArea`, `AddWindingPoint`, `PointOnWinding`.
     fn melt(&mut self) -> Result<()> {
         for &n in self.order.iter().rev() {
             for &i in &self.p.links[n] {
@@ -524,6 +544,7 @@ impl Areas<'_> {
         }
     }
     /// `AAS_RemoveAreaFaceColinearPoints`.
+    /// Includes `RemoveColinearPoints`.
     fn colinear(&mut self) -> Result<()> {
         for &n in self.order.iter().rev() {
             for &i in &self.p.links[n] {
@@ -534,6 +555,7 @@ impl Areas<'_> {
     }
 }
 /// `AAS_Create`, processing the temporary areas after the interior flood.
+/// Includes `AAS_InitTmpAAS`, `AAS_GravitationalSubdivision`, `AAS_LadderSubdivision`.
 pub(super) fn refine(
     tree: &mut Tree,
     p: &mut Portals,
