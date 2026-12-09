@@ -98,9 +98,9 @@ impl NsGlContext {
         let pf = pixel_format(mode).ok_or("no legacy OpenGL pixel format")?;
         let ctx = NSOpenGLContext::initWithFormat_shareContext(NSOpenGLContext::alloc(), &pf, None)
             .ok_or("NSOpenGLContext creation failed")?;
-        // full-resolution drawables on retina displays: the drawable is the
-        // window's physical size
-        view.setWantsBestResolutionOpenGLSurface(true);
+        // full-resolution drawables on retina displays (the drawable is the
+        // window's physical size), unless the mode asks for points
+        view.setWantsBestResolutionOpenGLSurface(mode.high_dpi);
         // views become layer-backed on their own after being added to a
         // window, which breaks their bond with the context: do it first
         // (as glutin does)

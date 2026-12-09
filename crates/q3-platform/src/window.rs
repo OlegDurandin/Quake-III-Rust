@@ -84,6 +84,21 @@ pub struct PlatformWindow {
     gamma: Option<crate::gamma::GammaPass>,
     ctx: Option<Box<dyn GlContext>>,
     draw_to_back: bool,
+    /// The context draws at the display's full resolution
+    /// ([`VideoMode::high_dpi`]); otherwise in points.
+    high_dpi: bool,
+}
+
+/// The drawable size of `window` in pixels: its physical size at full
+/// resolution, else its size in points.
+fn drawable_px(window: &Window, high_dpi: bool) -> winit::dpi::PhysicalSize<u32> {
+    let s = window.inner_size();
+    if high_dpi {
+        s
+    } else {
+        let l = s.to_logical::<f64>(window.scale_factor());
+        winit::dpi::PhysicalSize::new(l.width.round() as u32, l.height.round() as u32)
+    }
 }
 
 impl PlatformWindow {
@@ -94,7 +109,7 @@ impl PlatformWindow {
     }
 
     pub fn with_backend(window: SharedWindow, backend: GlBackend) -> Self {
-        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None, draw_to_back: true }
+        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None, draw_to_back: true, high_dpi: true }
     }
 
     /// The window shared with the input code.
@@ -139,12 +154,15 @@ impl PlatformWindow {
                     None => Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?),
                 };
                 self.window.set(Some(window.clone()));
+                self.high_dpi = mode.high_dpi;
                 self.ctx = Some(Box::new(crate::gl_macos::NsGlContext::new(&window, mode)?));
             }
             GlBackend::Glutin => {
                 // the pixel format is chosen with the window (X11 visuals,
                 // WGL), so the window is recreated with the context
                 self.window.set(None);
+                // glutin surfaces are always full resolution
+                self.high_dpi = true;
                 let (window, ctx) = crate::gl_glutin::create(el, attrs, mode)?;
                 self.window.set(Some(Arc::new(window)));
                 self.ctx = Some(Box::new(ctx));
@@ -156,7 +174,7 @@ impl PlatformWindow {
     fn context_info(&self) -> Option<ContextInfo> {
         let window = self.window.get()?;
         let ctx = self.ctx.as_ref()?;
-        let size = window.inner_size();
+        let size = drawable_px(&window, self.high_dpi);
         let (color_bits, depth_bits, stencil_bits) = ctx.bits();
         let display_frequency = window
             .current_monitor()
@@ -252,7 +270,7 @@ impl GlWindow for PlatformWindow {
 
     fn drawable_size(&self) -> (i32, i32) {
         self.window.get().map_or((0, 0), |w| {
-            let s = w.inner_size();
+            let s = drawable_px(&w, self.high_dpi);
             (s.width as i32, s.height as i32)
         })
     }
@@ -268,7 +286,7 @@ impl GlWindow for PlatformWindow {
     /// `GLimp_EndFrame`.
     fn swap_buffers(&mut self) {
         let (Some(ctx), Some(window)) = (&self.ctx, self.window.get()) else { return };
-        let s = window.inner_size();
+        let s = drawable_px(&window, self.high_dpi);
         if (s.width, s.height) != self.size && s.width > 0 && s.height > 0 {
             ctx.resized(s.width, s.height);
             self.size = (s.width, s.height);

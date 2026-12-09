@@ -18,6 +18,10 @@ pub struct VideoMode {
     pub color_bits: i32,
     pub depth_bits: i32,
     pub stencil_bits: i32,
+    /// Draw at the display's full resolution (Retina: 2x the mode in
+    /// pixels). Off, the drawable and `glConfig` use the mode's size in
+    /// points, as the C engine and ioquake3's SDL window do.
+    pub high_dpi: bool,
 }
 
 /// What the platform reports about the context it created.

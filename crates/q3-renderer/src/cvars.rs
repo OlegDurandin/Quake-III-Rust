@@ -25,6 +25,7 @@ pub struct RendererCvars {
     pub r_show_smp: CvarRef,
     pub r_skip_back_end: CvarRef,
     pub r_ignorehwgamma: CvarRef,
+    pub r_allow_high_dpi: CvarRef,
     pub r_measure_overdraw: CvarRef,
     pub r_in_game_video: CvarRef,
     pub r_fastsky: CvarRef,
@@ -138,6 +139,8 @@ impl RendererCvars {
             r_depthbits: cv.get("r_depthbits", "0", al),
             r_over_bright_bits: cv.get("r_overBrightBits", "1", al),
             r_ignorehwgamma: cv.get("r_ignorehwgamma", "0", al),
+            // not in 1.32 or ioquake3 (whose SDL window is never high-dpi)
+            r_allow_high_dpi: cv.get("r_allowHighDPI", "1", al),
             r_mode: cv.get("r_mode", "3", al),
             r_fullscreen: cv.get("r_fullscreen", "1", al),
             r_customwidth: cv.get("r_customwidth", "1600", al),

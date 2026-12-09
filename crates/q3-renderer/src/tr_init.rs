@@ -337,6 +337,13 @@ impl TrRenderer {
         com_printf!("Initializing OpenGL subsystem\n");
 
         let mode = self.cvars.r_mode.integer();
+        // Retina drawables only for our own modules. The retail QVMs size
+        // things from glConfig in pixels (q3_ui's player preview: its fov
+        // grows with the pixel width), so they get the C engine's
+        // points-sized drawable.
+        let high_dpi = self.cvars.r_allow_high_dpi.integer() != 0
+            && com.cvars.variable_integer("vm_ui") == 0
+            && com.cvars.variable_integer("vm_cgame") == 0;
         let attempts = [
             (mode, self.cvars.r_fullscreen.integer() != 0),
             (3, false), // the safe fallback of the C platform code
@@ -356,6 +363,7 @@ impl TrRenderer {
                 color_bits: self.cvars.r_colorbits.integer(),
                 depth_bits: self.cvars.r_depthbits.integer(),
                 stencil_bits: self.cvars.r_stencilbits.integer(),
+                high_dpi,
             };
             if let Some(ctx) = self.window.set_mode(vm) {
                 started = Some((m, ctx, aspect));

@@ -104,6 +104,10 @@ impl ClientPlatform {
             color_bits: cvars.variable_integer("r_colorbits"),
             depth_bits: cvars.variable_integer("r_depthbits"),
             stencil_bits: cvars.variable_integer("r_stencilbits"),
+            // the renderer's rule (GLimp_Init); r_allowHighDPI defaults to 1
+            high_dpi: cvars.variable_string("r_allowHighDPI") != "0"
+                && cvars.variable_integer("vm_ui") == 0
+                && cvars.variable_integer("vm_cgame") == 0,
         };
         let Some(info) = window.set_mode(mode) else {
             com_printf!("WARNING: could not open the window\n");
