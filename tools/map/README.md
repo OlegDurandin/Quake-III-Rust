@@ -5,6 +5,81 @@ Compiling Quake III maps with the Rust port of the GPL map compiler
 `bspc` (bot navigation, `.aas`). Both take the command lines of the C tools.
 macOS only.
 
+## A new map, step by step
+
+1. **Draw the map** in any editor that saves Quake III `.map` files:
+   NetRadiant-custom, GtkRadiant 1.5 or TrenchBroom (game "Quake 3").
+   Point the editor at your retail `baseq3` so it sees the textures.
+   A map that compiles needs:
+   - a sealed hull, so that no entity can see the void. Otherwise the map
+     leaks and vis and light are skipped;
+   - at least one `info_player_deathmatch`; place several for FFA;
+   - light: `light` entities, or a sky shader with `q3map_sun`, plus
+     `_ambient` in worldspawn if you want no pitch-black corners;
+   - a short name such as `mymap.map`. The map name is what players type
+     after `map`.
+
+2. **Compile it.** For a quick check, skip the light supersampling:
+
+   ```sh
+   LIGHT_ARGS= bash tools/map/compile-map.sh ~/maps/mymap.map
+   ```
+
+   Run it without `LIGHT_ARGS=` for the final build (`-extra`). If the
+   map leaks, the script stops and names `mymap.lin`. That file is the
+   path from an entity to the void; load it in the editor (pointfile or
+   leak file) to see where the hole is.
+
+3. **Try it in the game.** Put the output in a folder layout that mirrors
+   `baseq3`:
+
+   ```text
+   mymap/
+     maps/mymap.bsp
+     maps/mymap.aas
+     scripts/mymap.arena        menu entry (optional)
+     levelshots/mymap.jpg       menu preview (optional)
+     scripts/mymap.shader       your shaders (optional)
+     textures/mymap/...         your textures (optional)
+   ```
+
+   Zip it into a pk3 and copy it into `baseq3`:
+
+   ```sh
+   (cd mymap && zip -qr ../zz-mymap.pk3 .)
+   cp zz-mymap.pk3 ~/Library/Application\ Support/Quake3/baseq3/
+   ```
+
+   In the console, `devmap mymap` loads the map with cheats enabled, and
+   `addbot sarge` adds a bot, which uses the `.aas`. Without the `.aas`
+   bots do not move.
+
+4. **List it in the menus** (Skirmish and Start Server) with
+   `scripts/mymap.arena`:
+
+   ```text
+   {
+   map "mymap"
+   longname "My Map"
+   fraglimit 20
+   type "ffa tourney"
+   bots "sarge doom"
+   }
+   ```
+
+   The menu shows the map name in capitals. The preview is
+   `levelshots/mymap.jpg` at 256×256. The menu brightens it with the
+   game's overbright, about ×2. A screenshot taken in the game therefore
+   needs to be darkened to half brightness before you save it.
+
+5. **Your own textures and shaders.** Put the images under
+   `textures/mymap/` in the pk3. Also copy them into the work directory
+   (`target/maps/quake3/baseq3/textures/mymap/`, as TGA), because q3map
+   reads their size and colour while compiling. Pass each shader script
+   with `-s mymap.shader`. The script adds it to `shaderlist.txt`, which
+   q3map reads. The game reads every `.shader` under `scripts/` in the
+   pk3, so pack the script there too.
+
 ## Compile a map
 
 ```sh
@@ -54,7 +129,9 @@ script with no maps only prepares the work directory.
 ### Limits
 
 The Rust tools keep the C limits and behaviour, including q3map 1.0s's
-lack of `modelscale` on `misc_model`. Some cases slow lighting down a lot:
+lack of `modelscale` on `misc_model`. Not ported: terrain entities
+(terrain.c), volume lighting and sound (`-vlight`, `-vsound`: lightv.c, soundv.c) and bspc's
+other conversions (only `-bsp2aas`). Some cases slow lighting down a lot:
 
 - Large open maps made mostly of detail brushes put every surface into
   one leaf, so each light ray tests every surface. Mark flat ground and
@@ -62,6 +139,39 @@ lack of `modelscale` on `misc_model`. Some cases slow lighting down a lot:
 - A sky shader with `q3map_surfacelight` on a large sky box becomes
   thousands of area lights. Give the sky a `q3map_sun` and set
   `_ambient` in worldspawn instead.
+
+## Performance
+
+`bench.sh` compiles the same maps with the C and the Rust tools, each in
+its own copy of the work directory with default threads (all cores). It
+reports wall time and peak memory per stage and compares the output files
+byte for byte:
+
+```sh
+bash tools/map/bench.sh ~/maps/mymap.map
+```
+
+rq3dm3 is a large outdoor map (a city square with about 700 m of city
+around it), 28 MB of BSP.
+Times on an Apple M2 Pro with 12 cores, macOS:
+
+| Stage | C, s | Rust, s | Speed-up | C peak, MiB | Rust peak, MiB | Output |
+|-------|-----:|--------:|---------:|------------:|---------------:|--------|
+| bsp | 4.0 | 3.8 | 1.05× | 110 | 171 | identical |
+| vis | 10.0 | 20.3 | 0.49× | 62 | 86 | identical |
+| light -extra | 240.6 | 61.8 | 3.89× | 52 | 99 | identical |
+| bspc -bsp2aas | 29.0 | 22.7 | 1.28× | 169 | 118 | identical |
+| **Total** | **283.6** | **108.6** | **2.6×** | | | |
+
+- **Light** is where the time goes. The Rust tracer runs 3.9× faster on
+  the same algorithm and gives the same lightmaps.
+- **Vis** is 2× slower. It reproduces the serial C pass order, so its
+  output is the same on every run. Multi-threaded C vis is not: on rq3dm2
+  two runs can write different visibility, and every later stage differs
+  with it.
+- **Small maps** (rq3dm1, rq3dm2) compile in under 2 s with either tool.
+  There the difference is noise, except for bspc memory: 10 MiB against
+  78 MiB.
 
 ## Reference C tools
 

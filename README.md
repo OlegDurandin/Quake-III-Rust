@@ -46,6 +46,7 @@ them one by one:
 | All 9 demo × resolution scenarios | — | **+14% … +95% FPS** |
 | Server frame, q3dm17, 8 bots | 0.752 ms | **0.224 ms** (3.4× less CPU) |
 | Map load to first frame | 1.00 | 0.87–0.91 |
+| Map compile, rq3dm3 (bsp → vis → light -extra → aas) | 283.6 s | **108.6 s** (2.6× faster, identical files) |
 
 What is still behind C:
 
@@ -53,6 +54,8 @@ What is still behind C:
   The time is spent in the macOS window server during buffer swap.
 - 1% low FPS on two of the three demos at 1280×960 and 1920×1080.
 - Client memory use: 1.09–1.33× the RSS of C.
+- The vis stage of the map compiler: 20.3 s against 10.0 s on rq3dm3
+  ([tools/map/README.md](tools/map/README.md#performance)).
 - Native C modules (a build retail players never had) still use less CPU per
   server frame than native Rust.
 
