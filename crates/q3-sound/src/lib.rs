@@ -11,6 +11,7 @@ pub mod device;
 pub mod dma;
 pub mod mem;
 pub mod mix;
+pub mod ogg;
 pub mod wavelet;
 
 pub use device::{DmaInfo, NullDevice, SoundDevice};

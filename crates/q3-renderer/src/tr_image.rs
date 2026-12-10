@@ -1437,15 +1437,17 @@ mod tests {
 enum ImageKind {
     Tga,
     Jpg,
+    Png,
     Pcx,
     Bmp,
 }
 
-/// ioq3's `imageLoaders`, in its search order (no PNG or PVR loader yet).
-const IMAGE_LOADERS: [(&str, ImageKind); 5] = [
+/// ioq3's `imageLoaders`, in its search order (no PVR loader).
+const IMAGE_LOADERS: [(&str, ImageKind); 6] = [
     ("tga", ImageKind::Tga),
     ("jpg", ImageKind::Jpg),
     ("jpeg", ImageKind::Jpg),
+    ("png", ImageKind::Png),
     ("pcx", ImageKind::Pcx),
     ("bmp", ImageKind::Bmp),
 ];
@@ -1456,6 +1458,13 @@ fn load_with(com: &mut Common, kind: ImageKind, name: &str) -> Q3Result<Option<R
     match kind {
         ImageKind::Tga => crate::tr_image_tga::load_tga(name, &buf).map(Some),
         ImageKind::Jpg => crate::tr_image_jpg::load_jpg(name, &buf).map(Some),
+        ImageKind::Png => {
+            let pic = crate::tr_image_png::load_png(&buf);
+            if pic.is_none() {
+                com_printf!("^3WARNING: {name} is not a PNG this renderer can read\n");
+            }
+            Ok(pic)
+        }
         ImageKind::Pcx => Ok(crate::tr_image_pcx::load_pcx32(name, &buf)),
         ImageKind::Bmp => crate::tr_image_bmp::load_bmp(name, &buf).map(Some),
     }

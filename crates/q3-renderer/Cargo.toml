@@ -10,3 +10,4 @@ q3-shared.workspace = true
 q3-common.workspace = true
 q3-client.workspace = true
 jpeg-decoder.workspace = true
+miniz_oxide.workspace = true

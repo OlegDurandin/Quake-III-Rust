@@ -32,12 +32,28 @@ absent). The built-in modules stay in use because `fs_basegame` counts as a
 base game, not a mod. To run OpenArena's own QVMs instead, add
 `+set vm_game 1 +set vm_cgame 1 +set vm_ui 1`.
 
-## Known differences
+## What the engine does for other game data
 
-- Our ui is the Quake III one, so menu texts (for example the copyright
-  line) are the retail ones; the art comes from OpenArena.
-- The console warns about 44 kHz sounds and a few textures missing from
-  OpenArena's own models; the original OpenArena engine prints the same.
+These apply only when `fs_basegame` is set; retail baseq3 behaves as 1.32.
+
+- The main menu and credits name the engine and the data ("Quake III
+  engine (c) id Software, GPL — Game data: OpenArena") instead of the
+  retail copyright line, and drop the retail order line.
+- Many OpenArena maps name music that 0.8.8 doesn't ship (the retail
+  track names). When neither the intro nor the loop exists, a track from
+  `music/` is played instead, picked by a hash of the name, so a map always
+  gets the same one.
+
+These follow ioquake3 and apply to all data:
+
+- Images named without an extension, or missing in the named format, are
+  looked for as tga, jpg, jpeg, png, pcx, bmp; PNG is decoded.
+- Music is looked for as `.wav` and `.ogg`; Ogg Vorbis is decoded.
+- `give gauntlet` leaves the gauntlet unable to fire: the pickup adds one
+  "shot" to its -1 (unlimited) ammo. Retail 1.32 and ioquake3 do the same.
+
+The console still warns about 44 kHz sounds and a few textures missing
+from OpenArena's own models; these are in the data.
 
 ## Changing the assets
 

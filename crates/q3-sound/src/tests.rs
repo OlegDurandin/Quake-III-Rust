@@ -533,3 +533,22 @@ fn retail_wavs() {
     }
     snd.s_shutdown(&mut com);
 }
+
+/// An OpenArena music track decodes to 16-bit PCM (skips without the
+/// OpenArena data next to the repository).
+#[test]
+fn ogg_music_decodes() {
+    let pak = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../OpenArena/baseoa/pak6-patch088.pk3");
+    let Ok(zip) = q3_common::fs::pk3::ZipArchive::open(&pak) else { return };
+    let Some(entry) = zip.find("music/OA02.ogg") else { return };
+    let data = zip.read(entry).unwrap();
+    let (info, pcm) = crate::ogg::decode(&data).expect("valid Ogg Vorbis");
+    assert_eq!((info.format, info.width, info.dataofs), (mem::WAV_FORMAT_PCM, 2, 0));
+    assert!(info.channels == 1 || info.channels == 2);
+    assert!(info.rate >= 22050);
+    assert_eq!(pcm.len(), (info.samples * info.width) as usize);
+    // more than ten seconds of sound, not silence
+    assert!(info.samples / info.channels > 10 * info.rate);
+    assert!(pcm.chunks(2).any(|s| i16::from_le_bytes([s[0], s[1]]).abs() > 1000));
+    assert!(crate::ogg::decode(b"not ogg").is_none());
+}

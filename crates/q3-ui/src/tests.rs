@@ -710,3 +710,13 @@ fn setup_menu_and_defaults() {
 
 // the tests of the single player menus
 mod single_player;
+
+#[test]
+fn copyright_line_follows_base_game() {
+    let mut imp = MockImp::default();
+    assert!(crate::menu::copyright_line(&mut imp).starts_with("Quake III Arena(c)"));
+    imp.cvar_set("fs_basegame", "baseoa");
+    let line = crate::menu::copyright_line(&mut imp);
+    assert!(line.ends_with("Game data: OpenArena"), "{line}");
+    assert!(line.len() * SMALLCHAR_WIDTH as usize <= 640);
+}

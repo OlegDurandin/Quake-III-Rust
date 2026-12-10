@@ -77,6 +77,7 @@ pub mod tr_image;
 pub mod tr_image_bmp;
 pub mod tr_image_jpg;
 pub mod tr_image_pcx;
+pub mod tr_image_png;
 pub mod tr_image_tga;
 pub mod tr_init;
 pub mod tr_light;

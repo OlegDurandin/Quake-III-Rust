@@ -9,3 +9,4 @@ license.workspace = true
 q3-shared.workspace = true
 q3-common.workspace = true
 q3-client.workspace = true
+lewton.workspace = true

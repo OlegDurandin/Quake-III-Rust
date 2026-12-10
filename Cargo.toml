@@ -23,6 +23,7 @@ q3-ui = { path = "crates/q3-ui" }
 q3-bg = { path = "crates/q3-bg" }
 miniz_oxide = "0.9"
 jpeg-decoder = { version = "0.3", default-features = false }
+lewton = { version = "0.10", default-features = false, features = ["ogg"] }
 winit = "0.30"
 glutin = "0.32"
 glutin-winit = "0.5"

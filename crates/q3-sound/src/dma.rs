@@ -1259,13 +1259,29 @@ impl Sound {
 
     /// Opens a music file: the `fmt ` / `data` scan of
     /// `S_StartBackgroundTrack` (ioq3 `S_OpenBackgroundStream`).
+    ///
+    /// ioq3 fix (`S_CodecOpenStream`): a missing file is looked for with
+    /// the other supported extensions, and Ogg Vorbis is decoded. The
+    /// stream keeps the requested name so the loop check still matches.
     fn open_background_stream(com: &mut Common, name: &str) -> Option<BackgroundStream> {
         let name = default_extension(name, ".wav");
-        let Some(data) = com.fs.read_file(&name) else {
+        let stem = name.rfind('.').map_or(name.as_str(), |dot| &name[..dot]);
+        let found = [name.clone(), format!("{stem}.wav"), format!("{stem}.ogg")]
+            .into_iter()
+            .find_map(|n| com.fs.read_file(&n).map(|data| (n, data)));
+        let Some((file, data)) = found else {
             com_printf!("^3WARNING: couldn't open music file {}\n", name);
             return None;
         };
-        let info = mem::get_wavinfo(&name, &data);
+        if file.to_ascii_lowercase().ends_with(".ogg") {
+            let Some((info, data)) = crate::ogg::decode(&data) else {
+                com_printf!("^3WARNING: couldn't decode Ogg Vorbis music {}\n", file);
+                return None;
+            };
+            let end = (info.samples * info.width) as usize;
+            return Some(BackgroundStream { name, info, data, pos: 0, end });
+        }
+        let info = mem::get_wavinfo(&file, &data);
         if info.format != WAV_FORMAT_PCM || info.width <= 0 || info.channels <= 0 {
             com_printf!("Not a microsoft PCM format wav: {}\n", name);
             return None;
@@ -1276,6 +1292,43 @@ impl Sound {
         let pos = info.dataofs as usize;
         let end = (pos + (info.samples * info.width) as usize).min(data.len());
         Some(BackgroundStream { name, info, data, pos, end })
+    }
+
+    /// Whether a music track exists as named or with another supported
+    /// extension (see [`Sound::open_background_stream`]).
+    fn music_exists(com: &Common, name: &str) -> bool {
+        let name = default_extension(name, ".wav");
+        let stem = name.rfind('.').map_or(name.as_str(), |dot| &name[..dot]);
+        [name.clone(), format!("{stem}.wav"), format!("{stem}.ogg")].iter().any(|n| com.fs.file_exists(n))
+    }
+
+    /// Not in C or ioq3: on game data other than baseq3 (`fs_basegame`),
+    /// maps often name music the data doesn't have (OpenArena's maps keep
+    /// the retail track names). If neither `intro` nor `looped` exists, a
+    /// track from `music/` is picked by a hash of the name, so a map always
+    /// gets the same one. Retail data keeps the C behaviour (silence).
+    fn fallback_music(com: &Common, intro: &str, looped: &str) -> Option<String> {
+        if com.cvars.variable_string("fs_basegame").is_empty() {
+            return None;
+        }
+        if Self::music_exists(com, intro) || (!looped.is_empty() && Self::music_exists(com, looped)) {
+            return None;
+        }
+        let mut tracks: Vec<String> = [".ogg", ".wav"]
+            .iter()
+            .flat_map(|ext| com.fs.list_files("music", ext))
+            .map(|f| format!("music/{f}"))
+            .collect();
+        tracks.sort_by_key(|t| t.to_ascii_lowercase());
+        tracks.dedup_by_key(|t| t.to_ascii_lowercase());
+        if tracks.is_empty() {
+            return None;
+        }
+        // FNV-1a of the lower case name: stable across runs and platforms
+        let hash = intro
+            .bytes()
+            .fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b.to_ascii_lowercase())).wrapping_mul(0x0100_0193));
+        Some(tracks.swap_remove(hash as usize % tracks.len()))
     }
 
     /// `S_StartBackgroundTrack`: plays `intro` once, then `looped`
@@ -1290,6 +1343,15 @@ impl Sound {
             self.stop_background_track();
             return;
         }
+        // missing music on other game data gets a stand-in track
+        let (intro, looped) = match Self::fallback_music(com, intro, looped) {
+            Some(track) => {
+                com_printf!("music {} missing, playing {} instead\n", intro, track);
+                (track.clone(), track)
+            }
+            None => (intro.to_owned(), looped.to_owned()),
+        };
+        let (intro, looped) = (intro.as_str(), looped.as_str());
         self.background_loop = looped.chars().take(MAX_QPATH - 1).collect();
 
         // close the background track, but DON'T reset s_rawend if

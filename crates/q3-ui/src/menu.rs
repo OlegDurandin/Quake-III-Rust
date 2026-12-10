@@ -134,7 +134,8 @@ fn main_menu_draw(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
         qmenu::menu_draw(ui, imp, MenuId::Main)?;
     }
 
-    let copyright = "Quake III Arena(c) 1999-2000, Id Software, Inc.  All Rights Reserved";
+    let copyright = copyright_line(imp);
+    let copyright = copyright.as_str();
     if ui.uis.demoversion {
         ui.uis.draw_proportional_string(
             imp,
@@ -149,6 +150,28 @@ fn main_menu_draw(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
         ui.uis.draw_string(imp, 320, 450, copyright, UI_CENTER | UI_SMALLFONT, color);
     }
     Ok(())
+}
+
+/// The retail copyright line, or, on other game data (`fs_basegame`, e.g.
+/// OpenArena's `baseoa`), a line naming the engine and the data instead:
+/// that data is not id Software's.
+pub fn copyright_line(imp: &mut dyn UiImport) -> String {
+    match base_game_name(imp) {
+        None => "Quake III Arena(c) 1999-2000, Id Software, Inc.  All Rights Reserved".into(),
+        Some(name) => format!("Quake III engine (c) id Software, GPL     Game data: {name}"),
+    }
+}
+
+/// The display name of the `fs_basegame` data, `None` for retail baseq3.
+pub fn base_game_name(imp: &mut dyn UiImport) -> Option<String> {
+    let base = imp.cvar_variable_string("fs_basegame");
+    if base.is_empty() || eq_nocase(&base, "baseq3") {
+        None
+    } else if eq_nocase(&base, "baseoa") {
+        Some("OpenArena".into())
+    } else {
+        Some(base)
+    }
 }
 
 /// `UI_TeamArenaExists`: whether a `missionpack` mod directory exists.

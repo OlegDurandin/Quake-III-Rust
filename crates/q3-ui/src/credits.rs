@@ -99,23 +99,20 @@ fn ui_credit_menu_draw(ui: &mut Ui, imp: &mut dyn UiImport) -> Q3Result<()> {
     }
 
     y = advance(y, 1.35);
-    uis.draw_string(
-        imp,
-        320,
-        y,
-        "To order: 1-800-idgames     www.quake3arena.com     www.idsoftware.com",
-        style,
-        COLOR_RED,
-    );
+    // on other game data the order line doesn't apply
+    if crate::menu::base_game_name(imp).is_none() {
+        uis.draw_string(
+            imp,
+            320,
+            y,
+            "To order: 1-800-idgames     www.quake3arena.com     www.idsoftware.com",
+            style,
+            COLOR_RED,
+        );
+    }
     y += SMALLCHAR_HEIGHT;
-    uis.draw_string(
-        imp,
-        320,
-        y,
-        "Quake III Arena(c) 1999-2000, Id Software, Inc.  All Rights Reserved",
-        style,
-        COLOR_RED,
-    );
+    let copyright = crate::menu::copyright_line(imp);
+    uis.draw_string(imp, 320, y, &copyright, style, COLOR_RED);
     Ok(())
 }
 
