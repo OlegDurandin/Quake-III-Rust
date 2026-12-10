@@ -3,14 +3,16 @@
 
 use q3_common::error::Q3Result;
 use q3_shared::math::Vec3;
-use q3_shared::tr_types::RefEntity;
+use q3_shared::tr_types::{Orientation, RefEntity};
 
 use crate::CgameImport;
 use crate::local::*;
 
 impl Cg {
     /// `CG_PositionEntityOnTag`: modifies the entity's position and axis by
-    /// the given tag location.
+    /// the given tag location. A missing tag is the identity at the
+    /// parent's origin, as `R_LerpTag` clears it (OpenArena's gauntlet has
+    /// no `tag_flash`).
     pub fn position_entity_on_tag(
         &self,
         imp: &mut dyn CgameImport,
@@ -19,18 +21,16 @@ impl Cg {
         parent_model: i32,
         tag_name: &str,
     ) {
-        if let Some(tag) = imp.r_lerp_tag(
-            parent_model,
-            parent.oldframe,
-            parent.frame,
-            1. - parent.backlerp,
-            tag_name,
-        ) {
-            let rotate = |v: Vec3| parent.axis[0] * v[0] + parent.axis[1] * v[1] + parent.axis[2] * v[2];
-            entity.origin = parent.origin + rotate(tag.origin);
-            entity.oldorigin = entity.origin;
-            entity.axis = tag.axis.map(rotate);
-        }
+        let tag = imp
+            .r_lerp_tag(parent_model, parent.oldframe, parent.frame, 1. - parent.backlerp, tag_name)
+            .unwrap_or(Orientation {
+                origin: Vec3::ZERO,
+                axis: [Vec3([1., 0., 0.]), Vec3([0., 1., 0.]), Vec3([0., 0., 1.])],
+            });
+        let rotate = |v: Vec3| parent.axis[0] * v[0] + parent.axis[1] * v[1] + parent.axis[2] * v[2];
+        entity.origin = parent.origin + rotate(tag.origin);
+        entity.oldorigin = entity.origin;
+        entity.axis = tag.axis.map(rotate);
     }
 
     /// `CG_PositionRotatedEntityOnTag`: modifies the entity's position and

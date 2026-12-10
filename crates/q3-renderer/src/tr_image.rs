@@ -824,8 +824,7 @@ impl TrRenderer {
         Ok(index)
     }
 
-    /// `R_LoadImage`: loads any of the supported image types as RGBA
-    /// (`.tga` falls back to `.jpg`). `Ok(None)` if the file isn't found;
+    /// `R_LoadImage`: loads any of the supported image types as RGBA. `Ok(None)` if the file isn't found;
     /// format errors are ERR_DROP, as in C.
     pub fn r_load_image(&mut self, com: &mut Common, name: &str) -> Q3Result<Option<RawImage>> {
         if name == q3_shared::charset::CYRILLIC_SHADER {
@@ -837,37 +836,34 @@ impl TrRenderer {
             }
             return Ok(Some(RawImage { data, width: 256, height: 256 }));
         }
-        let len = name.len();
-        if len < 5 || !name.is_char_boundary(len - 4) {
-            return Ok(None);
+        // ioq3 fix: a missing file or a name without a known extension
+        // tries every supported format (retail only knew `.tga` -> `.jpg`).
+        // OpenArena's shaders name many images without an extension.
+        let (stem, ext) = match name.rfind('.') {
+            Some(dot) if !name[dot..].contains('/') => (&name[..dot], &name[dot + 1..]),
+            _ => (name, ""),
+        };
+        let org = IMAGE_LOADERS.iter().position(|(e, _)| eq_nocase(e, ext));
+        let stem = match org {
+            Some(i) => match load_with(com, IMAGE_LOADERS[i].1, name)? {
+                Some(pic) => return Ok(Some(pic)),
+                None => stem,
+            },
+            None => name,
+        };
+        for (i, &(ext, kind)) in IMAGE_LOADERS.iter().enumerate() {
+            if Some(i) == org {
+                continue;
+            }
+            let alt = format!("{stem}.{ext}");
+            if let Some(pic) = load_with(com, kind, &alt)? {
+                if org.is_some() {
+                    com_dprintf!("WARNING: {name} not present, using {alt} instead\n");
+                }
+                return Ok(Some(pic));
+            }
         }
-        let ext = &name[len - 4..];
-        let load = |com: &mut Common, n: &str| com.fs.read_file(n);
-        if eq_nocase(ext, ".tga") {
-            if let Some(buf) = load(com, name) {
-                return crate::tr_image_tga::load_tga(name, &buf).map(Some);
-            }
-            // try jpg in place of tga
-            let alt = format!("{}jpg", &name[..len - 3]);
-            if let Some(buf) = load(com, &alt) {
-                return crate::tr_image_jpg::load_jpg(&alt, &buf).map(Some);
-            }
-            Ok(None)
-        } else if eq_nocase(ext, ".pcx") {
-            Ok(load(com, name).and_then(|buf| crate::tr_image_pcx::load_pcx32(name, &buf)))
-        } else if eq_nocase(ext, ".bmp") {
-            match load(com, name) {
-                Some(buf) => crate::tr_image_bmp::load_bmp(name, &buf).map(Some),
-                None => Ok(None),
-            }
-        } else if eq_nocase(ext, ".jpg") {
-            match load(com, name) {
-                Some(buf) => crate::tr_image_jpg::load_jpg(name, &buf).map(Some),
-                None => Ok(None),
-            }
-        } else {
-            Ok(None)
-        }
+        Ok(None)
     }
 
     /// The already loaded image `name` (exact match, as `strcmp`).
@@ -1434,5 +1430,33 @@ mod tests {
         assert_eq!(pairs[0], ("h_head".to_owned(), "models/players/x/head.tga".to_owned()));
         assert_eq!(pairs[1], ("u_torso".to_owned(), "models/a b.tga".to_owned()));
         assert_eq!(pairs[2], ("l_legs".to_owned(), String::new()));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ImageKind {
+    Tga,
+    Jpg,
+    Pcx,
+    Bmp,
+}
+
+/// ioq3's `imageLoaders`, in its search order (no PNG or PVR loader yet).
+const IMAGE_LOADERS: [(&str, ImageKind); 5] = [
+    ("tga", ImageKind::Tga),
+    ("jpg", ImageKind::Jpg),
+    ("jpeg", ImageKind::Jpg),
+    ("pcx", ImageKind::Pcx),
+    ("bmp", ImageKind::Bmp),
+];
+
+/// One `imageLoaders` entry: `Ok(None)` if the file isn't there.
+fn load_with(com: &mut Common, kind: ImageKind, name: &str) -> Q3Result<Option<RawImage>> {
+    let Some(buf) = com.fs.read_file(name) else { return Ok(None) };
+    match kind {
+        ImageKind::Tga => crate::tr_image_tga::load_tga(name, &buf).map(Some),
+        ImageKind::Jpg => crate::tr_image_jpg::load_jpg(name, &buf).map(Some),
+        ImageKind::Pcx => Ok(crate::tr_image_pcx::load_pcx32(name, &buf)),
+        ImageKind::Bmp => crate::tr_image_bmp::load_bmp(name, &buf).map(Some),
     }
 }

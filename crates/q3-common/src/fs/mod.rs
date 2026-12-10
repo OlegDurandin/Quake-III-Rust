@@ -510,8 +510,10 @@ impl FileSystem {
     /// `FS_FindVM`: whether the first eligible QVM comes from a mod.
     /// Baseq3 has a built-in implementation of each module. Looking up
     /// the provider must not read bytecode or record a pak reference.
+    /// `fs_basegame` (e.g. OpenArena's `baseoa`) counts as a base game too:
+    /// its QVMs replace the built-in modules only when `vm_<name>` is set.
     pub fn mod_provides_vm(&self, module: &str) -> bool {
-        if filename_eq(&self.gamedir, BASEGAME) {
+        if self.is_base_game(&self.gamedir) {
             return false;
         }
         let Some(index) = self.vm_search_path(module) else { return false };
@@ -519,7 +521,15 @@ impl FileSystem {
             SearchPath::Pack(p) => &p.gamename,
             SearchPath::Dir(d) => &d.gamedir,
         };
-        !filename_eq(game, BASEGAME)
+        !self.is_base_game(game)
+    }
+
+    /// `BASEGAME` or the `fs_basegame` directory.
+    fn is_base_game(&self, game: &str) -> bool {
+        filename_eq(game, BASEGAME) || {
+            let basegame = self.basegame.string();
+            !basegame.is_empty() && filename_eq(game, &basegame)
+        }
     }
 
     fn vm_search_path(&self, module: &str) -> Option<usize> {
