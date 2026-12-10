@@ -30,7 +30,16 @@ cargo run --release -p quake3 --bin quake3 -- \
 `fs_basegame baseoa` adds `baseoa` on top of `baseq3` (which may be
 absent). The built-in modules stay in use because `fs_basegame` counts as a
 base game, not a mod. To run OpenArena's own QVMs instead, add
-`+set vm_game 1 +set vm_cgame 1 +set vm_ui 1`.
+`+set vm_game 1 +set vm_cgame 1 +set vm_ui 1`. The engine loads their
+ioq3 format (`VM_MAGIC_VER2`, unaligned block copies), but OpenArena's game
+module still refuses the player ("Invalid GUID"): it wants ioq3's `cl_guid`,
+which this engine doesn't send yet.
+
+Give OpenArena its own home directory, for example
+`+set fs_homepath "$HOME/Library/Application Support/Quake3-OpenArena"`.
+The default home (`~/Library/Application Support/Quake3`) may hold retail
+paks and a `q3config.cfg` with `vm_ui "2"` and the like, written by another
+Quake III engine: those would mix retail data in and select the QVMs.
 
 ## What the engine does for other game data
 

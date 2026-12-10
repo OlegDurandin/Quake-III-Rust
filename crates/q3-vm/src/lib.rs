@@ -17,6 +17,9 @@ pub use opcodes::Op;
 
 /// `VM_MAGIC`.
 pub const VM_MAGIC: i32 = 0x1272_1444;
+/// ioq3 `VM_MAGIC_VER2`: the header adds the jump table target length,
+/// the table following the lit segment (OpenArena's QVMs use it).
+pub const VM_MAGIC_VER2: i32 = 0x1272_1445;
 /// Size of the program stack at the top of the data image.
 pub const STACK_SIZE: i32 = 0x20000;
 /// Depth of the operand stack.
@@ -89,9 +92,13 @@ impl Header {
             return Err(bad());
         }
         let w = |i: usize| i32::from_le_bytes(image[i * 4..i * 4 + 4].try_into().unwrap());
-        if w(0) != VM_MAGIC {
-            return Err(bad());
-        }
+        // ioq3 fix: VM_MAGIC_VER2 images load too; the jump table targets
+        // only serve ioq3's JIT, so the interpreter checks and ignores them
+        let jtrg_length = match w(0) {
+            VM_MAGIC => 0,
+            VM_MAGIC_VER2 if image.len() >= 36 => w(8),
+            _ => return Err(bad()),
+        };
         let h = Header {
             instruction_count: w(1),
             code_offset: w(2),
@@ -105,6 +112,7 @@ impl Header {
             off >= 0 && len >= 0 && (off as usize).checked_add(len as usize).is_some_and(|e| e <= image.len())
         };
         if h.bss_length < 0
+            || jtrg_length < 0
             || h.data_length < 0
             || h.lit_length < 0
             || h.code_length <= 0
@@ -606,14 +614,25 @@ impl Vm {
                     count = ((srci + count) & mask) - srci;
                     count = ((desti + count) & mask) - desti;
                     if (srci | desti | count) & 3 != 0 {
-                        fail!("OP_BLOCK_COPY not dword aligned");
-                    }
-                    // the original copies words from the end downwards
-                    let mut i = count / 4 - 1;
-                    while i >= 0 {
-                        let w = self.load4(srci + i * 4);
-                        self.store4(desti + i * 4, w);
-                        i -= 1;
+                        // ioq3 fix (VM_BlockCopy): any alignment is copied
+                        // byte by byte; a range that wraps the data mask is
+                        // an error. Newer compilers (OpenArena's QVMs) emit
+                        // unaligned block copies that 1.32 rejected.
+                        let (dest, src, n) = (dst as u32, src as u32, arg as u32);
+                        let m = self.data_mask;
+                        let in_range = |a: u32| a & m == a && a.checked_add(n).is_some_and(|e| e & m == e);
+                        if !in_range(dest) || !in_range(src) {
+                            fail!("OP_BLOCK_COPY out of range!");
+                        }
+                        self.data.copy_within(src as usize..(src + n) as usize, dest as usize);
+                    } else {
+                        // the original copies words from the end downwards
+                        let mut i = count / 4 - 1;
+                        while i >= 0 {
+                            let w = self.load4(srci + i * 4);
+                            self.store4(desti + i * 4, w);
+                            i -= 1;
+                        }
                     }
                 }
 

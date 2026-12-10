@@ -185,6 +185,36 @@ fn block_copy() {
     assert_eq!(vm.call(&mut no_syscalls, &[0]).unwrap(), 9);
 }
 
+/// ioq3 fix: an unaligned block copy copies bytes instead of failing; a
+/// range past the data mask is still an error.
+#[test]
+fn block_copy_unaligned() {
+    // copies 5 bytes from data offset 1 to 0x101 and returns the word at
+    // 0x100 (data bytes 7,0,0,0, 9,0,0,0: bytes 1..6 are 0,0,0,9,0)
+    let code = [
+        (Op::Enter, 8),
+        (Op::Const, 0x101), // dest
+        (Op::Const, 1),     // src
+        (Op::BlockCopy, 5),
+        (Op::Const, 0x104),
+        (Op::Load4, 0),
+        (Op::Leave, 8),
+    ];
+    let mut vm = Vm::load("t", &assemble(&code, &[7, 9], BSS)).unwrap();
+    // 0x101..0x106 = 0,0,0,9,0 so the word at 0x104 has 9 in its low byte
+    assert_eq!(vm.call(&mut no_syscalls, &[0]).unwrap(), 9);
+
+    let code = [
+        (Op::Enter, 8),
+        (Op::Const, -3), // dest wraps the mask
+        (Op::Const, 1),
+        (Op::BlockCopy, 5),
+        (Op::Leave, 8),
+    ];
+    let mut vm = Vm::load("t", &assemble(&code, &[7, 9], BSS)).unwrap();
+    assert!(vm.call(&mut no_syscalls, &[0]).is_err());
+}
+
 /// Loads the real game modules if a built copy is available next to the
 /// original source tree.
 #[test]
@@ -195,5 +225,33 @@ fn load_real_modules() {
         let vm = Vm::load(name, &image).unwrap();
         assert!(vm.instruction_count() > 10000, "{name}");
         assert!(vm.data_size().is_power_of_two());
+    }
+}
+
+/// ioq3 `VM_MAGIC_VER2`: OpenArena's QVMs load (skips without the
+/// OpenArena data next to the repository); a negative jump table length
+/// is a bad header.
+#[test]
+fn magic_ver2_images_load() {
+    let mut image = assemble(&[(Op::Enter, 8), (Op::Const, 7), (Op::Leave, 8)], &[], 0);
+    image[0..4].copy_from_slice(&VM_MAGIC_VER2.to_le_bytes());
+    // the 1.32 header is 32 bytes; make room for jtrgLength = 0
+    let mut v2 = image[..32].to_vec();
+    v2.extend_from_slice(&0i32.to_le_bytes());
+    v2.extend_from_slice(&image[32..]);
+    let code_offset = i32::from_le_bytes(v2[8..12].try_into().unwrap()) + 4;
+    let data_offset = i32::from_le_bytes(v2[16..20].try_into().unwrap()) + 4;
+    v2[8..12].copy_from_slice(&code_offset.to_le_bytes());
+    v2[16..20].copy_from_slice(&data_offset.to_le_bytes());
+    assert!(Vm::load("v2", &v2).is_ok());
+    v2[32..36].copy_from_slice(&(-4i32).to_le_bytes());
+    assert!(Vm::load("v2", &v2).is_err());
+
+    let pak = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../OpenArena/baseoa/pak6-patch088.pk3");
+    let Ok(zip) = q3_common::fs::pk3::ZipArchive::open(&pak) else { return };
+    for name in ["vm/ui.qvm", "vm/cgame.qvm", "vm/qagame.qvm"] {
+        let image = zip.read(zip.find(name).unwrap()).unwrap();
+        assert_eq!(i32::from_le_bytes(image[0..4].try_into().unwrap()), VM_MAGIC_VER2);
+        Vm::load(name, &image).unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
 }

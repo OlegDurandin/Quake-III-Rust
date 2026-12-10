@@ -30,7 +30,17 @@ cargo run --release -p quake3 --bin quake3 -- \
 `fs_basegame baseoa` добавляет `baseoa` поверх `baseq3` (которого может не
 быть). Встроенные модули продолжают работать, потому что `fs_basegame`
 считается базовой игрой, а не модом. Чтобы вместо них запустить QVM самой
-OpenArena, добавьте `+set vm_game 1 +set vm_cgame 1 +set vm_ui 1`.
+OpenArena, добавьте `+set vm_game 1 +set vm_cgame 1 +set vm_ui 1`. Движок
+загружает их формат ioq3 (`VM_MAGIC_VER2`, невыровненное копирование
+блоков), но игровой модуль OpenArena пока не пускает игрока («Invalid
+GUID»): ему нужен `cl_guid` из ioq3, который этот движок ещё не передаёт.
+
+Дайте OpenArena отдельную домашнюю папку, например
+`+set fs_homepath "$HOME/Library/Application Support/Quake3-OpenArena"`.
+В папке по умолчанию (`~/Library/Application Support/Quake3`) могут лежать
+ритейловые pak-файлы и `q3config.cfg` с `vm_ui "2"` и т.п., записанный
+другим движком Quake III: тогда к OpenArena подмешаются ритейловые данные и
+включатся QVM.
 
 ## Что движок делает для других игровых данных
 
