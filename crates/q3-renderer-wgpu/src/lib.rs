@@ -16,19 +16,28 @@
 //!   (`RB_ExecuteRenderCommands`).
 //! - [`stage`]: [`WgpuTessSink`], drawing a finished batch (the stage
 //!   iterators of `RB_EndSurface`).
+//! - [`frame`]: the recording of a frame the two share.
+//! - [`targets`]: the offscreen scene targets.
+//! - [`post`]: post-processing and the present pass.
 //!
-//! Milestone M0: the window opens, every image is uploaded, and each
-//! frame is cleared to dark blue and presented; the drawing commands are
-//! still to do.
+//! Not drawn yet: the sky (`RB_StageIteratorSky`), flares
+//! (`RB_RenderFlares`), stencil shadows (`r_shadows 2`), `r_showImages`,
+//! `r_shownormals`; see the TODOs in [`stage`] and [`backend`].
 
 pub mod backend;
 pub mod device;
+pub mod frame;
 pub mod pipelines;
+pub mod post;
 pub mod stage;
+pub mod targets;
 pub mod textures;
 
 pub use backend::WgpuBackend;
 pub use stage::WgpuTessSink;
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use q3_renderer::TrRenderer;
 use q3_renderer::glimp::SurfaceWindow;
@@ -37,5 +46,6 @@ use q3_renderer::glimp::SurfaceWindow;
 /// `BeginRegistration` runs `R_Init`, which opens the window and makes the
 /// device).
 pub fn create(window: Box<dyn SurfaceWindow>) -> TrRenderer {
-    TrRenderer::with_backend(Box::new(WgpuBackend::new(window)), Box::new(WgpuTessSink::default()))
+    let frame = Rc::new(RefCell::new(frame::Frame::new(backend::initial_targets())));
+    TrRenderer::with_backend(Box::new(WgpuBackend::new(window, frame.clone())), Box::new(WgpuTessSink::new(frame)))
 }

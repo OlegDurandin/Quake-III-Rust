@@ -9,6 +9,7 @@ license.workspace = true
 q3-shared.workspace = true
 q3-common.workspace = true
 q3-renderer.workspace = true
+q3-client.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true

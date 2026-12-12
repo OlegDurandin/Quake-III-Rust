@@ -47,6 +47,21 @@ pub trait Backend {
     /// `R_SetColorMappings`: how the frame is to be presented (gamma,
     /// overbright bits, tonemapping).
     fn set_present(&mut self, params: PresentParams);
+    /// `RE_StretchRaw`'s quad: draws scratch image `image` (just updated
+    /// through [`Backend::update_image`], `cols` x `rows` pixels) into the
+    /// virtual-screen rectangle `x, y, w, h` as GL does right away
+    /// (`RB_SetGL2D`, colour `tr.identityLight`, half-texel insets). The
+    /// queue is already flushed (`R_SyncRenderThread`), so the draw lands
+    /// after everything queued before it.
+    #[allow(clippy::too_many_arguments)]
+    fn stretch_raw(&mut self, _tr: &mut TrRenderer, _x: i32, _y: i32, _w: i32, _h: i32, _cols: i32, _rows: i32, _image: ImageIndex) {}
+    /// `qglReadPixels` of the whole last finished frame for `levelshot`
+    /// (`R_LevelShot`): `vid_width * vid_height` RGB, bottom row first,
+    /// already through the present pass (gamma and overbright applied).
+    /// `None` if the back end can't read it back.
+    fn read_pixels(&mut self, _tr: &mut TrRenderer) -> Option<Vec<u8>> {
+        None
+    }
     /// `RE_Shutdown`: drops the images; with `destroy_window` also the
     /// device, the surface and the window (`GLimp_Shutdown`), after which
     /// [`Backend::init`] runs again.

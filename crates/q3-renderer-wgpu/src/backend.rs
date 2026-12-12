@@ -1,26 +1,153 @@
 //! [`WgpuBackend`]: the [`Backend`] of the wgpu renderer, running the
 //! render commands (`RB_ExecuteRenderCommands`, `tr_backend.c`).
+//!
+//! # Frame
+//!
+//! The commands drive the front end as the GL back end does
+//! (`RB_RenderDrawSurfList`: `rb_begin_surface`, the surface table
+//! `rb_surface`, `rb_end_surface`), and the [`WgpuTessSink`](crate::WgpuTessSink) records each
+//! batch's stage draws into the shared [`Frame`]. This back end records the
+//! view state around them (matrices, viewport and depth range, clip plane,
+//! view starts and ends). At the end of each run of the queue the
+//! recording is submitted:
+//!
+//! 1. One `queue.write_buffer` each for the frame's vertexes
+//!    ([`StageVertex`]), indexes and [`DrawUniforms`] (one slot per view /
+//!    entity / 2D setup, bound with a dynamic offset). The buffers only
+//!    grow.
+//! 2. Render passes into the offscreen [`SceneTargets`] (HDR colour,
+//!    depth/stencil, MSAA resolved at the end of each pass): a pass starts
+//!    at the first draw, at each 3D view (its depth cleared by the pass's
+//!    load op) and after each world view, where post-processing hooks in
+//!    ([`PostChain::apply_view`] at [`Op::EndWorldView`]). Pipelines come
+//!    from the [`PipelineCache`], texture bind groups from a cache keyed by
+//!    the two (image, sampler) pairs.
+//! 3. At `SwapBuffers`, [`WgpuBackend::present_frame`]: the present pass
+//!    ([`PostChain::present`]: overbright, gamma, tonemap) from the scene
+//!    into the surface texture, if the window has one (an occluded window,
+//!    e.g. on a locked screen, has none: the frame is still drawn, and
+//!    screenshots don't need the surface).
+//!
+//! Screenshots and `levelshot` run the present pass into an offscreen
+//! `Rgba8Unorm` copy and read it back.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use q3_client::refapi::{RDF_HYPERSPACE, RDF_NOWORLDMODEL, RF_DEPTHHACK};
 use q3_common::common::Common;
 use q3_common::error::Q3Result;
 use q3_common::fatal_error;
 use q3_renderer::glimp::{PresentParams, SurfaceWindow};
+use q3_renderer::tr_backend::{portal_clip_plane, stretch_pic_quad};
 use q3_renderer::tr_image::UploadPlan;
-use q3_renderer::{Backend, Image, ImageIndex, RenderCommand, TrRenderer};
-use q3_shared::com_printf;
+use q3_renderer::tr_light::r_transform_dlights;
+use q3_renderer::tr_main::r_rotate_for_entity;
+use q3_renderer::{
+    Backend, CullType, EntityRef, GLS_DEPTHTEST_DISABLE, GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, GLS_SRCBLEND_SRC_ALPHA, Image, ImageIndex, RenderCommand,
+    ShaderIndex, TrRefdef, TrRenderer, ViewParms,
+};
+use q3_shared::{ENTITYNUM_WORLD, com_printf};
 
-use crate::device::Gpu;
-use crate::pipelines::{PipelineCache, PolygonOffset};
+use crate::device::{Acquire, Gpu};
+use crate::frame::{Frame, IDENTITY, Op, TexBinding, Viewport};
+use crate::pipelines::{
+    DRAW_UNIFORMS_SIZE, DrawUniforms, PipelineCache, PipelineKey, PolygonOffset, SamplerCache, SamplerKey, StageVertex, TargetFormats, TexEnv,
+    TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
+};
+use crate::post::{PostChain, PostSettings, SCENE_FORMAT};
+use crate::targets::{self, READBACK_FORMAT, SceneTargets};
 use crate::textures::Textures;
 
-/// The color each frame is cleared to (M0: nothing is drawn yet).
-const CLEAR_COLOR: wgpu::Color = wgpu::Color { r: 0.0, g: 0.05, b: 0.25, a: 1.0 };
+/// How long to leave the surface alone after it had no drawable
+/// (occluded window): asking blocks for up to a second each time.
+const SURFACE_RETRY: Duration = Duration::from_secs(2);
 
 /// Copies `s` into a NUL-terminated `glConfig` string.
 fn copy_config_string(dst: &mut [u8], s: &str) {
     let n = s.len().min(dst.len().saturating_sub(1));
     dst[..n].copy_from_slice(&s.as_bytes()[..n]);
     dst[n..].fill(0);
+}
+
+/// `glOrtho( 0, w, h, 0, 0, 1 )` (`RB_SetGL2D`), column-major.
+pub fn ortho_2d(w: f32, h: f32) -> [f32; 16] {
+    let mut m = [0.0f32; 16];
+    m[0] = 2.0 / w;
+    m[5] = -2.0 / h;
+    m[10] = -2.0;
+    m[12] = -1.0;
+    m[13] = 1.0;
+    m[14] = -1.0;
+    m[15] = 1.0;
+    m
+}
+
+/// A GL window rectangle (`y` from the bottom) as a wgpu one (`y` from the
+/// top) inside a `w` x `h` target; `None` if nothing is left.
+fn wgpu_rect(x: i32, y: i32, width: i32, height: i32, w: u32, h: u32) -> Option<[u32; 4]> {
+    let (w, h) = (w as i64, h as i64);
+    let x0 = (x as i64).clamp(0, w);
+    let x1 = (x as i64 + width as i64).clamp(0, w);
+    let top = h - (y as i64 + height as i64);
+    let y0 = top.clamp(0, h);
+    let y1 = (h - y as i64).clamp(0, h);
+    (x1 > x0 && y1 > y0).then_some([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
+}
+
+/// A buffer that only grows (`queue.write_buffer` targets).
+struct GrowBuffer {
+    buffer: wgpu::Buffer,
+    usage: wgpu::BufferUsages,
+    label: &'static str,
+}
+
+impl GrowBuffer {
+    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, size: u64) -> GrowBuffer {
+        let usage = usage | wgpu::BufferUsages::COPY_DST;
+        GrowBuffer { buffer: device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false }), usage, label }
+    }
+
+    /// Makes room for `size` bytes; true if the buffer is new.
+    fn reserve(&mut self, device: &wgpu::Device, size: u64) -> bool {
+        if self.buffer.size() >= size {
+            return false;
+        }
+        let size = size.next_power_of_two().max(1 << 16);
+        self.buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(self.label), size, usage: self.usage, mapped_at_creation: false });
+        true
+    }
+}
+
+/// The GPU objects of a running renderer (made by [`Backend::init`]).
+struct Gfx {
+    scene: SceneTargets,
+    vertices: GrowBuffer,
+    indices: GrowBuffer,
+    uniforms: GrowBuffer,
+    /// Group 0: the uniform buffer, bound with a dynamic offset.
+    uniform_group: wgpu::BindGroup,
+    uniform_stride: u64,
+    /// Group 1 by (unit 0, unit 1) texture.
+    texture_groups: HashMap<(TexBinding, Option<TexBinding>), wgpu::BindGroup>,
+    /// Bound for images with no texture.
+    white: wgpu::TextureView,
+    /// The present chain into the surface and into the readback copy.
+    post_surface: PostChain,
+    post_readback: PostChain,
+}
+
+/// A `screenshot` waiting for the end of the frame.
+struct PendingShot {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    file_name: String,
+    jpeg: bool,
 }
 
 /// The wgpu back end.
@@ -30,14 +157,44 @@ pub struct WgpuBackend {
     /// the window.
     gpu: Option<Gpu>,
     pipelines: Option<PipelineCache>,
+    samplers: SamplerCache,
     textures: Textures,
+    gfx: Option<Gfx>,
     present: PresentParams,
+    /// Shared with the [`WgpuTessSink`](crate::WgpuTessSink).
+    frame: Rc<RefCell<Frame>>,
+    /// The next pass is the frame's first: its colour is cleared.
+    frame_start: bool,
+    /// The next pass clears the depth (a 3D view started).
+    depth_clear: bool,
+    /// A world view drawn and not post-processed yet (`pending_post` of
+    /// the GL back end: done before the next command that isn't a view).
+    pending_post: Option<([i32; 4], [f32; 16])>,
+    /// The frame's `screenshot`s (several may be queued in one frame).
+    screenshots: Vec<PendingShot>,
+    /// No surface texture until then (the window is occluded).
+    surface_retry: Option<Instant>,
 }
 
 impl WgpuBackend {
-    /// A back end for `window`, which [`Backend::init`] opens.
-    pub fn new(window: Box<dyn SurfaceWindow>) -> WgpuBackend {
-        WgpuBackend { window, gpu: None, pipelines: None, textures: Textures::default(), present: PresentParams::default() }
+    /// A back end for `window`, which [`Backend::init`] opens, recording
+    /// into `frame` (shared with the sink).
+    pub fn new(window: Box<dyn SurfaceWindow>, frame: Rc<RefCell<Frame>>) -> WgpuBackend {
+        WgpuBackend {
+            window,
+            gpu: None,
+            pipelines: None,
+            samplers: SamplerCache::new(),
+            textures: Textures::default(),
+            gfx: None,
+            present: PresentParams::default(),
+            frame,
+            frame_start: true,
+            depth_clear: true,
+            pending_post: None,
+            screenshots: Vec::new(),
+            surface_retry: None,
+        }
     }
 
     /// `R_SetColorMappings`' presentation settings, for the present pass.
@@ -45,40 +202,708 @@ impl WgpuBackend {
         self.present
     }
 
-    /// `RB_SwapBuffers` / `GLimp_EndFrame`: follows drawable resizes and
-    /// `r_swapInterval`, then presents the frame.
+    /// The post-processing settings of the frame: the present ramp of
+    /// [`PresentParams`]; everything else off.
     ///
-    /// M0: the frame is only cleared.
-    fn swap_buffers(&mut self, tr: &mut TrRenderer) {
-        let (w, h) = self.window.drawable_size();
-        let Some(gpu) = &mut self.gpu else { return };
-        gpu.update(w, h, tr.cvars.r_swap_interval.integer());
-        let Some(frame) = gpu.acquire() else { return };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("q3 frame") });
+    /// TODO(post): `r_bloom`, `r_ssao`, FXAA, sharpening and grading
+    /// cvars go here.
+    fn post_settings(&self) -> PostSettings {
+        let p = self.present;
+        PostSettings { overbright_bits: p.overbright_bits, gamma: p.gamma, tonemap: p.tonemap, ..PostSettings::default() }
+    }
+
+    /// Makes the frame targets and buffers for a `width` x `height` frame.
+    fn create_gfx(&mut self, tr: &TrRenderer) {
+        let (Some(gpu), Some(pipelines)) = (&self.gpu, &self.pipelines) else { return };
+        let device = &gpu.device;
+        let samples = targets::sample_count(&gpu.adapter, tr.cvars.r_ext_multisample.integer());
+        let scene = SceneTargets::new(device, tr.gl_config.vid_width.max(1) as u32, tr.gl_config.vid_height.max(1) as u32, samples);
+        let uniform_stride = draw_uniforms_stride(&device.limits());
+        let uniforms = GrowBuffer::new(device, "q3 uniforms", wgpu::BufferUsages::UNIFORM, uniform_stride * 256);
+        let uniform_group = uniform_group(device, pipelines, &uniforms.buffer);
+        let white_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("q3 white"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &white_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &[255; 4],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        let mut post_surface = PostChain::new(device, gpu.config.format);
+        let mut post_readback = PostChain::new(device, READBACK_FORMAT);
+        post_surface.resize(device, scene.width, scene.height);
+        post_readback.resize(device, scene.width, scene.height);
+        com_printf!("...scene {}x{}, {} samples\n", scene.width, scene.height, samples);
+        *self.frame.borrow_mut() = Frame::new(scene.formats());
+        self.gfx = Some(Gfx {
+            scene,
+            vertices: GrowBuffer::new(device, "q3 vertexes", wgpu::BufferUsages::VERTEX, 1 << 20),
+            indices: GrowBuffer::new(device, "q3 indexes", wgpu::BufferUsages::INDEX, 1 << 20),
+            uniforms,
+            uniform_group,
+            uniform_stride,
+            texture_groups: HashMap::new(),
+            white: white_tex.create_view(&Default::default()),
+            post_surface,
+            post_readback,
+        });
+        self.frame_start = true;
+        self.depth_clear = true;
+    }
+
+    /// The settings read at each run of the queue: `r_textureMode`,
+    /// anisotropy, `r_offsetFactor` / `r_offsetUnits`.
+    fn begin_execute(&mut self, tr: &TrRenderer) {
+        let cv = &tr.cvars;
+        let mut f = self.frame.borrow_mut();
+        f.texture_mode = TextureMode::from_name(&cv.r_texture_mode.string()).unwrap_or_default();
+        f.anisotropy = if cv.r_ext_texture_filter_anisotropic.integer() != 0 { cv.r_ext_max_anisotropy.integer().clamp(1, 16) as u16 } else { 1 };
+        if let Some(p) = &mut self.pipelines {
+            p.set_polygon_offset(PolygonOffset { factor: cv.r_offset_factor.value(), units: cv.r_offset_units.value() });
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // the commands (tr_backend.c)
+    // -----------------------------------------------------------------------
+
+    /// `RB_SetGL2D`: the 640x480-style virtual screen over the window,
+    /// no depth test, no clip plane; the time for 2D shaders.
+    fn rb_set_gl_2d(&mut self, tr: &mut TrRenderer) {
+        tr.back_end.projection_2d = true;
+        let (w, h) = (tr.gl_config.vid_width, tr.gl_config.vid_height);
         {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("q3 clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(CLEAR_COLOR), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut f = self.frame.borrow_mut();
+            f.set_viewport(Viewport { x: 0, y: 0, width: w, height: h, min_depth: 0.0, max_depth: 1.0 });
+            f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: gl_projection_to_wgpu(&ortho_2d(w as f32, h as f32)), clip_plane: [0.0; 4] });
+            f.clip_plane = false;
+        }
+        // set time for 2D shaders
+        tr.back_end.refdef.time = tr.milliseconds();
+        tr.back_end.refdef.float_time = tr.back_end.refdef.time as f64 * 0.001;
+    }
+
+    /// `RB_SetColor`.
+    fn rb_set_color(tr: &mut TrRenderer, color: [f32; 4]) {
+        for (d, c) in tr.back_end.color_2d.iter_mut().zip(color) {
+            *d = (c * 255.0) as u8;
+        }
+    }
+
+    /// `RB_StretchPic`.
+    #[allow(clippy::too_many_arguments)]
+    fn rb_stretch_pic(&mut self, tr: &mut TrRenderer, shader: ShaderIndex, x: f32, y: f32, w: f32, h: f32, s1: f32, t1: f32, s2: f32, t2: f32) -> Q3Result<()> {
+        if !tr.back_end.projection_2d {
+            self.rb_set_gl_2d(tr);
+        }
+        if shader != tr.tess.shader || !tr.shade.has_shader {
+            if tr.tess.num_indexes != 0 {
+                tr.rb_end_surface()?;
+            }
+            tr.back_end.current_entity = EntityRef::TwoD;
+            tr.rb_begin_surface(shader, 0);
+        }
+
+        tr.rb_checkoverflow(4, 6)?;
+        let num_verts = tr.tess.num_vertexes;
+        let num_indexes = tr.tess.num_indexes;
+        tr.tess.num_vertexes += 4;
+        tr.tess.num_indexes += 6;
+
+        let nv = num_verts as u32;
+        tr.tess.indexes[num_indexes..num_indexes + 6].copy_from_slice(&[nv + 3, nv, nv + 2, nv + 2, nv, nv + 1]);
+
+        let color = tr.back_end.color_2d;
+        for (k, (xyz, st)) in stretch_pic_quad(x, y, w, h, s1, t1, s2, t2).into_iter().enumerate() {
+            tr.tess.vertex_colors[num_verts + k] = color;
+            tr.tess.xyz[num_verts + k][..3].copy_from_slice(&xyz);
+            tr.tess.tex_coords[num_verts + k][0] = st;
+        }
+        Ok(())
+    }
+
+    /// A `glClear` of the colour inside the GL window rectangle `rect`
+    /// (scissored, as GL clears are): a quad of `color` over it.
+    fn clear_color(&mut self, tr: &TrRenderer, rect: [i32; 4], color: [u8; 4]) {
+        let mut f = self.frame.borrow_mut();
+        let (u, v, clip) = (f.uniforms_value(), f.viewport_value(), f.clip_plane);
+        f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4] });
+        f.set_viewport(Viewport { x: rect[0], y: rect[1], width: rect[2], height: rect[3], min_depth: 0.0, max_depth: 1.0 });
+        f.clip_plane = false;
+        let quad = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let base = f.push_vertices(quad.into_iter().map(|[x, y]| StageVertex { position: [x, y, 0.0], tc0: [0.5; 2], tc1: [0.5; 2], color }));
+        let indices = f.push_indices(&[0, 1, 2, 0, 2, 3]);
+        let key = PipelineKey::new(GLS_DEPTHTEST_DISABLE, CullType::TwoSided, false, false, TexEnv::None, false, f.targets);
+        let white = TexBinding { image: tr.tr.white_image, sampler: SamplerKey::default() };
+        f.draw(key, white, None, indices, base);
+        f.set_uniforms(u);
+        f.set_viewport(v);
+        f.clip_plane = clip;
+    }
+
+    /// `RB_BeginDrawingView`: any mirrored or portaled views have already
+    /// been drawn, so prepare to actually render the visible surfaces for
+    /// this view: its viewport, a depth clear, the projection, and the
+    /// portal clip plane.
+    fn rb_begin_drawing_view(&mut self, tr: &mut TrRenderer) {
+        // we will need to change the projection matrix before drawing
+        // 2D images again
+        tr.back_end.projection_2d = false;
+        let vp = tr.back_end.view_parms;
+        let rect = [vp.viewport_x, vp.viewport_y, vp.viewport_width, vp.viewport_height];
+        {
+            let mut f = self.frame.borrow_mut();
+            // clear the depth (and stencil) at the start of the next pass
+            f.ops.push(Op::BeginView);
+            f.set_viewport(Viewport { x: rect[0], y: rect[1], width: rect[2], height: rect[3], min_depth: 0.0, max_depth: 1.0 });
+            // clip to the plane of the portal
+            let clip_plane = if vp.is_portal { portal_plane_to_eye(portal_clip_plane(&vp)) } else { [0.0; 4] };
+            f.set_uniforms(DrawUniforms { modelview: vp.world.model_matrix, projection: gl_projection_to_wgpu(&vp.projection_matrix), clip_plane });
+            f.clip_plane = vp.is_portal;
+        }
+
+        if tr.cvars.r_fastsky.integer() != 0 && tr.back_end.refdef.rdflags & RDF_NOWORLDMODEL == 0 {
+            // FIXME: only if sky shaders have been used; get color of sky
+            self.clear_color(tr, rect, [0, 0, 0, 255]);
+        }
+
+        if tr.back_end.refdef.rdflags & RDF_HYPERSPACE != 0 {
+            // RB_Hyperspace: a player has predicted a teleport, but hasn't
+            // arrived yet
+            let c = (tr.back_end.refdef.time & 255) as u8;
+            self.clear_color(tr, rect, [c, c, c, 255]);
+            tr.back_end.is_hyperspace = true;
+            return;
+        }
+        tr.back_end.is_hyperspace = false;
+
+        // we will only draw a sun if there was sky rendered in this view
+        tr.back_end.sky_rendered_this_view = false;
+    }
+
+    /// `R_TransformDlights( backEnd.refdef.num_dlights,
+    /// backEnd.refdef.dlights, &backEnd.or )`.
+    fn transform_back_end_dlights(tr: &mut TrRenderer) {
+        let first = tr.back_end.refdef.first_dlight;
+        let len = tr.back_end_data.dlights.len();
+        let start = first.min(len);
+        let end = (first + tr.back_end.refdef.num_dlights).min(len);
+        r_transform_dlights(&mut tr.back_end_data.dlights[start..end], &tr.back_end.ori);
+    }
+
+    /// `RB_RenderDrawSurfList`: draws
+    /// `back_end_data.draw_surfs[first..][..num]`.
+    ///
+    /// ioq3: the original time is kept as a double (`refdef.float_time`).
+    fn rb_render_draw_surf_list(&mut self, tr: &mut TrRenderer, first: usize, num: usize) -> Q3Result<()> {
+        // save original time for entity shader offsets
+        let original_time = tr.back_end.refdef.float_time;
+
+        // clear the z buffer, set the modelview, etc
+        self.rb_begin_drawing_view(tr);
+
+        // draw everything
+        let mut old_entity_num = -1;
+        tr.back_end.current_entity = EntityRef::World;
+        let mut old_shader: Option<ShaderIndex> = None;
+        let mut old_fog_num = -1;
+        let mut old_depth_range = false;
+        let mut old_dlighted = 0;
+        let mut old_sort: Option<u32> = None;
+        let mut depth_range = false;
+
+        tr.back_end.pc.c_surfaces += num as i32;
+
+        let end = (first + num).min(tr.back_end_data.draw_surfs.len());
+        let mut result = Ok(());
+        for i in first.min(end)..end {
+            let draw_surf = tr.back_end_data.draw_surfs[i];
+            if Some(draw_surf.sort) == old_sort {
+                // fast path, same as previous sort
+                if let Err(e) = tr.rb_surface(draw_surf.surface) {
+                    result = Err(e);
+                    break;
+                }
+                continue;
+            }
+            old_sort = Some(draw_surf.sort);
+            let (entity_num, shader, fog_num, dlighted) = tr.r_decompose_sort(draw_surf.sort);
+
+            // change the tess parameters if needed
+            // a "entityMergable" shader is a shader that can have surfaces from seperate
+            // entities merged into a single batch, like smoke and blood puff sprites
+            if Some(shader) != old_shader
+                || fog_num != old_fog_num
+                || dlighted != old_dlighted
+                || (entity_num != old_entity_num && !tr.tr.shaders[shader].entity_mergable)
+            {
+                if old_shader.is_some()
+                    && let Err(e) = tr.rb_end_surface()
+                {
+                    result = Err(e);
+                    break;
+                }
+                tr.rb_begin_surface(shader, fog_num);
+                old_shader = Some(shader);
+                old_fog_num = fog_num;
+                old_dlighted = dlighted;
+            }
+
+            // change the modelview matrix if needed
+            if entity_num != old_entity_num {
+                depth_range = false;
+                let time_offset = tr.tr.shaders[tr.tess.shader].time_offset as f64;
+
+                if entity_num != ENTITYNUM_WORLD {
+                    let ent_ref = EntityRef::Scene(tr.back_end.refdef.first_entity + entity_num as usize);
+                    tr.back_end.current_entity = ent_ref;
+                    let ent = *tr.entity(ent_ref);
+                    tr.back_end.refdef.float_time = original_time - ent.e.shader_time as f64;
+                    // we have to reset the shaderTime as well otherwise image animations start
+                    // from the wrong frame
+                    tr.tess.shader_time = tr.back_end.refdef.float_time - time_offset;
+
+                    // set up the transformation matrix
+                    tr.back_end.ori = r_rotate_for_entity(&ent, &tr.back_end.view_parms);
+
+                    // set up the dynamic lighting if needed
+                    if ent.need_dlights {
+                        Self::transform_back_end_dlights(tr);
+                    }
+
+                    if ent.e.renderfx & RF_DEPTHHACK != 0 {
+                        // hack the depth range to prevent view model from poking into walls
+                        depth_range = true;
+                    }
+                } else {
+                    tr.back_end.current_entity = EntityRef::World;
+                    tr.back_end.refdef.float_time = original_time;
+                    tr.back_end.ori = tr.back_end.view_parms.world;
+                    // we have to reset the shaderTime as well otherwise image animations on
+                    // the world (like water) continue with the wrong frame
+                    tr.tess.shader_time = tr.back_end.refdef.float_time - time_offset;
+                    Self::transform_back_end_dlights(tr);
+                }
+
+                let mut f = self.frame.borrow_mut();
+                f.set_modelview(tr.back_end.ori.model_matrix);
+
+                // change depthrange if needed
+                if old_depth_range != depth_range {
+                    f.set_depth_range(0.0, if depth_range { 0.3 } else { 1.0 });
+                    old_depth_range = depth_range;
+                }
+                old_entity_num = entity_num;
+            }
+
+            // add the triangles for this surface
+            if let Err(e) = tr.rb_surface(draw_surf.surface) {
+                result = Err(e);
+                break;
+            }
+        }
+
+        tr.back_end.refdef.float_time = original_time;
+        result?;
+
+        // draw the contents of the last shader batch
+        if old_shader.is_some() {
+            tr.rb_end_surface()?;
+        }
+
+        // go back to the world modelview matrix
+        {
+            let mut f = self.frame.borrow_mut();
+            f.set_modelview(tr.back_end.view_parms.world.model_matrix);
+            if depth_range {
+                f.set_depth_range(0.0, 1.0);
+            }
+        }
+
+        // (RB_DrawSun is `#if 0` in 1.32)
+
+        // TODO(shadows): RB_ShadowFinish (r_shadows 2): darken the
+        // stencil-marked pixels with a screen quad (stencil test
+        // not-equal 0), here, after every surface of the view.
+
+        // TODO(flares): RB_RenderFlares (r_flares): tr_flares.rs reads the
+        // depth under each flare with glReadPixels; here it needs a depth
+        // readback (or an occlusion query) of the view's flares, then the
+        // flare quads in a 2D projection of the view.
+        Ok(())
+    }
+
+    /// `RB_DrawSurfs`.
+    fn rb_draw_surfs(&mut self, tr: &mut TrRenderer, refdef: &TrRefdef, view_parms: &ViewParms, first: usize, num: usize) -> Q3Result<()> {
+        // finish any 2D drawing if needed
+        if tr.tess.num_indexes != 0 {
+            tr.rb_end_surface()?;
+        }
+        tr.back_end.refdef = *refdef;
+        tr.back_end.view_parms = *view_parms;
+
+        self.rb_render_draw_surf_list(tr, first, num)?;
+        if refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0 {
+            let v = view_parms;
+            self.pending_post = Some(([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height], v.projection_matrix));
+        }
+        Ok(())
+    }
+
+    /// The post-processing point after the world view(s) just drawn,
+    /// before anything else lands on them (`rb_post_view` of the GL back
+    /// end): records [`Op::EndWorldView`].
+    fn rb_post_view(&mut self, tr: &mut TrRenderer) -> Q3Result<()> {
+        let Some((viewport, projection)) = self.pending_post.take() else { return Ok(()) };
+        if tr.tess.num_indexes != 0 {
+            tr.rb_end_surface()?;
+        }
+        self.frame.borrow_mut().ops.push(Op::EndWorldView { viewport, projection });
+        Ok(())
+    }
+
+    /// `RB_DrawBuffer`: `r_clear` clears the screen for debugging.
+    fn rb_draw_buffer(&mut self, tr: &TrRenderer) {
+        if tr.cvars.r_clear.integer() != 0 {
+            let (w, h) = (tr.gl_config.vid_width, tr.gl_config.vid_height);
+            self.clear_color(tr, [0, 0, w, h], [255, 0, 127, 255]);
+            self.frame.borrow_mut().ops.push(Op::BeginView);
+        }
+    }
+
+    /// `RB_SwapBuffers`: finishes the frame and presents it
+    /// (`GLimp_EndFrame`).
+    fn rb_swap_buffers(&mut self, tr: &mut TrRenderer, com: &mut Common) -> Q3Result<()> {
+        // finish any 2D drawing if needed
+        if tr.tess.num_indexes != 0 {
+            tr.rb_end_surface()?;
+        }
+        // TODO: r_showImages (RB_ShowImages) and r_measureOverdraw are not
+        // drawn.
+        self.present_frame(tr, com);
+        tr.back_end.projection_2d = false;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // submitting
+    // -----------------------------------------------------------------------
+
+    /// Encodes the recording into `encoder` (see the module docs) and
+    /// empties it.
+    fn encode_recording(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let settings = self.post_settings();
+        let (Some(gpu), Some(pipelines), Some(gfx)) = (&self.gpu, &mut self.pipelines, &mut self.gfx) else { return };
+        let device = &gpu.device;
+        let frame_rc = self.frame.clone();
+        let mut frame = frame_rc.borrow_mut();
+        if frame.is_empty() {
+            return;
+        }
+
+        // the frame's buffers, one write each
+        let vbytes: &[u8] = bytemuck::cast_slice(&frame.vertices);
+        let ibytes: &[u8] = bytemuck::cast_slice(&frame.indices);
+        let stride = gfx.uniform_stride as usize;
+        let mut ubytes = vec![0u8; frame.uniforms.len() * stride];
+        for (i, u) in frame.uniforms.iter().enumerate() {
+            ubytes[i * stride..i * stride + DRAW_UNIFORMS_SIZE as usize].copy_from_slice(bytemuck::bytes_of(u));
+        }
+        gfx.vertices.reserve(device, vbytes.len() as u64);
+        gfx.indices.reserve(device, ibytes.len() as u64);
+        if gfx.uniforms.reserve(device, ubytes.len() as u64) {
+            gfx.uniform_group = uniform_group(device, pipelines, &gfx.uniforms.buffer);
+        }
+        if !vbytes.is_empty() {
+            gpu.queue.write_buffer(&gfx.vertices.buffer, 0, vbytes);
+        }
+        if !ibytes.is_empty() {
+            gpu.queue.write_buffer(&gfx.indices.buffer, 0, ibytes);
+        }
+        if !ubytes.is_empty() {
+            gpu.queue.write_buffer(&gfx.uniforms.buffer, 0, &ubytes);
+        }
+
+        // pipelines and texture bind groups of the draws
+        let mut resolved = Vec::with_capacity(frame.ops.len());
+        for op in &frame.ops {
+            let Op::Draw(d) = op else {
+                resolved.push(None);
+                continue;
+            };
+            let pipeline = pipelines.get(device, d.key).clone();
+            let group_key = (d.tex0, d.tex1);
+            let group = match gfx.texture_groups.get(&group_key) {
+                Some(g) => g.clone(),
+                None => {
+                    let view = |t: TexBinding| self.textures.view(t.image).unwrap_or(&gfx.white);
+                    let t1 = d.tex1.unwrap_or(d.tex0);
+                    let s0 = self.samplers.get(device, d.tex0.sampler).clone();
+                    let s1 = self.samplers.get(device, t1.sampler).clone();
+                    let g = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("q3 stage textures"),
+                        layout: pipelines.texture_bind_group_layout(),
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view(d.tex0)) },
+                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&s0) },
+                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(view(t1)) },
+                            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&s1) },
+                        ],
+                    });
+                    gfx.texture_groups.insert(group_key, g.clone());
+                    g
+                }
+            };
+            resolved.push(Some((pipeline, group)));
+        }
+
+        let (tw, th) = (gfx.scene.width, gfx.scene.height);
+        let mut pass: Option<wgpu::RenderPass<'static>> = None;
+        let mut cur_pipeline = None;
+        let mut cur_viewport = None;
+        let mut cur_uniform = None;
+        let mut cur_group = None;
+        let mut visible = true;
+        for (op, res) in frame.ops.iter().zip(&resolved) {
+            match op {
+                Op::BeginView => {
+                    pass = None;
+                    self.depth_clear = true;
+                }
+                Op::EndWorldView { viewport, projection } => {
+                    pass = None;
+                    // post-processing of the world view (SSAO, bloom)
+                    if let Some(vp) = wgpu_rect(viewport[0], viewport[1], viewport[2], viewport[3], tw, th) {
+                        let projection = gl_projection_to_wgpu(projection);
+                        let s = &gfx.scene;
+                        gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, &settings);
+                    }
+                }
+                Op::Draw(d) => {
+                    let Some((pipeline, group)) = res else { continue };
+                    let p = match &mut pass {
+                        Some(p) => p,
+                        None => {
+                            let load = if self.frame_start { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
+                            let clear = self.frame_start || self.depth_clear;
+                            let s = &gfx.scene;
+                            let mut p = encoder
+                                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                                    label: Some("q3 scene"),
+                                    color_attachments: &[Some(s.color_attachment(load))],
+                                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                        view: &s.depth_view,
+                                        depth_ops: Some(wgpu::Operations {
+                                            load: if clear { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load },
+                                            store: wgpu::StoreOp::Store,
+                                        }),
+                                        stencil_ops: Some(wgpu::Operations {
+                                            load: if clear { wgpu::LoadOp::Clear(0) } else { wgpu::LoadOp::Load },
+                                            store: wgpu::StoreOp::Store,
+                                        }),
+                                    }),
+                                    timestamp_writes: None,
+                                    occlusion_query_set: None,
+                                    multiview_mask: None,
+                                })
+                                .forget_lifetime();
+                            self.frame_start = false;
+                            self.depth_clear = false;
+                            p.set_vertex_buffer(0, gfx.vertices.buffer.slice(..));
+                            p.set_index_buffer(gfx.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+                            cur_pipeline = None;
+                            cur_viewport = None;
+                            cur_uniform = None;
+                            cur_group = None;
+                            pass.insert(p)
+                        }
+                    };
+                    if cur_viewport != Some(d.viewport) {
+                        cur_viewport = Some(d.viewport);
+                        let v = frame.viewports[d.viewport as usize];
+                        visible = match wgpu_rect(v.x, v.y, v.width, v.height, tw, th) {
+                            Some([x, y, w, h]) => {
+                                p.set_viewport(x as f32, y as f32, w as f32, h as f32, v.min_depth, v.max_depth);
+                                p.set_scissor_rect(x, y, w, h);
+                                true
+                            }
+                            None => false,
+                        };
+                    }
+                    if !visible {
+                        continue;
+                    }
+                    if cur_pipeline != Some(d.key) {
+                        cur_pipeline = Some(d.key);
+                        p.set_pipeline(pipeline);
+                    }
+                    if cur_uniform != Some(d.uniform) {
+                        cur_uniform = Some(d.uniform);
+                        p.set_bind_group(0, &gfx.uniform_group, &[(d.uniform as u64 * gfx.uniform_stride) as u32]);
+                    }
+                    if cur_group != Some((d.tex0, d.tex1)) {
+                        cur_group = Some((d.tex0, d.tex1));
+                        p.set_bind_group(1, group, &[]);
+                    }
+                    p.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, 0..1);
+                }
+            }
+        }
+        drop(pass);
+        frame.clear();
+    }
+
+    /// Submits what was recorded (at the end of a run of the queue that
+    /// doesn't end the frame).
+    fn submit_recording(&mut self) {
+        let Some(gpu) = &self.gpu else { return };
+        if self.frame.borrow().is_empty() {
+            return;
+        }
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("q3 scene") });
+        self.encode_recording(&mut encoder);
+        let gpu = self.gpu.as_ref().expect("gpu");
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// The surface texture for this frame, unless the window has none:
+    /// after an occluded or timed out request, none is asked for again for
+    /// [`SURFACE_RETRY`] (each request blocks).
+    fn acquire(&mut self) -> Option<wgpu::SurfaceTexture> {
+        if self.surface_retry.is_some_and(|t| Instant::now() < t) {
+            return None;
+        }
+        let gpu = self.gpu.as_mut()?;
+        match gpu.acquire() {
+            Acquire::Frame(t) => {
+                self.surface_retry = None;
+                Some(t)
+            }
+            Acquire::Skip => None,
+            Acquire::Unavailable => {
+                self.surface_retry = Some(Instant::now() + SURFACE_RETRY);
+                None
+            }
+        }
+    }
+
+    /// `RB_SwapBuffers` / `GLimp_EndFrame`: the rest of the frame, the
+    /// present pass into the surface (if there is one), the pending
+    /// screenshot, and the present. Follows drawable resizes and
+    /// `r_swapInterval`.
+    ///
+    /// The present pass is [`PostChain::present`] (overbright `2^bits`,
+    /// `pow(c, 1/gamma)`, the `r_tonemap` shoulder, grading, FXAA,
+    /// sharpening as configured).
+    fn present_frame(&mut self, tr: &mut TrRenderer, com: &mut Common) {
+        let (w, h) = self.window.drawable_size();
+        if let Some(gpu) = &mut self.gpu {
+            gpu.update(w, h, tr.cvars.r_swap_interval.integer());
+        }
+        let surface = self.acquire();
+        let settings = self.post_settings();
+        let Some(gpu) = &self.gpu else { return };
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("q3 frame") });
+        self.encode_recording(&mut encoder);
+        let (Some(gpu), Some(gfx)) = (&self.gpu, &mut self.gfx) else { return };
+        let view = surface.as_ref().map(|s| s.texture.create_view(&wgpu::TextureViewDescriptor::default()));
+        if let Some(view) = &view {
+            gfx.post_surface.present(&gpu.device, &mut encoder, &gfx.scene.color_view, view, &settings);
         }
         gpu.queue.submit([encoder.finish()]);
-        gpu.present(frame);
+
+        let shots = std::mem::take(&mut self.screenshots);
+        if !shots.is_empty() {
+            match self.read_frame() {
+                Some((rgba, fw, fh)) => {
+                    for shot in shots {
+                        let pixels = targets::rgb_bottom_up(&rgba, fw, fh, shot.x, shot.y, shot.width, shot.height);
+                        // the present pass applied the gamma already
+                        tr.r_write_screenshot(com, shot.width, shot.height, pixels, &shot.file_name, shot.jpeg, false);
+                    }
+                }
+                None => com_printf!("WARNING: screenshot: the frame could not be read back\n"),
+            }
+        }
+        if let (Some(gpu), Some(s)) = (&self.gpu, surface) {
+            gpu.present(s);
+        }
+        self.frame_start = true;
+        self.depth_clear = true;
     }
+
+    /// The last finished frame through the present pass, read back:
+    /// `(rgba, width, height)`, top row first.
+    fn read_frame(&mut self) -> Option<(Vec<u8>, u32, u32)> {
+        let settings = self.post_settings();
+        let (gpu, gfx) = (self.gpu.as_ref()?, self.gfx.as_mut()?);
+        let device = &gpu.device;
+        let (w, h) = (gfx.scene.width, gfx.scene.height);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("q3 readback") });
+        let (texture, view) = gfx.scene.readback(device);
+        let (texture, view) = (texture.clone(), view.clone());
+        gfx.post_readback.present(device, &mut encoder, &gfx.scene.color_view, &view, &settings);
+        let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("q3 readback"),
+            size: row as u64 * h as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        gpu.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            let _ = tx.send(r);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        rx.recv().ok()?.ok()?;
+        let data = buffer.get_mapped_range(..).ok()?;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            let o = y * row as usize;
+            rgba.extend_from_slice(&data[o..o + w as usize * 4]);
+        }
+        drop(data);
+        buffer.unmap();
+        Some((rgba, w, h))
+    }
+
+    /// Drops the cached bind groups that use image `index`.
+    fn forget_image(&mut self, index: ImageIndex) {
+        if let Some(gfx) = &mut self.gfx {
+            gfx.texture_groups.retain(|k, _| k.0.image != index && k.1.is_none_or(|t| t.image != index));
+        }
+    }
+}
+
+/// Group 0 over the uniform buffer `buffer`.
+fn uniform_group(device: &wgpu::Device, pipelines: &PipelineCache, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("q3 draw uniforms"),
+        layout: pipelines.view_bind_group_layout(),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: NonZeroU64::new(DRAW_UNIFORMS_SIZE) }),
+        }],
+    })
 }
 
 impl Backend for WgpuBackend {
     /// `GLimp_Init` / `InitOpenGL`: the window for `r_mode` (falling back
-    /// to mode 3 windowed), the device, and `glConfig`.
+    /// to mode 3 windowed), the device, `glConfig`, and the frame targets.
     fn init(&mut self, tr: &mut TrRenderer, com: &mut Common) -> Q3Result<()> {
         com_printf!("Initializing wgpu subsystem\n");
         let mut started = None;
@@ -105,7 +930,7 @@ impl Backend for WgpuBackend {
         let c = &mut tr.gl_config;
         copy_config_string(&mut c.vendor_string, &format!("wgpu ({:?})", info.backend));
         copy_config_string(&mut c.renderer_string, &info.name);
-        copy_config_string(&mut c.version_string, &format!("wgpu 30 {} {}", info.driver, info.driver_info).trim_end().to_string());
+        copy_config_string(&mut c.version_string, format!("wgpu 30 {} {}", info.driver, info.driver_info).trim_end());
         copy_config_string(&mut c.extensions_string, "");
         c.max_texture_size = gpu.device.limits().max_texture_dimension_2d.min(i32::MAX as u32) as i32;
         // two texture units: lightmaps go to the second (multitexture
@@ -119,51 +944,144 @@ impl Backend for WgpuBackend {
         let offset = PolygonOffset { factor: tr.cvars.r_offset_factor.value(), units: tr.cvars.r_offset_units.value() };
         self.pipelines = Some(PipelineCache::new(&gpu.device, offset));
         self.gpu = Some(gpu);
+        self.create_gfx(tr);
         Ok(())
     }
 
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
         let Some(gpu) = &self.gpu else { return };
         self.textures.upload(&gpu.device, &gpu.queue, index, image, plan);
+        self.forget_image(index);
     }
 
     fn update_image(&mut self, index: ImageIndex, width: i32, height: i32, rgba: &[u8]) {
         let Some(gpu) = &self.gpu else { return };
-        self.textures.update(&gpu.device, &gpu.queue, index, width, height, rgba);
+        if self.textures.update(&gpu.device, &gpu.queue, index, width, height, rgba) {
+            self.forget_image(index);
+        }
     }
 
-    /// `RB_ExecuteRenderCommands`.
-    fn execute(&mut self, tr: &mut TrRenderer, _com: &mut Common, cmds: &[RenderCommand]) -> Q3Result<()> {
+    /// `RB_ExecuteRenderCommands`; the recording is submitted at the end.
+    fn execute(&mut self, tr: &mut TrRenderer, com: &mut Common, cmds: &[RenderCommand]) -> Q3Result<()> {
+        if self.gfx.is_none() {
+            return Ok(());
+        }
+        self.begin_execute(tr);
+        let mut result = Ok(());
         for cmd in cmds {
-            match cmd {
-                // TODO: RB_SetColor
-                RenderCommand::SetColor { .. } => {}
-                // TODO: RB_StretchPic through the tess sink
-                RenderCommand::StretchPic { .. } => {}
-                // TODO: RB_DrawSurfs (RB_RenderDrawSurfList through the tess sink)
-                RenderCommand::DrawSurfs { .. } => {}
-                // TODO: RB_DrawBuffer (the clear of the frame)
-                RenderCommand::DrawBuffer { .. } => {}
-                RenderCommand::SwapBuffers => self.swap_buffers(tr),
-                // TODO: RB_TakeScreenshotCmd (read the frame back)
-                RenderCommand::Screenshot { .. } => {}
+            if !matches!(cmd, RenderCommand::DrawSurfs { .. }) {
+                result = self.rb_post_view(tr);
+                if result.is_err() {
+                    break;
+                }
+            }
+            result = match cmd {
+                RenderCommand::SetColor { color } => {
+                    Self::rb_set_color(tr, *color);
+                    Ok(())
+                }
+                &RenderCommand::StretchPic { shader, x, y, w, h, s1, t1, s2, t2 } => self.rb_stretch_pic(tr, shader, x, y, w, h, s1, t1, s2, t2),
+                RenderCommand::DrawSurfs { refdef, view_parms, first_draw_surf, num_draw_surfs } => {
+                    self.rb_draw_surfs(tr, refdef, view_parms, *first_draw_surf, *num_draw_surfs)
+                }
+                RenderCommand::DrawBuffer { .. } => {
+                    self.rb_draw_buffer(tr);
+                    Ok(())
+                }
+                RenderCommand::SwapBuffers => self.rb_swap_buffers(tr, com),
+                // RB_TakeScreenshotCmd: read at the end of the frame, after
+                // its 2D (as the GL back end does with the shader gamma)
+                RenderCommand::Screenshot { x, y, width, height, file_name, jpeg } => {
+                    self.screenshots.push(PendingShot { x: *x, y: *y, width: *width, height: *height, file_name: file_name.clone(), jpeg: *jpeg });
+                    Ok(())
+                }
+            };
+            if result.is_err() {
+                break;
             }
         }
-        Ok(())
+        if result.is_ok() {
+            result = self.rb_post_view(tr);
+        }
+        self.submit_recording();
+        result
     }
 
     fn set_present(&mut self, params: PresentParams) {
         self.present = params;
     }
 
+    /// `RE_StretchRaw`'s quad (`RB_SetGL2D`, `glColor3f( tr.identityLight
+    /// )`, `GL_QUADS` with half-texel insets).
+    fn stretch_raw(&mut self, tr: &mut TrRenderer, x: i32, y: i32, w: i32, h: i32, cols: i32, rows: i32, image: ImageIndex) {
+        if self.gfx.is_none() {
+            return;
+        }
+        self.begin_execute(tr);
+        self.rb_set_gl_2d(tr);
+        let il = (tr.tr.identity_light * 255.0).round().clamp(0.0, 255.0) as u8;
+        let (cf, rf) = (cols as f32, rows as f32);
+        let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
+        let (s0, s1, t0, t1) = (0.5 / cf, (cf - 0.5) / cf, 0.5 / rf, (rf - 0.5) / rf);
+        let corners = [([x, y], [s0, t0]), ([x + w, y], [s1, t0]), ([x + w, y + h], [s1, t1]), ([x, y + h], [s0, t1])];
+        let mut f = self.frame.borrow_mut();
+        let base = f.push_vertices(corners.into_iter().map(|([px, py], tc)| StageVertex { position: [px, py, 0.0], tc0: tc, tc1: tc, color: [il, il, il, 255] }));
+        let indices = f.push_indices(&[0, 1, 2, 0, 2, 3]);
+        let bits = GLS_DEPTHTEST_DISABLE | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA;
+        let key = PipelineKey::new(bits, CullType::TwoSided, false, false, TexEnv::None, false, f.targets);
+        let sampler = SamplerKey { clamp: true, mipmap: false, mode: f.texture_mode, anisotropy: 1 };
+        f.draw(key, TexBinding { image, sampler }, None, indices, base);
+    }
+
+    fn read_pixels(&mut self, tr: &mut TrRenderer) -> Option<Vec<u8>> {
+        let (rgba, w, h) = self.read_frame()?;
+        Some(targets::rgb_bottom_up(&rgba, w, h, 0, 0, tr.gl_config.vid_width, tr.gl_config.vid_height))
+    }
+
     /// `RE_Shutdown`: the textures go (`R_DeleteTextures`); with
     /// `destroy_window` the device and the window too (`GLimp_Shutdown`).
     fn shutdown(&mut self, destroy_window: bool) {
         self.textures.clear();
+        self.frame.borrow_mut().clear();
+        self.pending_post = None;
+        self.screenshots.clear();
+        if let Some(gfx) = &mut self.gfx {
+            gfx.texture_groups.clear();
+        }
         if destroy_window {
+            self.gfx = None;
             self.pipelines = None;
+            self.samplers.clear();
             self.gpu = None;
             self.window.shutdown(true);
         }
+    }
+}
+
+/// The target formats a [`Frame`] starts with, before the device exists
+/// (`create_gfx` replaces the frame with the real ones).
+pub fn initial_targets() -> TargetFormats {
+    TargetFormats { color: SCENE_FORMAT, sample_count: 1, depth: Some(targets::DEPTH_FORMAT) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ortho_maps_the_virtual_screen() {
+        let m = gl_projection_to_wgpu(&ortho_2d(640.0, 480.0));
+        let p = |x: f32, y: f32| [m[0] * x + m[4] * y + m[12], m[1] * x + m[5] * y + m[13], m[14]];
+        assert_eq!(p(0.0, 0.0), [-1.0, 1.0, 0.0]);
+        assert_eq!(p(640.0, 480.0), [1.0, -1.0, 0.0]);
+    }
+
+    #[test]
+    fn gl_rects_flip_and_clip() {
+        assert_eq!(wgpu_rect(0, 0, 640, 480, 640, 480), Some([0, 0, 640, 480]));
+        // the lower left quarter
+        assert_eq!(wgpu_rect(0, 0, 320, 240, 640, 480), Some([0, 240, 320, 240]));
+        assert_eq!(wgpu_rect(600, 0, 100, 10, 640, 480), Some([600, 470, 40, 10]));
+        assert_eq!(wgpu_rect(0, 0, 0, 10, 640, 480), None);
     }
 }

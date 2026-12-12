@@ -1649,6 +1649,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "pollster",
+ "q3-client",
  "q3-common",
  "q3-renderer",
  "q3-shared",

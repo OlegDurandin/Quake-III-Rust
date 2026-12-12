@@ -623,13 +623,16 @@ impl TrRenderer {
             self.rb_end_surface()?;
         }
 
-        // our extension: a backend gets the frame; drawing the quad is
-        // still to do there (TODO: a StretchRaw command for the backend)
+        // our extension: a backend gets the frame, then draws the quad
         if self.has_backend {
             if cols <= 0 || rows <= 0 || cols & (cols - 1) != 0 || rows & (rows - 1) != 0 {
                 drop_error!("Draw_StretchRaw: size not a power of 2: {cols} by {rows}");
             }
             self.re_upload_cinematic(w, h, cols, rows, data, client, dirty);
+            let image = usize::try_from(client).ok().and_then(|c| self.tr.scratch_image.get(c)).copied();
+            if let Some(image) = image.filter(|&i| i < self.tr.images.len()) {
+                self.with_backend_mut(|b, tr| b.stretch_raw(tr, x, y, w, h, cols, rows, image));
+            }
             return Ok(());
         }
 

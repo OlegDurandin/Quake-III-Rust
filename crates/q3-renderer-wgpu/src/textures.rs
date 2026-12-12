@@ -67,11 +67,11 @@ impl Textures {
 
     /// `RE_UploadCinematic`: replaces image `index` with one unmipped,
     /// clamped level of `width * height` RGBA (a new texture if the size
-    /// changed, as GL respecifies it).
-    pub fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, index: ImageIndex, width: i32, height: i32, rgba: &[u8]) {
+    /// changed, as GL respecifies it). True if the texture is new.
+    pub fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, index: ImageIndex, width: i32, height: i32, rgba: &[u8]) -> bool {
         let (w, h) = (width.max(1) as u32, height.max(1) as u32);
         if rgba.len() < w as usize * h as usize * 4 {
-            return;
+            return false;
         }
         let reuse = self.images.get(index).and_then(Option::as_ref).is_some_and(|t| t.width == w && t.height == h && t.mip_levels == 1);
         if !reuse {
@@ -82,6 +82,12 @@ impl Textures {
         if let Some(Some(t)) = self.images.get(index) {
             write_level(queue, &t.texture, 0, w, h, &rgba[..w as usize * h as usize * 4]);
         }
+        !reuse
+    }
+
+    /// The view of image `index`, if uploaded.
+    pub fn view(&self, index: ImageIndex) -> Option<&wgpu::TextureView> {
+        self.images.get(index).and_then(Option::as_ref).map(|t| &t.view)
     }
 
     fn set(&mut self, index: ImageIndex, image: GpuImage) {

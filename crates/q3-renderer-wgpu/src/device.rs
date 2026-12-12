@@ -5,6 +5,10 @@ use std::sync::Arc;
 
 use q3_renderer::glimp::SurfaceHandle;
 
+/// The number of uncaptured wgpu errors (validation, out of memory) so
+/// far; the first few are printed.
+pub static UNCAPTURED_ERRORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// `r_swapInterval`: 0 doesn't wait for the vertical retrace. The `Auto`
 /// modes fall back to what the surface supports (Fifo is always there).
 pub fn present_mode(swap_interval: i32) -> wgpu::PresentMode {
@@ -16,6 +20,13 @@ pub fn present_mode(swap_interval: i32) -> wgpu::PresentMode {
 fn surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
     let preferred = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm];
     preferred.into_iter().find(|f| formats.contains(f)).or_else(|| formats.first().copied())
+}
+
+/// What [`Gpu::acquire`] got.
+pub enum Acquire {
+    Frame(wgpu::SurfaceTexture),
+    Skip,
+    Unavailable,
 }
 
 /// A device presenting to the window.
@@ -44,10 +55,19 @@ impl Gpu {
         .map_err(|e| e.to_string())?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("q3"),
+            // r_showtris draws lines where the device can
+            required_features: adapter.features() & wgpu::Features::POLYGON_MODE_LINE,
             required_limits: adapter.limits(),
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
+        // validation errors are logged, not fatal (wgpu panics by default)
+        device.on_uncaptured_error(Arc::new(|e: wgpu::Error| {
+            let n = UNCAPTURED_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 32 {
+                q3_shared::com_printf!("WARNING: wgpu: {}\n", e);
+            }
+        }));
         let caps = surface.get_capabilities(&adapter);
         let format = surface_format(&caps.formats).ok_or("the surface has no formats")?;
         let mut config = surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or("the adapter can't present to the window")?;
@@ -73,23 +93,25 @@ impl Gpu {
         }
     }
 
-    /// The frame's surface texture, `None` if there is none to draw this
-    /// frame (occluded, timed out, or the surface had to be configured
-    /// again).
-    pub fn acquire(&mut self) -> Option<wgpu::SurfaceTexture> {
+    /// The frame's surface texture. [`Acquire::Unavailable`] if the window
+    /// can't show anything now (occluded, or timed out waiting for a
+    /// drawable, as when the screen is locked); [`Acquire::Skip`] if only
+    /// this frame has none (the surface had to be configured again).
+    pub fn acquire(&mut self) -> Acquire {
         match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) => Some(t),
+            wgpu::CurrentSurfaceTexture::Success(t) => Acquire::Frame(t),
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
                 // draw this one, configure for the next
-                let t = Some(t);
                 self.surface.configure(&self.device, &self.config);
-                t
+                Acquire::Frame(t)
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
-                None
+                Acquire::Skip
             }
-            _ => None,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => Acquire::Unavailable,
+            #[allow(unreachable_patterns)]
+            _ => Acquire::Skip,
         }
     }
 

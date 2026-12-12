@@ -202,7 +202,7 @@ pub fn r_screenshot_filename(last_number: i32, ext: &str) -> String {
 }
 
 /// The 18 byte header of an uncompressed 24 bit .tga (`RB_TakeScreenshot`).
-fn tga_header(width: i32, height: i32) -> [u8; 18] {
+pub fn tga_header(width: i32, height: i32) -> [u8; 18] {
     let mut h = [0u8; 18];
     h[2] = 2; // uncompressed type
     h[12] = (width & 255) as u8;
@@ -813,10 +813,19 @@ impl TrRenderer {
         file_name: &str,
         jpeg: bool,
     ) -> Q3Result<()> {
-        let mut pixels = self.read_pixels_rgb(x, y, width, height);
+        let pixels = self.read_pixels_rgb(x, y, width, height);
         // r_fbo: read after the present pass, the pixels are final
         let gamma = self.tr.overbright_bits > 0 && self.gl_config.device_supports_gamma != 0 && !self.presented;
+        self.r_write_screenshot(com, width, height, pixels, file_name, jpeg, gamma);
+        Ok(())
+    }
 
+    /// The file half of `RB_TakeScreenshot` / `RB_TakeScreenshotJPEG`:
+    /// writes `width * height` RGB `pixels` (bottom row first, as
+    /// `glReadPixels` returns them) as a .tga (BGR) or a .jpg, gamma
+    /// corrected with `gamma`. Shared with the [`Backend`](crate::Backend)s.
+    #[allow(clippy::too_many_arguments)]
+    pub fn r_write_screenshot(&self, com: &mut Common, width: i32, height: i32, mut pixels: Vec<u8>, file_name: &str, jpeg: bool, gamma: bool) {
         if jpeg {
             // RB_TakeScreenshotJPEG
             if gamma {
@@ -837,7 +846,6 @@ impl TrRenderer {
             data.extend_from_slice(&pixels);
             com.fs.write_file(file_name, &data);
         }
-        Ok(())
     }
 
     /// `R_TakeScreenshot`: queues a screenshot of the whole screen.
@@ -864,8 +872,19 @@ impl TrRenderer {
         let checkname = format!("levelshots/{base_name}.tga");
 
         let (vw, vh) = (self.gl_config.vid_width, self.gl_config.vid_height);
-        self.window.prepare_read();
-        let source = self.read_pixels_rgb(0, 0, vw, vh);
+        // our extension: a backend reads its last frame, already presented
+        let source = if self.has_backend {
+            match self.with_backend_mut(|b, tr| b.read_pixels(tr)).flatten() {
+                Some(p) => p,
+                None => {
+                    com_printf!("levelshot: the renderer can't read the frame back\n");
+                    return;
+                }
+            }
+        } else {
+            self.window.prepare_read();
+            self.read_pixels_rgb(0, 0, vw, vh)
+        };
 
         let mut buffer = vec![0u8; 18 + 128 * 128 * 3];
         buffer[..18].copy_from_slice(&tga_header(128, 128));
@@ -895,8 +914,8 @@ impl TrRenderer {
             }
         }
 
-        // gamma correct
-        if self.tr.overbright_bits > 0 && self.gl_config.device_supports_gamma != 0 {
+        // gamma correct (a backend's frame is already)
+        if self.tr.overbright_bits > 0 && self.gl_config.device_supports_gamma != 0 && !self.has_backend {
             self.r_gamma_correct(&mut buffer[18..]);
         }
 
