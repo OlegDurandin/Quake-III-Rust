@@ -85,6 +85,8 @@ pub struct PlatformWindow {
     /// `r_bloom` of the current context, made on first use (`Some(None)`:
     /// not available); dropped before the context.
     bloom: Option<Option<crate::bloom::BloomPass>>,
+    /// `r_ssao`, like `bloom`.
+    ssao: Option<Option<crate::ssao::SsaoPass>>,
     ctx: Option<Box<dyn GlContext>>,
     draw_to_back: bool,
     /// The context draws at the display's full resolution
@@ -112,7 +114,7 @@ impl PlatformWindow {
     }
 
     pub fn with_backend(window: SharedWindow, backend: GlBackend) -> Self {
-        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None, bloom: None, draw_to_back: true, high_dpi: true }
+        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None, bloom: None, ssao: None, draw_to_back: true, high_dpi: true }
     }
 
     /// The window shared with the input code.
@@ -147,6 +149,7 @@ impl PlatformWindow {
         let attrs = self.attributes(el, mode);
         self.gamma = None;
         self.bloom = None;
+        self.ssao = None;
         match self.backend {
             #[cfg(target_os = "macos")]
             GlBackend::NsOpenGl => {
@@ -288,6 +291,25 @@ impl GlWindow for PlatformWindow {
         }
     }
 
+    /// `r_ssao` (our extension, see [`crate::ssao`]).
+    fn ssao(&mut self, viewport: [i32; 4], projection: &[f32; 16], radius: f32, intensity: f32, show: bool) {
+        let Some(ctx) = &self.ctx else { return };
+        let size = self.window.get().map_or((0, 0), |w| {
+            let s = drawable_px(&w, self.high_dpi);
+            (s.width as i32, s.height as i32)
+        });
+        let pass = self.ssao.get_or_insert_with(|| {
+            let pass = crate::ssao::SsaoPass::new(&|name| ctx.get_proc_address(name));
+            if pass.is_none() {
+                com_printf!("WARNING: r_ssao needs GLSL 1.20 and framebuffer objects\n");
+            }
+            pass
+        });
+        if let Some(pass) = pass {
+            pass.apply(viewport, size, projection, radius, intensity, show);
+        }
+    }
+
     fn drawable_size(&self) -> (i32, i32) {
         self.window.get().map_or((0, 0), |w| {
             let s = drawable_px(&w, self.high_dpi);
@@ -322,6 +344,7 @@ impl GlWindow for PlatformWindow {
     fn shutdown(&mut self, destroy_window: bool) {
         self.gamma = None;
         self.bloom = None;
+        self.ssao = None;
         self.ctx = None;
         if let Some(w) = self.window.get() {
             if destroy_window {

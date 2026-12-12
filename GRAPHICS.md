@@ -19,6 +19,9 @@ cvars turn the improvements on.
 | `r_bloom` | `0` | Our own, named as in Quake3e: a glow around the bright parts of the 3D view, such as flames, lamps and lit skies. The HUD, console and menus do not glow. Takes effect at once. Needs GLSL 1.20 and framebuffer objects. |
 | `r_bloom_threshold` | `0.6` | What counts as bright for `r_bloom`, as displayed brightness: 1 is white, and overbright light goes above it. |
 | `r_bloom_intensity` | `0.5` | Strength of the glow. |
+| `r_ssao` | `0` | Our own: screen-space ambient occlusion. Darkens corners, creases and the ground under items and players in the 3D view, from its depth buffer, on any map and on models too. Takes effect at once. `2` shows the occlusion alone, for tuning. Needs GLSL 1.20 and framebuffer objects. |
+| `r_ssao_radius` | `24` | How far the occlusion reaches, in world units. |
+| `r_ssao_intensity` | `1.5` | Strength of the occlusion. |
 
 The first four are latched and archived. The game applies them after
 `vid_restart`, and the multisample count only after the game restarts,
@@ -33,7 +36,12 @@ seta r_ext_max_anisotropy 16
 seta r_picmip 0
 seta r_tonemap 1
 seta r_bloom 1
+seta r_ssao 1
 ```
+
+Cost on an Apple Silicon Mac, `timedemo` of `demo four` at `r_mode 4`
+with 4x multisampling: 696 fps with neither, 638 with `r_bloom 1`, 340
+with `r_ssao 1` (about 1.4 ms a frame), 325 with both.
 
 ## Fixes
 

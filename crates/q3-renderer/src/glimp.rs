@@ -76,6 +76,12 @@ pub trait GlWindow {
     /// in window pixels) to the draw buffer. `threshold` and `intensity`
     /// are in framebuffer units. Leaves the GL state as it found it.
     fn bloom(&mut self, _viewport: [i32; 4], _threshold: f32, _intensity: f32) {}
+    /// `r_ssao` (our extension): darkens creases and contact points of the
+    /// 3D view at `viewport` (as for [`GlWindow::bloom`]) from its depth
+    /// buffer; `projection` is the view's projection matrix, `radius` the
+    /// reach in world units; `show` replaces the view with the occlusion
+    /// (`r_ssao 2`). Leaves the GL state as it found it.
+    fn ssao(&mut self, _viewport: [i32; 4], _projection: &[f32; 16], _radius: f32, _intensity: f32, _show: bool) {}
     /// `r_swapInterval`: vsync interval (0 = off), applied by `GLimp_Init`
     /// and whenever the cvar changes.
     fn set_swap_interval(&mut self, _interval: i32) {}

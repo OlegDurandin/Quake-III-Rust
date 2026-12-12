@@ -66,6 +66,11 @@ pub struct RendererCvars {
     pub r_bloom: CvarRef,
     pub r_bloom_threshold: CvarRef,
     pub r_bloom_intensity: CvarRef,
+    /// Our extension: screen-space ambient occlusion (0 = off), its reach
+    /// in world units and its strength.
+    pub r_ssao: CvarRef,
+    pub r_ssao_radius: CvarRef,
+    pub r_ssao_intensity: CvarRef,
     pub r_ignore_gl_errors: CvarRef,
     pub r_logfile: CvarRef,
     pub r_stencilbits: CvarRef,
@@ -151,6 +156,9 @@ impl RendererCvars {
             r_bloom: cv.get("r_bloom", "0", ARCHIVE),
             r_bloom_threshold: cv.get("r_bloom_threshold", "0.6", ARCHIVE),
             r_bloom_intensity: cv.get("r_bloom_intensity", "0.5", ARCHIVE),
+            r_ssao: cv.get("r_ssao", "0", ARCHIVE),
+            r_ssao_radius: cv.get("r_ssao_radius", "24", ARCHIVE),
+            r_ssao_intensity: cv.get("r_ssao_intensity", "1.5", ARCHIVE),
             r_picmip: cv.get("r_picmip", "1", al),
             r_round_images_down: cv.get("r_roundImagesDown", "1", al),
             r_color_mip_levels: cv.get("r_colorMipLevels", "0", LATCH),

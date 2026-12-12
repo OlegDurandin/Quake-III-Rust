@@ -813,27 +813,38 @@ impl TrRenderer {
         self.back_end.view_parms = *view_parms;
 
         self.rb_render_draw_surf_list(first, num)?;
-        if self.cvars.r_bloom.integer() != 0 && refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0 {
+        let post = self.cvars.r_bloom.integer() != 0 || self.cvars.r_ssao.integer() != 0;
+        if post && refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0 {
             let v = view_parms;
-            self.pending_bloom = Some([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height]);
+            self.pending_post =
+                Some(([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height], v.projection_matrix));
         }
         Ok(())
     }
 
-    /// `r_bloom` (not in C): the glow of the world view just drawn, before
-    /// anything else (2D, another view) lands on top of it.
-    fn rb_bloom(&mut self) -> Q3Result<()> {
-        let Some(viewport) = self.pending_bloom.take() else {
+    /// `r_ssao`, `r_bloom` (not in C): post-processing of the world view
+    /// just drawn, before anything else (2D, another view) lands on top of
+    /// it. Occlusion first, so the glow is not darkened.
+    fn rb_post_view(&mut self) -> Q3Result<()> {
+        let Some((viewport, projection)) = self.pending_post.take() else {
             return Ok(());
         };
         if self.tess.num_indexes != 0 {
             self.rb_end_surface()?;
         }
-        // the gamma pass doubles the frame again: compare in its units
-        let scale = 1.0 / (1 << self.tr.overbright_bits) as f32;
-        let threshold = self.cvars.r_bloom_threshold.value().max(0.0) * scale;
-        let intensity = self.cvars.r_bloom_intensity.value().max(0.0);
-        self.window.bloom(viewport, threshold, intensity);
+        let ssao = self.cvars.r_ssao.integer();
+        if ssao != 0 {
+            let radius = self.cvars.r_ssao_radius.value().max(1.0);
+            let intensity = self.cvars.r_ssao_intensity.value().max(0.0);
+            self.window.ssao(viewport, &projection, radius, intensity, ssao == 2);
+        }
+        if self.cvars.r_bloom.integer() != 0 {
+            // the gamma pass doubles the frame again: compare in its units
+            let scale = 1.0 / (1 << self.tr.overbright_bits) as f32;
+            let threshold = self.cvars.r_bloom_threshold.value().max(0.0) * scale;
+            let intensity = self.cvars.r_bloom_intensity.value().max(0.0);
+            self.window.bloom(viewport, threshold, intensity);
+        }
         Ok(())
     }
 
@@ -980,7 +991,7 @@ impl TrRenderer {
         let mut result = Ok(());
         for cmd in &cmds {
             if !matches!(cmd, RenderCommand::DrawSurfs { .. }) {
-                result = self.rb_bloom();
+                result = self.rb_post_view();
                 if result.is_err() {
                     break;
                 }
@@ -1021,7 +1032,7 @@ impl TrRenderer {
             }
         }
         if result.is_ok() {
-            result = self.rb_bloom();
+            result = self.rb_post_view();
         }
         // keep anything queued while running (nothing should be)
         let mut cmds = cmds;
