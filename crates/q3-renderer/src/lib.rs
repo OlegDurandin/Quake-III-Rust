@@ -1474,6 +1474,9 @@ pub struct TrRenderer {
     pub sky: tr_sky::SkyModState,
     pub shadows: tr_shadows::ShadowModState,
     pub shade: tr_shade::ShadeModState,
+    /// A `screenshot` waiting for the end of the frame (shader gamma only,
+    /// see [`TrRenderer::rb_execute_render_commands`]).
+    pub pending_screenshot: Option<RenderCommand>,
 }
 
 impl TrRenderer {
@@ -1504,6 +1507,7 @@ impl TrRenderer {
             sky: Default::default(),
             shadows: Default::default(),
             shade: Default::default(),
+            pending_screenshot: None,
         }
     }
 

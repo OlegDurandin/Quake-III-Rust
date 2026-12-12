@@ -887,6 +887,20 @@ impl TrRenderer {
         Ok(())
     }
 
+    /// A screenshot deferred to the end of the frame: the frame is
+    /// finished (2D included) and not yet through the gamma pass of
+    /// `window.swap_buffers`, so the shot gets the gamma correction once.
+    fn rb_pending_screenshot(&mut self, com: &mut Common) -> Q3Result<()> {
+        let Some(RenderCommand::Screenshot { x, y, width, height, file_name, jpeg }) = self.pending_screenshot.take()
+        else {
+            return Ok(());
+        };
+        if self.tess.num_indexes != 0 {
+            self.rb_end_surface()?;
+        }
+        self.rb_take_screenshot_cmd(com, x, y, width, height, &file_name, jpeg)
+    }
+
     /// `RB_SwapBuffers`: `GLimp_EndFrame` is `window.swap_buffers`.
     fn rb_swap_buffers(&mut self) -> Q3Result<()> {
         // finish any 2D drawing if needed
@@ -958,7 +972,18 @@ impl TrRenderer {
                     self.rb_draw_buffer(*buffer);
                     Ok(())
                 }
-                RenderCommand::SwapBuffers => self.rb_swap_buffers(),
+                RenderCommand::SwapBuffers => {
+                    self.rb_pending_screenshot(com).and_then(|_| self.rb_swap_buffers())
+                }
+                RenderCommand::Screenshot { .. } if self.window.windowed_gamma() => {
+                    // Not in C. With the shader gamma (our macOS window) the
+                    // back buffer at this point still holds the previous
+                    // frame after its gamma pass, and the shot's gamma
+                    // correction would brighten it a second time: take the
+                    // shot at the end of this frame, before its gamma pass.
+                    self.pending_screenshot = Some(cmd.clone());
+                    Ok(())
+                }
                 RenderCommand::Screenshot { x, y, width, height, file_name, jpeg } => {
                     self.rb_take_screenshot_cmd(com, *x, *y, *width, *height, file_name, *jpeg)
                 }
