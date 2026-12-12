@@ -13,6 +13,7 @@ use crate::{
     threads::Threads,
 };
 use std::{path::Path, sync::OnceLock};
+mod dirt;
 mod lights;
 mod samples;
 mod trace;
@@ -33,6 +34,8 @@ struct Options {
     nosurf: bool,
     border: bool,
     dump: bool,
+    /// `-dirty`: ambient occlusion (an extension, see dirt.rs).
+    dirt: Option<dirt::DirtOptions>,
 }
 struct Material {
     info: ShaderInfo,
@@ -175,7 +178,10 @@ pub fn main(args: &[String]) -> Result<()> {
         nosurf: false,
         border: false,
         dump: false,
+        dirt: None,
     };
+    let mut dirty = false;
+    let mut dirt = dirt::DirtOptions::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || {
@@ -200,11 +206,18 @@ pub fn main(args: &[String]) -> Result<()> {
             "-nosurf" => o.nosurf = true,
             "-border" => o.border = true,
             "-dump" => o.dump = true,
+            "-dirty" => dirty = true,
+            "-dirtdepth" => dirt.depth = (crate::cmdlib::atof(val()?) as f32).max(1.),
+            "-dirtscale" => dirt.scale = (crate::cmdlib::atof(val()?) as f32).max(0.),
+            "-dirtgain" => dirt.gain = (crate::cmdlib::atof(val()?) as f32).max(0.01),
             "-tempname" => {
                 val()?;
             }
             _ => return Err(Error(format!("unknown light option {a}"))),
         }
+    }
+    if dirty {
+        o.dirt = Some(dirt)
     }
     let path = std::path::absolute(name)
         .map_err(|e| Error(e.to_string()))?

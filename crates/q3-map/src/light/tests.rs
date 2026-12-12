@@ -139,3 +139,40 @@ gothic_floor/largerblock3b
         }
     }
 }
+
+#[test]
+fn dirt_directions_cover_the_hemisphere_cosine_weighted() {
+    let dirs = dirt::directions();
+    let mut mean_z = 0.;
+    for [x, y, z] in dirs {
+        assert!((x * x + y * y + z * z - 1.).abs() < 1e-5);
+        assert!(z > 0.);
+        mean_z += z / dirt::RAYS as f32;
+    }
+    // E[cos] over a cosine-weighted hemisphere is 2/3
+    assert!((mean_z - 2. / 3.).abs() < 0.02, "{mean_z}");
+}
+
+#[test]
+fn dirt_value_from_hits() {
+    let o = dirt::DirtOptions::default();
+    assert_eq!(dirt::dirt_value([None; 8], &o), 1.);
+    assert_eq!(dirt::dirt_value([Some(0.); 8], &o), 0.);
+    // half the rays hit at half the depth: occlusion 0.25
+    let hits = [Some(64.), None, Some(64.), None];
+    assert!((dirt::dirt_value(hits, &o) - 0.75).abs() < 1e-6);
+    let strong = dirt::DirtOptions { gain: 2., ..o };
+    assert!((dirt::dirt_value(hits, &strong) - 0.5625).abs() < 1e-6);
+    // a hit beyond the depth does not occlude
+    assert_eq!(dirt::dirt_value([Some(500.)], &o), 1.);
+    assert_eq!(dirt::dirt_value(std::iter::empty(), &o), 1.);
+}
+
+#[test]
+fn dirt_spin_is_stable_and_spread() {
+    assert_eq!(dirt::spin(3, 4, 5), dirt::spin(3, 4, 5));
+    let a: Vec<f32> = (0..64).map(|x| dirt::spin(0, x, 0)).collect();
+    assert!(a.iter().all(|v| (0. ..std::f32::consts::TAU).contains(v)));
+    let mean = a.iter().sum::<f32>() / a.len() as f32;
+    assert!((mean - std::f32::consts::PI).abs() < 0.6, "{mean}");
+}

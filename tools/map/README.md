@@ -121,6 +121,20 @@ Put the pk3 in `baseq3`. The Skirmish menu lists the map once an
   `Q3_TOOLS=dir` uses binaries from another directory instead.
 - **Light options.** `LIGHT_ARGS` sets them; the default is `-extra`.
   Use `LIGHT_ARGS=` for a quick preview without supersampling.
+- **Ambient occlusion.** `LIGHT_ARGS="-extra -dirty"` darkens inner
+  corners, the feet of walls and narrow gaps in the lightmaps. It is our
+  own extension: q3map 1.0s has no such option. The option names follow
+  q3map2: `-dirtdepth N` sets how far the rays look (default 128 units),
+  `-dirtscale F` the strength (1), `-dirtgain F` an exponent on the result
+  (1; above 1 is darker). Each lightmap sample traces 24 more rays, so the
+  light stage takes several times longer. Only lightmaps are affected:
+  vertex light and the light grid are not. Keep the map's light in the
+  range the game shows unclipped. With the default `r_overBrightBits 1`
+  the game doubles a lightmap and doubles the picture again in the gamma
+  pass: a lightmap value of 64 shows the texture at full brightness, up
+  to 128 is brighter than the texture, and above 128 is clipped, so
+  darkening there is invisible. With `r_overBrightBits 0` the lightmap is
+  multiplied by 4 and clipped at 64.
 
 ### Generated content
 

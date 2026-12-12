@@ -259,6 +259,7 @@ impl Context<'_> {
                 .find(|&p| self.o.notrace || !self.tr.in_solid(p, 0));
                 if let Some(p) = point {
                     pixels[x * sh + y] = self.sample(p, normal, true, false, &mut w)
+                        * self.dirt(p, normal, dirt::spin(i, x, y), &mut w)
                 } else {
                     occ[x * sh + y] = true
                 }
