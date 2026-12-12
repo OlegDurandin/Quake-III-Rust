@@ -365,6 +365,7 @@ impl TrRenderer {
                 stencil_bits: self.cvars.r_stencilbits.integer(),
                 high_dpi,
                 samples: self.cvars.r_ext_multisample.integer().clamp(0, 8),
+                fbo: self.cvars.r_fbo.integer() != 0,
             };
             if let Some(ctx) = self.window.set_mode(vm) {
                 started = Some((m, ctx, aspect));
@@ -768,7 +769,8 @@ impl TrRenderer {
         jpeg: bool,
     ) -> Q3Result<()> {
         let mut pixels = self.read_pixels_rgb(x, y, width, height);
-        let gamma = self.tr.overbright_bits > 0 && self.gl_config.device_supports_gamma != 0;
+        // r_fbo: read after the present pass, the pixels are final
+        let gamma = self.tr.overbright_bits > 0 && self.gl_config.device_supports_gamma != 0 && !self.presented;
 
         if jpeg {
             // RB_TakeScreenshotJPEG
@@ -817,6 +819,7 @@ impl TrRenderer {
         let checkname = format!("levelshots/{base_name}.tga");
 
         let (vw, vh) = (self.gl_config.vid_width, self.gl_config.vid_height);
+        self.window.prepare_read();
         let source = self.read_pixels_rgb(0, 0, vw, vh);
 
         let mut buffer = vec![0u8; 18 + 128 * 128 * 3];

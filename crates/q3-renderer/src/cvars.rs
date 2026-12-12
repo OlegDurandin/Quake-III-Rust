@@ -69,6 +69,9 @@ pub struct RendererCvars {
     /// Our extension: screen-space ambient occlusion (0 = off), its reach
     /// in world units and its strength.
     pub r_ssao: CvarRef,
+    /// Our extension, named as in Quake3e: draw into a floating-point
+    /// scene buffer and present it through a shader (latched).
+    pub r_fbo: CvarRef,
     pub r_ssao_radius: CvarRef,
     pub r_ssao_intensity: CvarRef,
     pub r_ignore_gl_errors: CvarRef,
@@ -157,6 +160,7 @@ impl RendererCvars {
             r_bloom_threshold: cv.get("r_bloom_threshold", "0.6", ARCHIVE),
             r_bloom_intensity: cv.get("r_bloom_intensity", "0.5", ARCHIVE),
             r_ssao: cv.get("r_ssao", "0", ARCHIVE),
+            r_fbo: cv.get("r_fbo", "0", al),
             r_ssao_radius: cv.get("r_ssao_radius", "24", ARCHIVE),
             r_ssao_intensity: cv.get("r_ssao_intensity", "1.5", ARCHIVE),
             r_picmip: cv.get("r_picmip", "1", al),

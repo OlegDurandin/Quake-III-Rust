@@ -1066,6 +1066,11 @@ impl TrRenderer {
             self.image_mod.gamma_table
         };
         self.image_mod.intensity_table = intensity_table(self.cvars.r_intensity.value());
+        self.window.set_present(crate::glimp::PresentParams {
+            gamma: self.cvars.r_gamma.value(),
+            overbright_bits: bits,
+            tonemap: self.cvars.r_tonemap.integer() != 0,
+        });
 
         if self.gl_config.device_supports_gamma != 0 {
             // r_tonemap only shapes the display ramp: without hardware

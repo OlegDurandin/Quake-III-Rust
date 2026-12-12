@@ -14,7 +14,8 @@ use objc2::rc::Retained;
 use objc2::{AllocAnyThread, MainThreadMarker, msg_send};
 use objc2_app_kit::{
     NSOpenGLContext, NSOpenGLContextParameter, NSOpenGLPFAAccelerated, NSOpenGLPFAAlphaSize, NSOpenGLPFAColorSize,
-    NSOpenGLPFADepthSize, NSOpenGLPFADoubleBuffer, NSOpenGLPFAOpenGLProfile, NSOpenGLPFAStencilSize,
+    NSOpenGLPFADepthSize, NSOpenGLPFADoubleBuffer, NSOpenGLPFAMultisample, NSOpenGLPFAOpenGLProfile,
+    NSOpenGLPFASampleBuffers, NSOpenGLPFASamples, NSOpenGLPFAStencilSize,
     NSOpenGLPixelFormat, NSOpenGLPixelFormatAttribute, NSOpenGLProfileVersionLegacy, NSView,
 };
 use q3_renderer::glimp::VideoMode;
@@ -45,12 +46,16 @@ pub(crate) struct NsGlContext {
 
 /// `NSOpenGLPixelFormat` for the legacy profile; tries without stencil,
 /// then with a 16-bit depth buffer, like the fallbacks of `GLW_SetMode`.
+/// With `mode.samples` (ioq3 `r_ext_multisample`) each is tried
+/// multisampled first.
 fn pixel_format(mode: &VideoMode) -> Option<Retained<NSOpenGLPixelFormat>> {
     let color = if mode.color_bits > 16 || mode.color_bits <= 0 { 24 } else { 16 };
     let depth = if mode.depth_bits > 0 { mode.depth_bits as u32 } else { 24 };
     let stencil = mode.stencil_bits.max(0) as u32;
+    let samples = mode.samples.clamp(0, 16) as u32;
     let tries = [(depth, stencil), (depth, 0), (16, 0)];
-    tries.into_iter().find_map(|(depth, stencil)| {
+    let tries = tries.into_iter().flat_map(|(d, s)| [(d, s, samples), (d, s, 0)]).filter(|t| samples > 0 || t.2 == 0);
+    tries.into_iter().find_map(|(depth, stencil, samples)| {
         let mut attrs: Vec<NSOpenGLPixelFormatAttribute> = vec![
             NSOpenGLPFAOpenGLProfile,
             NSOpenGLProfileVersionLegacy,
@@ -64,8 +69,11 @@ fn pixel_format(mode: &VideoMode) -> Option<Retained<NSOpenGLPixelFormat>> {
             depth,
             NSOpenGLPFAStencilSize,
             stencil,
-            0,
         ];
+        if samples > 0 {
+            attrs.extend([NSOpenGLPFAMultisample, NSOpenGLPFASampleBuffers, 1, NSOpenGLPFASamples, samples]);
+        }
+        attrs.push(0);
         let attrs_ptr = NonNull::new(attrs.as_mut_ptr())?;
         // SAFETY: a zero-terminated attribute list that outlives the call
         unsafe { NSOpenGLPixelFormat::initWithAttributes(NSOpenGLPixelFormat::alloc(), attrs_ptr) }

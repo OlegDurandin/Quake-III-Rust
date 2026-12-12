@@ -1481,6 +1481,9 @@ pub struct TrRenderer {
     /// of a world view drawn but not post-processed yet; done before the
     /// next non-3D command.
     pub pending_post: Option<([i32; 4], [f32; 16])>,
+    /// `r_fbo`: the window's back buffer holds this frame's final picture
+    /// (between `GlWindow::present` and the swap).
+    pub presented: bool,
 }
 
 impl TrRenderer {
@@ -1513,6 +1516,7 @@ impl TrRenderer {
             shade: Default::default(),
             pending_screenshot: None,
             pending_post: None,
+            presented: false,
         }
     }
 

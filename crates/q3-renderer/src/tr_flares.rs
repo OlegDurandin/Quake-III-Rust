@@ -217,7 +217,9 @@ impl TrRenderer {
         // don't bother with another sync
         self.gl_state.finish_called = false;
 
-        // read back the z buffer contents
+        // read back the z buffer contents (r_fbo: from a buffer that can be
+        // read)
+        self.window.prepare_read();
         let (x, y) = (
             self.flares.flares[fi].window_x,
             self.flares.flares[fi].window_y,

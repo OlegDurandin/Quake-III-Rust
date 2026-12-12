@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use q3_renderer::glimp::{ContextInfo, GlWindow, VideoMode};
+use q3_renderer::glimp::{ContextInfo, GlWindow, PresentParams, VideoMode};
 use q3_shared::com_printf;
 use winit::dpi::LogicalSize;
 use winit::event_loop::ActiveEventLoop;
@@ -87,6 +87,13 @@ pub struct PlatformWindow {
     bloom: Option<Option<crate::bloom::BloomPass>>,
     /// `r_ssao`, like `bloom`.
     ssao: Option<Option<crate::ssao::SsaoPass>>,
+    /// `r_fbo`: the scene buffer of the current context and mode.
+    scene: Option<crate::scene::SceneTarget>,
+    /// Its settings, kept across mode changes.
+    present_params: PresentParams,
+    /// The frame went through [`GlWindow::present`]: no gamma pass at the
+    /// swap.
+    presented: bool,
     ctx: Option<Box<dyn GlContext>>,
     draw_to_back: bool,
     /// The context draws at the display's full resolution
@@ -114,7 +121,7 @@ impl PlatformWindow {
     }
 
     pub fn with_backend(window: SharedWindow, backend: GlBackend) -> Self {
-        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None, bloom: None, ssao: None, draw_to_back: true, high_dpi: true }
+        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None, bloom: None, ssao: None, scene: None, present_params: PresentParams::default(), presented: false, draw_to_back: true, high_dpi: true }
     }
 
     /// The window shared with the input code.
@@ -150,6 +157,7 @@ impl PlatformWindow {
         self.gamma = None;
         self.bloom = None;
         self.ssao = None;
+        self.scene = None;
         match self.backend {
             #[cfg(target_os = "macos")]
             GlBackend::NsOpenGl => {
@@ -213,6 +221,29 @@ fn apply_mode(window: &Window, mode: &VideoMode) {
     }
 }
 
+impl PlatformWindow {
+    /// `r_fbo`: (re)makes the scene buffer for `mode` in the current
+    /// context. The post passes are made again too, as what they read
+    /// changes with it.
+    fn setup_scene(&mut self, mode: &VideoMode) {
+        self.bloom = None;
+        self.ssao = None;
+        self.scene = None;
+        self.presented = false;
+        let Some(ctx) = &self.ctx else { return };
+        if mode.fbo {
+            self.scene = crate::scene::SceneTarget::new(&|name| ctx.get_proc_address(name), mode.samples);
+            match &mut self.scene {
+                Some(s) => {
+                    s.set_params(self.present_params);
+                    com_printf!("...using a floating-point scene buffer ({} samples)\n", mode.samples.max(0));
+                }
+                None => com_printf!("WARNING: r_fbo needs GLSL 1.20 and framebuffer objects\n"),
+            }
+        }
+    }
+}
+
 impl GlWindow for PlatformWindow {
     /// `GLimp_EndFrame`: forward renderer interval changes to the platform context.
     fn set_swap_interval(&mut self, interval: i32) {
@@ -227,9 +258,12 @@ impl GlWindow for PlatformWindow {
             // the context survives a mode change: only the window changes
             apply_mode(&window, &mode);
             window.set_visible(true);
+            self.setup_scene(&mode);
             return self.context_info();
         }
-        let created = active_event_loop(|el| self.create(el, &mode));
+        // r_fbo: the samples are the scene buffer's, not the window's
+        let window_mode = VideoMode { samples: if mode.fbo { 0 } else { mode.samples }, ..mode };
+        let created = active_event_loop(|el| self.create(el, &window_mode));
         match created {
             None => {
                 com_printf!("GLimp_SetMode: no event loop to create the window in\n");
@@ -250,6 +284,7 @@ impl GlWindow for PlatformWindow {
                 com_printf!("...using shader based gamma\n");
             }
         }
+        self.setup_scene(&mode);
         let info = self.context_info()?;
         self.size = (info.width as u32, info.height as u32);
         if let Some(w) = self.window.get() {
@@ -272,11 +307,39 @@ impl GlWindow for PlatformWindow {
     /// The shader gamma only touches the game's drawable (as in the C
     /// macOS build), so overbright works in a window.
     fn windowed_gamma(&self) -> bool {
-        self.gamma.is_some()
+        self.gamma.is_some() || self.scene.is_some()
+    }
+
+    fn set_draw_buffer(&mut self, buffer: u32) -> bool {
+        self.draw_to_back = buffer == q3_renderer::qgl::GL_BACK;
+        let (w, h) = self.drawable_size();
+        self.scene.as_mut().is_some_and(|s| s.begin(w, h))
+    }
+
+    fn present(&mut self) -> bool {
+        let (w, h) = self.drawable_size();
+        let Some(scene) = self.scene.as_mut().filter(|s| s.active()) else { return false };
+        scene.present(w, h);
+        self.presented = true;
+        true
+    }
+
+    fn set_present(&mut self, params: PresentParams) {
+        self.present_params = params;
+        if let Some(s) = &mut self.scene {
+            s.set_params(params);
+        }
+    }
+
+    fn prepare_read(&mut self) {
+        if let Some(s) = &mut self.scene {
+            s.resolve();
+        }
     }
 
     /// `r_bloom` (our extension, see [`crate::bloom`]).
     fn bloom(&mut self, viewport: [i32; 4], threshold: f32, intensity: f32) {
+        let view = self.scene.as_mut().and_then(|s| s.resolve());
         let Some(ctx) = &self.ctx else { return };
         let pass = self.bloom.get_or_insert_with(|| {
             let pass = crate::bloom::BloomPass::new(&|name| ctx.get_proc_address(name));
@@ -286,18 +349,15 @@ impl GlWindow for PlatformWindow {
             pass
         });
         if let Some(pass) = pass {
-            let [x, y, w, h] = viewport;
-            pass.apply(x, y, w, h, threshold, intensity);
+            pass.apply(viewport, view, threshold, intensity);
         }
     }
 
     /// `r_ssao` (our extension, see [`crate::ssao`]).
     fn ssao(&mut self, viewport: [i32; 4], projection: &[f32; 16], radius: f32, intensity: f32, show: bool) {
+        let view = self.scene.as_mut().and_then(|s| s.resolve());
+        let size = view.map_or_else(|| self.drawable_size(), |v| v.size);
         let Some(ctx) = &self.ctx else { return };
-        let size = self.window.get().map_or((0, 0), |w| {
-            let s = drawable_px(&w, self.high_dpi);
-            (s.width as i32, s.height as i32)
-        });
         let pass = self.ssao.get_or_insert_with(|| {
             let pass = crate::ssao::SsaoPass::new(&|name| ctx.get_proc_address(name));
             if pass.is_none() {
@@ -306,7 +366,7 @@ impl GlWindow for PlatformWindow {
             pass
         });
         if let Some(pass) = pass {
-            pass.apply(viewport, size, projection, radius, intensity, show);
+            pass.apply(viewport, view, size, projection, radius, intensity, show);
         }
     }
 
@@ -321,9 +381,6 @@ impl GlWindow for PlatformWindow {
         self.ctx.as_ref().map_or(std::ptr::null(), |c| c.get_proc_address(name))
     }
 
-    fn set_draw_buffer(&mut self, buffer: u32) {
-        self.draw_to_back = buffer == q3_renderer::qgl::GL_BACK;
-    }
 
     /// `GLimp_EndFrame`.
     fn swap_buffers(&mut self) {
@@ -333,8 +390,10 @@ impl GlWindow for PlatformWindow {
             ctx.resized(s.width, s.height);
             self.size = (s.width, s.height);
         }
-        // GLW_ApplyGamma
-        if let Some(g) = &mut self.gamma {
+        // GLW_ApplyGamma (r_fbo: done by the present pass)
+        if let Some(g) = &mut self.gamma
+            && !std::mem::take(&mut self.presented)
+        {
             g.apply(s.width as i32, s.height as i32, self.draw_to_back);
         }
         ctx.swap_buffers();
@@ -345,6 +404,7 @@ impl GlWindow for PlatformWindow {
         self.gamma = None;
         self.bloom = None;
         self.ssao = None;
+        self.scene = None;
         self.ctx = None;
         if let Some(w) = self.window.get() {
             if destroy_window {

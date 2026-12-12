@@ -22,10 +22,13 @@ cvars turn the improvements on.
 | `r_ssao` | `0` | Our own: screen-space ambient occlusion. Darkens corners, creases and the ground under items and players in the 3D view, from its depth buffer, on any map and on models too. Takes effect at once. `2` shows the occlusion alone, for tuning. Needs GLSL 1.20 and framebuffer objects. |
 | `r_ssao_radius` | `24` | How far the occlusion reaches, in world units. |
 | `r_ssao_intensity` | `1.5` | Strength of the occlusion. |
+| `r_fbo` | `0` | Our own, named as in Quake3e: the frame is drawn into an off-screen half-float buffer and presented through a shader, instead of straight into the 8-bit window. Light above white survives until the present pass, which applies overbright, gamma and `r_tonemap` to it. `r_ssao` and `r_bloom` read the buffer directly. The multisampling of `r_ext_multisample` goes to this buffer. Latched. Needs GLSL 1.20 and framebuffer objects; without them the game draws to the window as usual. |
 
-The first four are latched and archived. The game applies them after
-`vid_restart`, and the multisample count only after the game restarts,
-because the window and its GL context survive a `vid_restart`.
+The first four and `r_fbo` are latched and archived. The game applies
+them after `vid_restart`. Without `r_fbo` the window's multisample count
+changes only after the game restarts, because the window and its GL
+context survive a `vid_restart`; with `r_fbo` it changes at
+`vid_restart`.
 
 For the best picture:
 
@@ -37,14 +40,21 @@ seta r_picmip 0
 seta r_tonemap 1
 seta r_bloom 1
 seta r_ssao 1
+seta r_fbo 1
 ```
 
 Cost on an Apple Silicon Mac, `timedemo` of `demo four` at `r_mode 4`
-with 4x multisampling: 696 fps with neither, 638 with `r_bloom 1`, 340
-with `r_ssao 1` (about 1.4 ms a frame), 325 with both.
+with 4x multisampling, the median of three runs: about 710 fps without
+`r_fbo`, with or without `r_ssao` and `r_bloom`, and about 510 fps with
+`r_fbo 1`, again with or without them. The scene buffer costs about
+0.6 ms a frame.
 
 ## Fixes
 
+- **Multisampling on macOS.** The macOS window (NSOpenGL) did not ask
+  its pixel format for samples, so `r_ext_multisample` did nothing
+  there. It now asks for a multisampled format first and falls back to
+  one without samples.
 - **Screenshots under the shader gamma.** On macOS the gamma and
   overbright are applied by a shader pass at the end of the frame. A
   `screenshot` used to read the back buffer at the start of the next

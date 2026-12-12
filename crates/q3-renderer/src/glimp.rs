@@ -25,6 +25,29 @@ pub struct VideoMode {
     /// Multisample antialiasing: samples per pixel, 0 for none
     /// (ioq3 `r_ext_multisample`).
     pub samples: i32,
+    /// `r_fbo` (our extension): draw the frame into a floating-point
+    /// buffer and present it through a shader. The samples then go to
+    /// that buffer, not the window.
+    pub fbo: bool,
+}
+
+/// How [`GlWindow::present`] turns the floating-point frame into the
+/// window's pixels: retail's `R_SetColorMappings` ramp, computed instead
+/// of looked up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PresentParams {
+    /// `r_gamma`.
+    pub gamma: f32,
+    /// `tr.overbrightBits`: the frame is scaled by `2^bits`.
+    pub overbright_bits: i32,
+    /// `r_tonemap`: a soft shoulder instead of the clip at white.
+    pub tonemap: bool,
+}
+
+impl Default for PresentParams {
+    fn default() -> Self {
+        PresentParams { gamma: 1.0, overbright_bits: 0, tonemap: false }
+    }
 }
 
 /// What the platform reports about the context it created.
@@ -57,8 +80,25 @@ pub trait GlWindow {
     /// `GLimp_EndFrame`: presents the back buffer.
     fn swap_buffers(&mut self);
 
-    /// Notify the presentation pass which buffer receives the scene.
-    fn set_draw_buffer(&mut self, _buffer: u32) {}
+    /// `RB_DrawBuffer`, at the start of each frame: notify the presentation
+    /// pass which buffer receives the scene. True if the platform bound
+    /// its own scene buffer (`r_fbo`): the renderer then leaves
+    /// `glDrawBuffer` alone.
+    fn set_draw_buffer(&mut self, _buffer: u32) -> bool {
+        false
+    }
+    /// `r_fbo`: draws the frame into the window's back buffer (overbright,
+    /// gamma and tonemapping included), right before the swap. True if it
+    /// did: the back buffer then holds the final picture, and a screenshot
+    /// taken now needs no gamma correction of its own.
+    fn present(&mut self) -> bool {
+        false
+    }
+    /// `r_fbo`: the settings of [`GlWindow::present`].
+    fn set_present(&mut self, _params: PresentParams) {}
+    /// `r_fbo`: make what was drawn so far readable by `glReadPixels`
+    /// (a multisampled buffer is not); before flares read the depth.
+    fn prepare_read(&mut self) {}
     /// `GLimp_SetGamma`: hardware gamma ramps (256 entries each); false if
     /// not supported (the renderer then brightens the textures instead).
     fn set_gamma(&mut self, _red: &[u16; 256], _green: &[u16; 256], _blue: &[u16; 256]) -> bool {

@@ -17,6 +17,7 @@ mod active;
 pub mod audio;
 pub mod events;
 mod bloom;
+mod scene;
 mod ssao;
 mod gamma;
 mod gl_glutin;

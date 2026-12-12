@@ -850,11 +850,14 @@ impl TrRenderer {
 
     /// `RB_DrawBuffer`.
     fn rb_draw_buffer(&mut self, buffer: u32) {
-        self.window.set_draw_buffer(buffer);
+        // r_fbo: the platform binds its scene buffer instead
+        let own = self.window.set_draw_buffer(buffer);
         let gl = self.gl();
         // SAFETY: current context.
         unsafe {
-            gl.draw_buffer(buffer);
+            if !own {
+                gl.draw_buffer(buffer);
+            }
 
             // clear screen for debugging
             if self.cvars.r_clear.integer() != 0 {
@@ -951,6 +954,9 @@ impl TrRenderer {
         // we measure overdraw by reading back the stencil buffer and
         // counting up the number of increments that have happened
         if self.cvars.r_measure_overdraw.integer() != 0 {
+            if !self.presented {
+                self.window.prepare_read();
+            }
             let (w, h) = (self.gl_config.vid_width.max(0), self.gl_config.vid_height.max(0));
             let mut stencil_readback = vec![0u8; w as usize * h as usize];
             // SAFETY: current context; the buffer holds w * h bytes.
@@ -1012,7 +1018,13 @@ impl TrRenderer {
                     Ok(())
                 }
                 RenderCommand::SwapBuffers => {
-                    self.rb_pending_screenshot(com).and_then(|_| self.rb_swap_buffers())
+                    // r_fbo: the final picture is in the back buffer first
+                    // (rb_end_surface flushes any 2D still batched)
+                    let flushed = if self.tess.num_indexes != 0 { self.rb_end_surface() } else { Ok(()) };
+                    self.presented = flushed.is_ok() && self.window.present();
+                    let r = flushed.and_then(|_| self.rb_pending_screenshot(com)).and_then(|_| self.rb_swap_buffers());
+                    self.presented = false;
+                    r
                 }
                 RenderCommand::Screenshot { .. } if self.window.windowed_gamma() => {
                     // Not in C. With the shader gamma (our macOS window) the

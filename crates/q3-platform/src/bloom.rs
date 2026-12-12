@@ -13,6 +13,7 @@
 //! levels are added on top of the view.
 
 use crate::gamma::gl_fns;
+use crate::scene::SceneView;
 use std::ffi::{CString, c_char, c_void};
 
 type GLenum = u32;
@@ -81,8 +82,9 @@ const BRIGHT_SRC: &str = "#version 120
 uniform sampler2D src;
 uniform vec2 texel;
 uniform float threshold;
+uniform vec4 region;
 void main() {
-	vec2 uv = gl_TexCoord[0].st;
+	vec2 uv = region.xy + gl_TexCoord[0].st * region.zw;
 	vec3 c = 0.25 * ( texture2D( src, uv + texel * vec2( -1.0, -1.0 ) ).rgb
 		+ texture2D( src, uv + texel * vec2( 1.0, -1.0 ) ).rgb
 		+ texture2D( src, uv + texel * vec2( -1.0, 1.0 ) ).rgb
@@ -135,6 +137,7 @@ gl_fns! {
     uniform1i = "glUniform1i"(l: GLint, v: GLint);
     uniform1f = "glUniform1f"(l: GLint, v: f32);
     uniform2f = "glUniform2f"(l: GLint, x: f32, y: f32);
+    uniform4f = "glUniform4f"(l: GLint, x: f32, y: f32, z: f32, w: f32);
     gen_textures = "glGenTextures"(n: GLsizei, t: *mut GLuint);
     delete_textures = "glDeleteTextures"(n: GLsizei, t: *const GLuint);
     bind_texture = "glBindTexture"(t: GLenum, id: GLuint);
@@ -187,6 +190,7 @@ pub(crate) struct BloomPass {
     combine: GLuint,
     u_texel: GLint,
     u_threshold: GLint,
+    u_region: GLint,
     u_dir: GLint,
     u_intensity: GLint,
     triangle: GLuint,
@@ -253,6 +257,7 @@ impl BloomPass {
             }
             (fns.use_program)(0);
             let (u_texel, u_threshold) = (uniform(bright, c"texel"), uniform(bright, c"threshold"));
+            let u_region = uniform(bright, c"region");
             let u_dir = uniform(blur, c"dir");
             let u_intensity = uniform(combine, c"intensity");
 
@@ -279,6 +284,7 @@ impl BloomPass {
                 combine,
                 u_texel,
                 u_threshold,
+                u_region,
                 u_dir,
                 u_intensity,
                 triangle,
@@ -368,9 +374,17 @@ impl BloomPass {
     }
 
     /// Adds the glow of the view at `x`, `y` (lower left, window pixels),
-    /// `w` x `h`, to the bound draw buffer. `threshold` and `intensity` are
-    /// in framebuffer units (before the overbright of the gamma pass).
-    pub(crate) fn apply(&mut self, x: i32, y: i32, w: i32, h: i32, threshold: f32, intensity: f32) {
+    /// `w` x `h`, to the window's back buffer, or with `scene` (`r_fbo`)
+    /// to the scene buffer, read from its texture. `threshold` and
+    /// `intensity` are in framebuffer units (before the overbright of the
+    /// gamma pass).
+    pub(crate) fn apply(
+        &mut self,
+        [x, y, w, h]: [i32; 4],
+        scene: Option<SceneView>,
+        threshold: f32,
+        intensity: f32,
+    ) {
         if self.broken || w < 8 || h < 8 || intensity <= 0.0 {
             return;
         }
@@ -397,24 +411,37 @@ impl BloomPass {
                 self.broken = true;
                 self.release();
                 (self.fns.pop_attrib)();
+                (self.fns.bind_framebuffer)(GL_FRAMEBUFFER, scene.map_or(0, |v| v.fbo));
                 return;
             }
             let f = &self.fns;
 
-            // the view, out of the back buffer
-            (f.bind_texture)(GL_TEXTURE_2D, self.scene);
-            (f.copy_tex_sub_image_2d)(GL_TEXTURE_2D, 0, 0, 0, x, y, w, h);
+            // the view: the scene buffer's texture, or out of the back buffer
+            (f.use_program)(self.bright);
+            let mut src = match scene {
+                Some(v) => {
+                    let (sw, sh) = (v.size.0 as f32, v.size.1 as f32);
+                    (f.uniform2f)(self.u_texel, 1.0 / sw, 1.0 / sh);
+                    (f.uniform4f)(self.u_region, x as f32 / sw, y as f32 / sh, w as f32 / sw, h as f32 / sh);
+                    v.color
+                }
+                None => {
+                    (f.bind_texture)(GL_TEXTURE_2D, self.scene);
+                    (f.copy_tex_sub_image_2d)(GL_TEXTURE_2D, 0, 0, 0, x, y, w, h);
+                    (f.uniform2f)(self.u_texel, 1.0 / w as f32, 1.0 / h as f32);
+                    (f.uniform4f)(self.u_region, 0.0, 0.0, 1.0, 1.0);
+                    self.scene
+                }
+            };
 
             // bright pass into level 0, then blur and shrink down the chain
-            (f.use_program)(self.bright);
-            (f.uniform2f)(self.u_texel, 1.0 / w as f32, 1.0 / h as f32);
             (f.uniform1f)(self.u_threshold, threshold);
-            let mut src = self.scene;
             for (i, l) in self.levels.iter().enumerate() {
                 if i > 0 {
                     let (pw, ph) = self.levels[i - 1].size;
                     (f.use_program)(self.bright);
                     (f.uniform2f)(self.u_texel, 1.0 / pw as f32, 1.0 / ph as f32);
+                    (f.uniform4f)(self.u_region, 0.0, 0.0, 1.0, 1.0);
                     (f.uniform1f)(self.u_threshold, 0.0);
                 }
                 (f.bind_framebuffer)(GL_FRAMEBUFFER, l.fbo[0]);
@@ -433,7 +460,7 @@ impl BloomPass {
             }
 
             // add the levels onto the view, keeping the destination alpha
-            (f.bind_framebuffer)(GL_FRAMEBUFFER, 0);
+            (f.bind_framebuffer)(GL_FRAMEBUFFER, scene.map_or(0, |v| v.color_fbo));
             (f.viewport)(x, y, w, h);
             (f.use_program)(self.combine);
             (f.uniform1f)(self.u_intensity, intensity);
@@ -447,6 +474,8 @@ impl BloomPass {
             (f.call_list)(self.triangle);
             (f.use_program)(0);
             (f.pop_attrib)(); // also restores texture bindings and the active unit
+            // the frame goes on in the scene buffer
+            (f.bind_framebuffer)(GL_FRAMEBUFFER, scene.map_or(0, |v| v.fbo));
         }
     }
 }

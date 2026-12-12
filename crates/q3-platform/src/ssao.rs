@@ -22,6 +22,7 @@
 //! (`RF_DEPTHHACK`) and the sky at depth 1: both are left alone.
 
 use crate::gamma::gl_fns;
+use crate::scene::SceneView;
 use std::ffi::{CString, c_char, c_void};
 
 type GLenum = u32;
@@ -459,7 +460,9 @@ impl SsaoPass {
     /// # Safety
     /// The context is current and texture unit 0 is active, its binding
     /// saved by the caller.
-    unsafe fn resize(&mut self, w: i32, h: i32, probe: [i32; 4]) -> bool {
+    /// Without `probe` (`r_fbo`: the scene buffer has a depth texture)
+    /// only the occlusion texture is made.
+    unsafe fn resize(&mut self, w: i32, h: i32, probe: Option<[i32; 4]>) -> bool {
         self.release();
         // SAFETY: current context (the caller's contract)
         unsafe {
@@ -468,6 +471,7 @@ impl SsaoPass {
             };
             self.ao = ao;
             self.size = (w, h);
+            let Some(probe) = probe else { return true };
             let candidates: Vec<usize> = match self.format {
                 Some(i) => vec![i],
                 None => (0..DEPTH_FORMATS.len()).collect(),
@@ -498,6 +502,7 @@ impl SsaoPass {
     pub(crate) fn apply(
         &mut self,
         viewport: [i32; 4],
+        scene: Option<SceneView>,
         size: (i32, i32),
         proj: &[f32; 16],
         radius: f32,
@@ -529,14 +534,16 @@ impl SsaoPass {
             (f.polygon_mode)(GL_FRONT_AND_BACK, GL_FILL);
             (f.active_texture)(GL_TEXTURE0);
             let fresh = self.size != (sw, sh);
-            if fresh && !self.resize(sw, sh, viewport) {
+            let restore = scene.map_or(0, |v| v.fbo);
+            if fresh && !self.resize(sw, sh, scene.is_none().then_some(viewport)) {
                 self.broken = true;
                 self.release();
                 (self.fns.pop_attrib)();
+                (self.fns.bind_framebuffer)(GL_FRAMEBUFFER, restore);
                 return;
             }
             let f = &self.fns;
-            if !fresh && !self.blit_depth(x, y, w, h) {
+            if scene.is_none() && !fresh && !self.blit_depth(x, y, w, h) {
                 self.broken = true;
                 (f.pop_attrib)();
                 return;
@@ -551,7 +558,7 @@ impl SsaoPass {
                 (f.uniform1f)(u.intensity, intensity);
             };
             (f.viewport)(x, y, w, h);
-            (f.bind_texture)(GL_TEXTURE_2D, self.depth.0);
+            (f.bind_texture)(GL_TEXTURE_2D, scene.map_or(self.depth.0, |v| v.depth));
 
             // occlusion
             (f.bind_framebuffer)(GL_FRAMEBUFFER, self.ao.1);
@@ -559,8 +566,9 @@ impl SsaoPass {
             set(&self.ao_u);
             (f.call_list)(self.triangle);
 
-            // blur, multiplied onto the view (keeping the destination alpha)
-            (f.bind_framebuffer)(GL_FRAMEBUFFER, 0);
+            // blur, multiplied onto the view (keeping the destination alpha);
+            // the scene buffer's colour alone, as its depth is being read
+            (f.bind_framebuffer)(GL_FRAMEBUFFER, scene.map_or(0, |v| v.color_fbo));
             (f.use_program)(self.blur_program);
             set(&self.blur_u);
             // shown alone, halved: the overbright of the gamma pass doubles
@@ -576,6 +584,7 @@ impl SsaoPass {
             (f.call_list)(self.triangle);
             (f.use_program)(0);
             (f.pop_attrib)(); // also restores texture bindings and the active unit
+            (f.bind_framebuffer)(GL_FRAMEBUFFER, restore);
         }
     }
 }
