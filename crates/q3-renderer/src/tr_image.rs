@@ -41,6 +41,9 @@ pub struct ImageModState {
     /// `image_t.next`, newest first: here newest last).
     pub hash_table: Vec<Vec<ImageIndex>>,
     pub gamma_table: [u8; 256],
+    /// The hardware gamma ramp: `gamma_table`, or its `r_tonemap` form
+    /// (screenshots apply it, so they match the screen).
+    pub display_table: [u8; 256],
     pub intensity_table: [u8; 256],
     /// `gl_filter_min`, set by `GL_TextureMode`.
     pub gl_filter_min: u32,
@@ -55,6 +58,7 @@ impl Default for ImageModState {
         ImageModState {
             hash_table: vec![Vec::new(); IMAGE_FILE_HASH_SIZE],
             gamma_table: [0; 256],
+            display_table: [0; 256],
             intensity_table: [0; 256],
             gl_filter_min: GL_LINEAR_MIPMAP_NEAREST,
             gl_filter_max: GL_LINEAR,
@@ -1056,19 +1060,28 @@ impl TrRenderer {
         }
 
         self.image_mod.gamma_table = gamma_table(self.cvars.r_gamma.value(), bits);
+        self.image_mod.display_table = if self.cvars.r_tonemap.integer() != 0 {
+            tonemap_table(self.cvars.r_gamma.value(), bits)
+        } else {
+            self.image_mod.gamma_table
+        };
         self.image_mod.intensity_table = intensity_table(self.cvars.r_intensity.value());
 
         if self.gl_config.device_supports_gamma != 0 {
-            let ramp: [u16; 256] =
-                std::array::from_fn(|i| (self.image_mod.gamma_table[i] as u16) << 8 | self.image_mod.gamma_table[i] as u16);
+            // r_tonemap only shapes the display ramp: without hardware
+            // gamma the table brightens textures, where a shoulder would
+            // only dull them
+            let table = &self.image_mod.display_table;
+            let ramp: [u16; 256] = std::array::from_fn(|i| (table[i] as u16) << 8 | table[i] as u16);
             self.window.set_gamma(&ramp, &ramp, &ramp);
         }
     }
 
-    /// `R_GammaCorrect`: applies the gamma table to RGB bytes.
+    /// `R_GammaCorrect`: applies the gamma table to RGB bytes (the display
+    /// ramp, which is the gamma table unless `r_tonemap` is on).
     pub fn r_gamma_correct(&self, buffer: &mut [u8]) {
         for b in buffer {
-            *b = self.image_mod.gamma_table[*b as usize];
+            *b = self.image_mod.display_table[*b as usize];
         }
     }
 
@@ -1313,6 +1326,29 @@ fn gamma_table(g: f32, shift: i32) -> [u8; 256] {
     })
 }
 
+/// Where [`tonemap_table`] leaves the straight line, as a fraction of
+/// full output.
+const TONEMAP_KNEE: f64 = 0.75;
+
+/// [`gamma_table`] with a soft shoulder in place of the clip (`r_tonemap`,
+/// our extension). Output below the knee is the retail ramp; above it,
+/// light that would have been clipped is rolled off exponentially towards
+/// white, with the same slope at the knee, so overbright highlights keep
+/// their gradients and hue instead of flattening to 255.
+/// Without overbright bits nothing clips, and the retail ramp is kept.
+fn tonemap_table(g: f32, shift: i32) -> [u8; 256] {
+    if shift <= 0 {
+        return gamma_table(g, shift);
+    }
+    let k = TONEMAP_KNEE;
+    std::array::from_fn(|i| {
+        let x = (i as f64 / 255.0).powf(if g == 1.0 { 1.0 } else { (1.0 / g) as f64 });
+        let y = x * f64::from(1 << shift.max(0));
+        let y = if y <= k { y } else { k + (1.0 - k) * (1.0 - (-(y - k) / (1.0 - k)).exp()) };
+        (255.0 * y + 0.5).clamp(0.0, 255.0) as u8
+    })
+}
+
 /// `s_intensitytable` for intensity `r`.
 fn intensity_table(r: f32) -> [u8; 256] {
     std::array::from_fn(|i| ((i as f32 * r) as i32).min(255) as u8)
@@ -1321,6 +1357,32 @@ fn intensity_table(r: f32) -> [u8; 256] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tonemap_keeps_the_ramp_below_the_knee_and_rolls_off_above() {
+        for g in [1.0, 1.3, 1.8] {
+            let plain = gamma_table(g, 1);
+            let soft = tonemap_table(g, 1);
+            let knee = (255.0 * TONEMAP_KNEE) as u8;
+            for i in 0..256 {
+                if plain[i] < knee - 1 {
+                    assert!(plain[i].abs_diff(soft[i]) <= 1, "{g} {i}");
+                }
+                if i > 0 {
+                    assert!(soft[i] >= soft[i - 1], "{g} {i}");
+                }
+            }
+            // where the retail ramp is flat at 255, the shoulder still rises
+            let clipped = (0..256).filter(|&i| plain[i] == 255).count();
+            assert!(clipped > 64, "{g}");
+            let distinct = soft.iter().collect::<std::collections::BTreeSet<_>>().len();
+            let before = plain.iter().collect::<std::collections::BTreeSet<_>>().len();
+            assert!(distinct > before + 20, "{g}: {distinct} vs {before}");
+            assert!(soft[255] >= 250);
+        }
+        assert_eq!(tonemap_table(1.0, 0), gamma_table(1.0, 0));
+        assert_eq!(tonemap_table(1.5, 0), gamma_table(1.5, 0));
+    }
 
     fn params() -> UploadParams {
         UploadParams {

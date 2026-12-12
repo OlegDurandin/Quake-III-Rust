@@ -57,6 +57,15 @@ pub struct RendererCvars {
     /// ioq3: multisample antialiasing, samples per pixel (0 = off; 0..4 as
     /// in ioq3, 8 allowed too).
     pub r_ext_multisample: CvarRef,
+    /// Our extension: a soft shoulder instead of the hard clip of
+    /// overbright light in the gamma ramp (0 = off, the retail ramp).
+    pub r_tonemap: CvarRef,
+    /// Our extension, named as in Quake3e: a glow around bright parts of
+    /// the 3D view (0 = off), what counts as bright (displayed
+    /// brightness, 0..1+) and how strong the glow is.
+    pub r_bloom: CvarRef,
+    pub r_bloom_threshold: CvarRef,
+    pub r_bloom_intensity: CvarRef,
     pub r_ignore_gl_errors: CvarRef,
     pub r_logfile: CvarRef,
     pub r_stencilbits: CvarRef,
@@ -138,6 +147,10 @@ impl RendererCvars {
             r_ext_texture_filter_anisotropic: cv.get("r_ext_texture_filter_anisotropic", "0", al),
             r_ext_max_anisotropy: cv.get("r_ext_max_anisotropy", "2", al),
             r_ext_multisample: cv.get("r_ext_multisample", "0", al),
+            r_tonemap: cv.get("r_tonemap", "0", ARCHIVE),
+            r_bloom: cv.get("r_bloom", "0", ARCHIVE),
+            r_bloom_threshold: cv.get("r_bloom_threshold", "0.6", ARCHIVE),
+            r_bloom_intensity: cv.get("r_bloom_intensity", "0.5", ARCHIVE),
             r_picmip: cv.get("r_picmip", "1", al),
             r_round_images_down: cv.get("r_roundImagesDown", "1", al),
             r_color_mip_levels: cv.get("r_colorMipLevels", "0", LATCH),

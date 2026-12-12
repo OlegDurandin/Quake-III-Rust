@@ -319,8 +319,9 @@ impl TrRenderer {
         }
 
         // gamma
-        if self.cvars.r_gamma.modified() {
+        if self.cvars.r_gamma.modified() || self.cvars.r_tonemap.modified() {
             self.cvars.r_gamma.set_modified(false);
+            self.cvars.r_tonemap.set_modified(false);
             self.r_sync_render_thread(com)?;
             self.r_set_color_mappings(com);
         }

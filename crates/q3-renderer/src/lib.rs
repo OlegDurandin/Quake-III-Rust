@@ -1477,6 +1477,9 @@ pub struct TrRenderer {
     /// A `screenshot` waiting for the end of the frame (shader gamma only,
     /// see [`TrRenderer::rb_execute_render_commands`]).
     pub pending_screenshot: Option<RenderCommand>,
+    /// `r_bloom` (our extension): the viewport of a world view drawn but
+    /// not bloomed yet; bloomed before the next non-3D command.
+    pub pending_bloom: Option<[i32; 4]>,
 }
 
 impl TrRenderer {
@@ -1508,6 +1511,7 @@ impl TrRenderer {
             shadows: Default::default(),
             shade: Default::default(),
             pending_screenshot: None,
+            pending_bloom: None,
         }
     }
 

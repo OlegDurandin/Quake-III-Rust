@@ -812,7 +812,29 @@ impl TrRenderer {
         self.back_end.refdef = *refdef;
         self.back_end.view_parms = *view_parms;
 
-        self.rb_render_draw_surf_list(first, num)
+        self.rb_render_draw_surf_list(first, num)?;
+        if self.cvars.r_bloom.integer() != 0 && refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0 {
+            let v = view_parms;
+            self.pending_bloom = Some([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height]);
+        }
+        Ok(())
+    }
+
+    /// `r_bloom` (not in C): the glow of the world view just drawn, before
+    /// anything else (2D, another view) lands on top of it.
+    fn rb_bloom(&mut self) -> Q3Result<()> {
+        let Some(viewport) = self.pending_bloom.take() else {
+            return Ok(());
+        };
+        if self.tess.num_indexes != 0 {
+            self.rb_end_surface()?;
+        }
+        // the gamma pass doubles the frame again: compare in its units
+        let scale = 1.0 / (1 << self.tr.overbright_bits) as f32;
+        let threshold = self.cvars.r_bloom_threshold.value().max(0.0) * scale;
+        let intensity = self.cvars.r_bloom_intensity.value().max(0.0);
+        self.window.bloom(viewport, threshold, intensity);
+        Ok(())
     }
 
     /// `RB_DrawBuffer`.
@@ -957,6 +979,12 @@ impl TrRenderer {
         let cmds = std::mem::take(&mut self.back_end_data.commands.cmds);
         let mut result = Ok(());
         for cmd in &cmds {
+            if !matches!(cmd, RenderCommand::DrawSurfs { .. }) {
+                result = self.rb_bloom();
+                if result.is_err() {
+                    break;
+                }
+            }
             result = match cmd {
                 RenderCommand::SetColor { color } => {
                     self.rb_set_color(*color);
@@ -991,6 +1019,9 @@ impl TrRenderer {
             if result.is_err() {
                 break;
             }
+        }
+        if result.is_ok() {
+            result = self.rb_bloom();
         }
         // keep anything queued while running (nothing should be)
         let mut cmds = cmds;

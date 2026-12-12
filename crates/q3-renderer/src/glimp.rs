@@ -71,6 +71,11 @@ pub trait GlWindow {
     fn windowed_gamma(&self) -> bool {
         false
     }
+    /// `r_bloom` (our extension): adds a glow around the bright parts of
+    /// the 3D view at `viewport` (x, y from the lower left, width, height,
+    /// in window pixels) to the draw buffer. `threshold` and `intensity`
+    /// are in framebuffer units. Leaves the GL state as it found it.
+    fn bloom(&mut self, _viewport: [i32; 4], _threshold: f32, _intensity: f32) {}
     /// `r_swapInterval`: vsync interval (0 = off), applied by `GLimp_Init`
     /// and whenever the cvar changes.
     fn set_swap_interval(&mut self, _interval: i32) {}

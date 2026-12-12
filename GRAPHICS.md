@@ -15,18 +15,24 @@ cvars turn the improvements on.
 | `r_ext_texture_filter_anisotropic` | `0` | Anisotropic filtering of mipmapped textures. Keeps floors and walls sharp at grazing angles. From ioquake3. |
 | `r_ext_max_anisotropy` | `2` | Degree of anisotropic filtering, clamped to the driver's maximum (16 on Apple Silicon). From ioquake3. |
 | `r_picmip` | `1` | Retail setting: 1 halves every texture, 0 keeps full resolution. |
+| `r_tonemap` | `0` | Our own: a soft shoulder in the gamma ramp instead of the hard clip of overbright light. Below three quarters of full brightness the picture is unchanged. Above it, light that used to flatten to white rolls off smoothly and keeps its gradients and hue. Takes effect at once. Retail maps rarely clip (under 0.5% of the pixels in our test shots), so it matters most on brightly lit custom maps. It needs overbright (`r_overBrightBits 1`) and the shader or hardware gamma. |
+| `r_bloom` | `0` | Our own, named as in Quake3e: a glow around the bright parts of the 3D view, such as flames, lamps and lit skies. The HUD, console and menus do not glow. Takes effect at once. Needs GLSL 1.20 and framebuffer objects. |
+| `r_bloom_threshold` | `0.6` | What counts as bright for `r_bloom`, as displayed brightness: 1 is white, and overbright light goes above it. |
+| `r_bloom_intensity` | `0.5` | Strength of the glow. |
 
-All four are latched and archived. The game applies them after
+The first four are latched and archived. The game applies them after
 `vid_restart`, and the multisample count only after the game restarts,
 because the window and its GL context survive a `vid_restart`.
 
-For the sharpest picture:
+For the best picture:
 
 ```
 seta r_ext_multisample 4
 seta r_ext_texture_filter_anisotropic 1
 seta r_ext_max_anisotropy 16
 seta r_picmip 0
+seta r_tonemap 1
+seta r_bloom 1
 ```
 
 ## Fixes

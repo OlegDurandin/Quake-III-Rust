@@ -105,6 +105,8 @@ macro_rules! gl_fns {
     };
 }
 
+pub(crate) use gl_fns;
+
 gl_fns! {
     create_shader = "glCreateShader"(t: GLenum) -> GLuint;
     shader_source = "glShaderSource"(s: GLuint, n: GLsizei, src: *const *const c_char, len: *const GLint);
