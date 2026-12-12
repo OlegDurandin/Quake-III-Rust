@@ -51,6 +51,23 @@ impl Default for SkyModState {
     }
 }
 
+/// A vertex of the sky box: texture coordinates and position relative to
+/// the view origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyVertex {
+    pub st: [f32; 2],
+    pub xyz: [f32; 3],
+}
+
+/// A side of the sky box to draw ([`SkyModState::sky_box`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkyBoxSide {
+    /// The index into `skyParms.outerbox` of the side's image.
+    pub image: usize,
+    /// The side's triangle strips, one per row of the subdivision grid.
+    pub strips: Vec<Vec<SkyVertex>>,
+}
+
 /// `sky_clip`: the planes splitting space into the six box sides.
 const SKY_CLIP: [[f32; 3]; 6] = [
     [1.0, 1.0, 0.0],
@@ -401,30 +418,58 @@ impl SkyModState {
             }
         }
     }
+
+    /// The vertex generation of `DrawSkyBox` and `DrawSkySide`, without
+    /// GL: for each box side with something to draw, the outer box image
+    /// it takes (an index into `skyParms.outerbox`, `sky_texorder`) and
+    /// its rows of triangle strips (`GL_TRIANGLE_STRIP`), relative to the
+    /// view origin, for a far plane at `z_far`. Uses the side bounds of
+    /// [`SkyModState::clip_sky_polygons`].
+    pub fn sky_box(&mut self, z_far: f32) -> Vec<SkyBoxSide> {
+        self.sky_min = 0.0;
+        self.sky_max = 1.0;
+
+        self.sky_tex_coords = Default::default();
+
+        let mut sides = Vec::new();
+        for i in 0..6 {
+            let Some((mins, maxs)) = self.sky_box_side(i, z_far) else {
+                continue;
+            };
+            let mut strips = Vec::new();
+            for t in (mins[1] + HALF)..(maxs[1] + HALF) {
+                let t = t as usize;
+                let mut strip = Vec::new();
+                for s in (mins[0] + HALF)..=(maxs[0] + HALF) {
+                    let s = s as usize;
+                    for t in [t, t + 1] {
+                        let p = self.sky_points[t][s];
+                        let st = self.sky_tex_coords[t][s];
+                        strip.push(SkyVertex { st, xyz: [p[0], p[1], p[2]] });
+                    }
+                }
+                strips.push(strip);
+            }
+            sides.push(SkyBoxSide { image: SKY_TEXORDER[i], strips });
+        }
+        sides
+    }
 }
 
 impl TrRenderer {
-    /// `DrawSkySide`.
-    fn draw_sky_side(&mut self, image: Option<crate::ImageIndex>, mins: [i32; 2], maxs: [i32; 2]) {
+    /// `DrawSkySide`: the side's triangle strips with `image`.
+    fn draw_sky_side(&mut self, image: Option<crate::ImageIndex>, strips: &[Vec<SkyVertex>]) {
         self.gl_bind_opt(image);
         let gl = self.gl();
-        let sky = &self.sky;
 
-        // SAFETY: current context; the pointers are to `self.sky` arrays.
+        // SAFETY: current context; the pointers are to `strips`.
         unsafe {
-            for t in (mins[1] + HALF)..(maxs[1] + HALF) {
+            for strip in strips {
                 gl.begin(qgl::GL_TRIANGLE_STRIP);
-
-                let t = t as usize;
-                for s in (mins[0] + HALF)..=(maxs[0] + HALF) {
-                    let s = s as usize;
-                    gl.tex_coord2fv(sky.sky_tex_coords[t][s].as_ptr());
-                    gl.vertex3fv(sky.sky_points[t][s].as_ptr());
-
-                    gl.tex_coord2fv(sky.sky_tex_coords[t + 1][s].as_ptr());
-                    gl.vertex3fv(sky.sky_points[t + 1][s].as_ptr());
+                for v in strip {
+                    gl.tex_coord2fv(v.st.as_ptr());
+                    gl.vertex3fv(v.xyz.as_ptr());
                 }
-
                 gl.end();
             }
         }
@@ -432,16 +477,9 @@ impl TrRenderer {
 
     /// `DrawSkyBox`.
     fn draw_sky_box(&mut self, outerbox: [Option<crate::ImageIndex>; 6]) {
-        self.sky.sky_min = 0.0;
-        self.sky.sky_max = 1.0;
-
-        self.sky.sky_tex_coords = Default::default();
-
         let z_far = self.back_end.view_parms.z_far;
-        for i in 0..6 {
-            if let Some((mins, maxs)) = self.sky.sky_box_side(i, z_far) {
-                self.draw_sky_side(outerbox[SKY_TEXORDER[i]], mins, maxs);
-            }
+        for side in self.sky.sky_box(z_far) {
+            self.draw_sky_side(outerbox[side.image], &side.strips);
         }
     }
 
@@ -533,8 +571,9 @@ impl TrRenderer {
         Ok(())
     }
 
-    /// `R_BuildCloudData`.
-    fn r_build_cloud_data(&mut self) -> Q3Result<()> {
+    /// `R_BuildCloudData`: the cloud layers of `tess.shader` as the
+    /// vertexes and indexes of `tess`, for the generic stage iterator.
+    pub fn r_build_cloud_data(&mut self) -> Q3Result<()> {
         let shader: &Shader = &self.tr.shaders[self.tess.shader];
         let (cloud_height, num_stages) = (shader.sky.cloud_height, shader.stages.len());
 
@@ -785,6 +824,29 @@ mod tests {
         assert_eq!(s.sky_points[6][2], [1000.0, 500.0, 500.0, 0.0]);
         // empty sides are skipped
         assert!(s.sky_box_side(1, 1750.0).is_none());
+    }
+
+    #[test]
+    fn sky_box_strips() {
+        let mut s = SkyModState::default();
+        s.clear_sky_box();
+        // the same quarter of side 0 as above, plus nothing elsewhere
+        s.sky_mins[0][0] = -0.4;
+        s.sky_mins[1][0] = -0.1;
+        s.sky_maxs[0][0] = 0.2;
+        s.sky_maxs[1][0] = 0.3;
+        let sides = s.sky_box(1750.0);
+        assert_eq!(sides.len(), 1);
+        assert_eq!(sides[0].image, SKY_TEXORDER[0]);
+        // t from -1 to 2: three strips over s from -2 to 1, two vertexes each
+        assert_eq!(sides[0].strips.len(), 3);
+        assert!(sides[0].strips.iter().all(|strip| strip.len() == 8));
+        // the strip alternates rows t and t + 1 (grid t = 3, 4; s = 2)
+        let v = sides[0].strips[0][0];
+        assert_eq!(v.xyz, [1000.0, 500.0, -250.0]);
+        assert_eq!(v.st, [0.25, 0.625]);
+        assert_eq!(sides[0].strips[0][1].xyz, [1000.0, 500.0, 0.0]);
+        assert_eq!(sides[0].strips[2][7].xyz, [1000.0, -250.0, 500.0]);
     }
 
     #[test]

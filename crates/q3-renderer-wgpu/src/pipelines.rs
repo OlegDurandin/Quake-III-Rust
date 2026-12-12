@@ -40,6 +40,16 @@
 //! - **Depth test off** (`GLS_DEPTHTEST_DISABLE`): GL does not write depth
 //!   while the test is disabled, so the pipeline uses `Always` with writes
 //!   off regardless of `GLS_DEPTHMASK_TRUE`.
+//! - **Stencil** (`r_shadows 2` only, tr_shadows.c) is a [`StencilMode`]
+//!   in the key: the two passes of `RB_ShadowTessEnd` (`glStencilOp(
+//!   GL_KEEP, GL_KEEP, GL_INCR / GL_DECR )` under `glStencilFunc(
+//!   GL_ALWAYS, 1, 255 )`, colour writes off) and the darkening of
+//!   `RB_ShadowFinish` (`GL_NOTEQUAL 0`). The volumes stay two pipelines
+//!   culled one way each, drawn one after the other as GL does, rather
+//!   than one two-sided stencil pass: `GL_INCR` / `GL_DECR` saturate, so
+//!   interleaving them per triangle could end on a different count. The
+//!   stencil reference is the render pass default, 0 (only
+//!   `NOTEQUAL 0` reads it).
 //! - **Clamping**: the fragment shader clamps to [0, 1] as each GL texture
 //!   stage does, but blending into an `Rgba16Float` target is not clamped
 //!   (an 8-bit GL framebuffer is), so additive stages can exceed 1; the
@@ -321,10 +331,52 @@ impl PolygonOffset {
     }
 }
 
+/// The stencil state of a draw (`GL_STENCIL_TEST`, `glStencilFunc`,
+/// `glStencilOp`), used by the stencil shadows of tr_shadows.c only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum StencilMode {
+    /// `GL_STENCIL_TEST` off.
+    #[default]
+    None,
+    /// `RB_ShadowTessEnd`'s first pass: `GL_ALWAYS`, `GL_KEEP, GL_KEEP,
+    /// GL_INCR` (saturating), no colour writes.
+    ShadowIncr,
+    /// Its second pass: `GL_DECR` (saturating at 0), no colour writes.
+    ShadowDecr,
+    /// `RB_ShadowFinish`: `GL_NOTEQUAL` against 0, `GL_KEEP` throughout.
+    NotZero,
+}
+
+impl StencilMode {
+    /// The wgpu stencil state (both faces alike: the shadow volume passes
+    /// cull one of them).
+    pub fn state(self) -> wgpu::StencilState {
+        use wgpu::{StencilFaceState, StencilOperation as Op};
+        let face = |compare, pass_op| StencilFaceState { compare, fail_op: Op::Keep, depth_fail_op: Op::Keep, pass_op };
+        let face = match self {
+            StencilMode::None => return wgpu::StencilState::default(),
+            StencilMode::ShadowIncr => face(CompareFunction::Always, Op::IncrementClamp),
+            StencilMode::ShadowDecr => face(CompareFunction::Always, Op::DecrementClamp),
+            StencilMode::NotZero => face(CompareFunction::NotEqual, Op::Keep),
+        };
+        let write_mask = if self == StencilMode::NotZero { 0 } else { 0xff };
+        wgpu::StencilState { front: face, back: face, read_mask: 0xff, write_mask }
+    }
+
+    /// The colour writes: `glColorMask( GL_FALSE, ... )` around the shadow
+    /// volumes.
+    pub fn color_writes(self) -> wgpu::ColorWrites {
+        match self {
+            StencilMode::ShadowIncr | StencilMode::ShadowDecr => wgpu::ColorWrites::empty(),
+            StencilMode::None | StencilMode::NotZero => wgpu::ColorWrites::ALL,
+        }
+    }
+}
+
 /// The depth state of `GL_State` (`glDepthFunc` LEQUAL / EQUAL,
-/// `glDepthMask`, `GL_DEPTH_TEST`) plus polygon offset. The stencil is
-/// unused (Q3 only touches it for `r_shadows 2`).
-pub fn depth_stencil(state_bits: u32, polygon_offset: Option<PolygonOffset>, format: wgpu::TextureFormat) -> DepthStencilState {
+/// `glDepthMask`, `GL_DEPTH_TEST`) plus polygon offset and the
+/// [`StencilMode`].
+pub fn depth_stencil(state_bits: u32, polygon_offset: Option<PolygonOffset>, stencil: StencilMode, format: wgpu::TextureFormat) -> DepthStencilState {
     let (compare, write) = if state_bits & GLS_DEPTHTEST_DISABLE != 0 {
         // a disabled GL depth test also disables depth writes
         (CompareFunction::Always, false)
@@ -337,7 +389,7 @@ pub fn depth_stencil(state_bits: u32, polygon_offset: Option<PolygonOffset>, for
         format,
         depth_write_enabled: Some(write),
         depth_compare: Some(compare),
-        stencil: wgpu::StencilState::default(),
+        stencil: stencil.state(),
         bias: polygon_offset.map(PolygonOffset::depth_bias).unwrap_or_default(),
     }
 }
@@ -381,6 +433,8 @@ pub struct PipelineKey {
     pub tex_env: TexEnv,
     /// Portal view (`viewParms.isPortal`).
     pub clip_plane: bool,
+    /// The stencil test and colour mask of the stencil shadows.
+    pub stencil: StencilMode,
     pub color_format: wgpu::TextureFormat,
     pub sample_count: u32,
     pub depth_format: Option<wgpu::TextureFormat>,
@@ -394,10 +448,16 @@ impl PipelineKey {
             polygon_offset,
             tex_env,
             clip_plane,
+            stencil: StencilMode::None,
             color_format: targets.color,
             sample_count: targets.sample_count,
             depth_format: targets.depth,
         }
+    }
+
+    /// The key with stencil mode `stencil`.
+    pub fn with_stencil(self, stencil: StencilMode) -> PipelineKey {
+        PipelineKey { stencil, ..self }
     }
 
     pub fn alpha_test(&self) -> AlphaTest {
@@ -521,7 +581,7 @@ impl PipelineCache {
         let polygon_mode =
             if key.state_bits & GLS_POLYMODE_LINE != 0 && self.line_mode { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill };
         let offset = key.polygon_offset.then_some(self.polygon_offset);
-        let label = format!("q3 stage {:#010x} {:?} {:?}", key.state_bits, key.tex_env, key.cull);
+        let label = format!("q3 stage {:#010x} {:?} {:?} {:?}", key.state_bits, key.tex_env, key.cull, key.stencil);
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&label),
             layout: Some(&self.pipeline_layout),
@@ -540,7 +600,7 @@ impl PipelineCache {
                 polygon_mode,
                 conservative: false,
             },
-            depth_stencil: key.depth_format.map(|f| depth_stencil(key.state_bits, offset, f)),
+            depth_stencil: key.depth_format.map(|f| depth_stencil(key.state_bits, offset, key.stencil, f)),
             multisample: wgpu::MultisampleState { count: key.sample_count, mask: !0, alpha_to_coverage_enabled: false },
             fragment: Some(wgpu::FragmentState {
                 module: &self.module,
@@ -549,7 +609,7 @@ impl PipelineCache {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: key.color_format,
                     blend: blend_state(key.state_bits),
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: key.stencil.color_writes(),
                 })],
             }),
             multiview_mask: None,
@@ -757,21 +817,50 @@ mod tests {
     #[test]
     fn depth_state_mapping() {
         let f = wgpu::TextureFormat::Depth24PlusStencil8;
-        let d = depth_stencil(GLS_DEPTHMASK_TRUE, None, f);
+        let d = depth_stencil(GLS_DEPTHMASK_TRUE, None, StencilMode::None, f);
         assert_eq!((d.depth_compare, d.depth_write_enabled), (Some(CompareFunction::LessEqual), Some(true)));
         assert!(!d.bias.is_enabled());
-        let d = depth_stencil(0, None, f);
+        let d = depth_stencil(0, None, StencilMode::None, f);
         assert_eq!((d.depth_compare, d.depth_write_enabled), (Some(CompareFunction::LessEqual), Some(false)));
-        let d = depth_stencil(GLS_DEPTHFUNC_EQUAL, None, f);
+        let d = depth_stencil(GLS_DEPTHFUNC_EQUAL, None, StencilMode::None, f);
         assert_eq!((d.depth_compare, d.depth_write_enabled), (Some(CompareFunction::Equal), Some(false)));
-        let d = depth_stencil(GLS_DEPTHFUNC_EQUAL | GLS_DEPTHMASK_TRUE, None, f);
+        let d = depth_stencil(GLS_DEPTHFUNC_EQUAL | GLS_DEPTHMASK_TRUE, None, StencilMode::None, f);
         assert_eq!((d.depth_compare, d.depth_write_enabled), (Some(CompareFunction::Equal), Some(true)));
-        let d = depth_stencil(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_TRUE, None, f);
+        let d = depth_stencil(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_TRUE, None, StencilMode::None, f);
         assert_eq!((d.depth_compare, d.depth_write_enabled), (Some(CompareFunction::Always), Some(false)));
-        let d = depth_stencil(GLS_DEPTHMASK_TRUE, Some(PolygonOffset::default()), wgpu::TextureFormat::Depth32Float);
+        let d = depth_stencil(GLS_DEPTHMASK_TRUE, Some(PolygonOffset::default()), StencilMode::None, wgpu::TextureFormat::Depth32Float);
         assert_eq!(d.bias, DepthBiasState { constant: -2, slope_scale: -1.0, clamp: 0.0 });
         assert_eq!(d.format, wgpu::TextureFormat::Depth32Float);
         assert_eq!(d.stencil, wgpu::StencilState::default());
+    }
+
+    #[test]
+    fn stencil_modes() {
+        use wgpu::StencilOperation as Op;
+        let f = wgpu::TextureFormat::Depth24PlusStencil8;
+        assert!(!StencilMode::None.state().is_enabled());
+        let incr = depth_stencil(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO, None, StencilMode::ShadowIncr, f).stencil;
+        assert_eq!((incr.front.compare, incr.front.pass_op, incr.front.depth_fail_op, incr.front.fail_op), (CompareFunction::Always, Op::IncrementClamp, Op::Keep, Op::Keep));
+        assert_eq!(incr.back, incr.front);
+        assert_eq!((incr.read_mask, incr.write_mask), (0xff, 0xff));
+        let decr = StencilMode::ShadowDecr.state();
+        assert_eq!((decr.front.compare, decr.front.pass_op), (CompareFunction::Always, Op::DecrementClamp));
+        let test = StencilMode::NotZero.state();
+        assert_eq!((test.front.compare, test.front.pass_op, test.write_mask), (CompareFunction::NotEqual, Op::Keep, 0));
+        assert!(test.is_enabled());
+        assert_eq!(StencilMode::ShadowIncr.color_writes(), wgpu::ColorWrites::empty());
+        assert_eq!(StencilMode::ShadowDecr.color_writes(), wgpu::ColorWrites::empty());
+        assert_eq!(StencilMode::NotZero.color_writes(), wgpu::ColorWrites::ALL);
+        assert_eq!(StencilMode::None.color_writes(), wgpu::ColorWrites::ALL);
+
+        // the stencil mode is part of the key; new() starts without one
+        let t = TargetFormats { color: wgpu::TextureFormat::Rgba16Float, sample_count: 1, depth: Some(f) };
+        let k = PipelineKey::new(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO, CullType::BackSided, false, false, TexEnv::None, false, t);
+        assert_eq!(k.stencil, StencilMode::None);
+        let ki = k.with_stencil(StencilMode::ShadowIncr);
+        let kd = k.with_stencil(StencilMode::ShadowDecr);
+        assert!(ki != k && ki != kd);
+        assert_eq!(ki.with_stencil(StencilMode::None), k);
     }
 
     #[test]
@@ -914,6 +1003,7 @@ mod tests {
     }
 
     /// One draw of a test case.
+    #[derive(Clone, Copy)]
     struct Draw {
         state_bits: u32,
         cull: CullType,
@@ -927,6 +1017,7 @@ mod tests {
         z: f32,
         ccw: bool,
         depth_range: (f32, f32),
+        stencil: StencilMode,
     }
 
     fn draw(state_bits: u32, t0: [u8; 4]) -> Draw {
@@ -943,6 +1034,7 @@ mod tests {
             z: 0.5,
             ccw: true,
             depth_range: (0.0, 1.0),
+            stencil: StencilMode::None,
         }
     }
 
@@ -1050,7 +1142,7 @@ mod tests {
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&sampler) },
                 ],
             });
-            let key = PipelineKey::new(d.state_bits, d.cull, d.mirror, d.polygon_offset, d.tex_env, d.clip_plane.is_some(), targets);
+            let key = PipelineKey::new(d.state_bits, d.cull, d.mirror, d.polygon_offset, d.tex_env, d.clip_plane.is_some(), targets).with_stencil(d.stencil);
             let pipeline = cache.get(dev, key).clone();
             prepared.push((pipeline, vbuf, tex_bg, verts.len() as u32, (i as u64 * stride) as u32, d.depth_range));
         }
@@ -1249,6 +1341,34 @@ mod tests {
                 let want = if visible { [1.0, 0.0, 0.0] } else { bg };
                 assert_rgb(center(run(&[d])), want, &tag(&format!("cull {cull:?} mirror {mirror} ccw {ccw}")));
             }
+
+            // stencil shadows: the volume passes write no colour; NOTEQUAL 0
+            // darkens where the count is left non-zero
+            let vol = |mode, clip: Option<[f32; 4]>, z| {
+                let mut d = draw(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO, [255, 0, 0, 255]);
+                (d.stencil, d.clip_plane, d.z) = (mode, clip, z);
+                d
+            };
+            let mut finish = draw(GLS_DEPTHMASK_TRUE | GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO, [255, 255, 255, 255]);
+            finish.color = [153, 153, 153, 255];
+            finish.stencil = StencilMode::NotZero;
+            finish.z = 0.1;
+            let dark = [CLEAR[0] * 0.6, CLEAR[1] * 0.6, CLEAR[2] * 0.6];
+            let right = Some([1.0, 0.0, 0.0, 0.0]);
+            let img = run(&[vol(StencilMode::ShadowIncr, right, 0.5), finish]);
+            assert_rgb(px(&img, 1, H / 2), bg, &tag("stencil outside"));
+            assert_rgb(px(&img, W - 2, H / 2), dark, &tag("stencil incr"));
+            let img = run(&[vol(StencilMode::ShadowIncr, None, 0.5), vol(StencilMode::ShadowDecr, None, 0.5), finish]);
+            assert_rgb(px(&img, W / 2, H / 2), bg, &tag("stencil incr decr"));
+            // decrementing at 0 saturates: decr then incr leaves 1
+            let img = run(&[vol(StencilMode::ShadowDecr, None, 0.5), vol(StencilMode::ShadowIncr, None, 0.5), finish]);
+            assert_rgb(px(&img, W / 2, H / 2), dark, &tag("stencil decr saturates"));
+            // a volume behind the scene (depth fail) keeps the count
+            let wall = draw(GLS_DEPTHMASK_TRUE, [0, 255, 0, 255]);
+            let img = run(&[wall, vol(StencilMode::ShadowIncr, None, 0.7), finish]);
+            assert_rgb(px(&img, W / 2, H / 2), [0.0, 1.0, 0.0], &tag("stencil depth fail"));
+            let img = run(&[wall, vol(StencilMode::ShadowIncr, None, 0.3), finish]);
+            assert_rgb(px(&img, W / 2, H / 2), [0.0, 0.6, 0.0], &tag("stencil depth pass"));
 
             // r_showtris line mode: must build and draw without validation errors
             let d = draw(GLS_POLYMODE_LINE | GLS_DEPTHMASK_TRUE, [255, 255, 255, 255]);

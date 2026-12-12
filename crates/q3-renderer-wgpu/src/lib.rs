@@ -16,19 +16,24 @@
 //!   (`RB_ExecuteRenderCommands`).
 //! - [`stage`]: [`WgpuTessSink`], drawing a finished batch (the stage
 //!   iterators of `RB_EndSurface`).
+//! - [`sky`]: `RB_StageIteratorSky` (the outer box and cloud layers).
+//! - [`shadows`]: the stencil shadows of `r_shadows 2`
+//!   (`RB_ShadowTessEnd`, `RB_ShadowFinish`).
+//! - [`flares`]: the depth test and projection of `RB_RenderFlares`.
 //! - [`frame`]: the recording of a frame the two share.
 //! - [`targets`]: the offscreen scene targets.
 //! - [`post`]: post-processing and the present pass.
 //!
-//! Not drawn yet: the sky (`RB_StageIteratorSky`), flares
-//! (`RB_RenderFlares`), stencil shadows (`r_shadows 2`), `r_showImages`,
-//! `r_shownormals`; see the TODOs in [`stage`] and [`backend`].
+//! Not drawn yet: `r_showImages`, `r_shownormals`.
 
 pub mod backend;
 pub mod device;
+pub mod flares;
 pub mod frame;
 pub mod pipelines;
 pub mod post;
+pub mod shadows;
+pub mod sky;
 pub mod stage;
 pub mod targets;
 pub mod textures;

@@ -1147,6 +1147,11 @@ impl ClCtx<'_> {
     /// are reloaded too, because the renderer doesn't know what graphics to
     /// reload.
     fn vid_restart_cmd(&mut self) -> Q3Result<()> {
+        // our extension: the renderer is made when the game starts (quake3
+        // platform.rs create_renderer), so a vid_restart keeps it
+        if let Some(r) = self.com.cvars.find("cl_renderer").and_then(|v| v.latched_string()) {
+            com_printf!("cl_renderer \"{}\" needs a restart of the game: vid_restart keeps the current renderer\n", r);
+        }
         // don't let them loop during the restart
         self.cl.snd.stop_all_sounds();
         self.shutdown_ui()?;

@@ -77,6 +77,14 @@ pub struct RendererCvars {
     pub r_supersample: CvarRef,
     pub r_ssao_radius: CvarRef,
     pub r_ssao_intensity: CvarRef,
+    /// Our extension, read only by the wgpu renderer for now (the GL one
+    /// ignores them): FXAA on the presented frame (0/1), contrast-adaptive
+    /// sharpening (0 = off .. 1), saturation and contrast of the presented
+    /// frame (1 = neutral).
+    pub r_fxaa: CvarRef,
+    pub r_sharpen: CvarRef,
+    pub r_saturation: CvarRef,
+    pub r_contrast: CvarRef,
     pub r_ignore_gl_errors: CvarRef,
     pub r_logfile: CvarRef,
     pub r_stencilbits: CvarRef,
@@ -167,6 +175,10 @@ impl RendererCvars {
             r_supersample: cv.get("r_supersample", "1", al),
             r_ssao_radius: cv.get("r_ssao_radius", "24", ARCHIVE),
             r_ssao_intensity: cv.get("r_ssao_intensity", "1.5", ARCHIVE),
+            r_fxaa: cv.get("r_fxaa", "0", ARCHIVE),
+            r_sharpen: cv.get("r_sharpen", "0", ARCHIVE),
+            r_saturation: cv.get("r_saturation", "1", ARCHIVE),
+            r_contrast: cv.get("r_contrast", "1", ARCHIVE),
             r_picmip: cv.get("r_picmip", "1", al),
             r_round_images_down: cv.get("r_roundImagesDown", "1", al),
             r_color_mip_levels: cv.get("r_colorMipLevels", "0", LATCH),

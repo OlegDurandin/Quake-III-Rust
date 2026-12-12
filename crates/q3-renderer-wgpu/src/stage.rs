@@ -8,6 +8,9 @@
 //! each stage's result is copied into the frame's vertex buffer as
 //! [`StageVertex`]es, and the batch's indexes are recorded once and shared
 //! by its stages (`glDrawElements( tess.indexes )` for every pass).
+//!
+//! The sky iterator is in [`crate::sky`], the stencil shadow volumes in
+//! [`crate::shadows`].
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -58,7 +61,7 @@ enum Source {
 
 /// `GL_Bind`: `image` (the default image if invalid; the dlight image
 /// with `r_nobind`) sampled as its upload asks.
-fn bind(tr: &mut TrRenderer, frame: &Frame, image: ImageIndex) -> TexBinding {
+pub(crate) fn bind(tr: &mut TrRenderer, frame: &Frame, image: ImageIndex) -> TexBinding {
     let mut image = if image < tr.tr.images.len() {
         image
     } else {
@@ -78,7 +81,7 @@ fn bind(tr: &mut TrRenderer, frame: &Frame, image: ImageIndex) -> TexBinding {
 }
 
 /// `GL_Bind` of a possibly NULL image.
-fn bind_opt(tr: &mut TrRenderer, frame: &Frame, image: Option<ImageIndex>) -> TexBinding {
+pub(crate) fn bind_opt(tr: &mut TrRenderer, frame: &Frame, image: Option<ImageIndex>) -> TexBinding {
     match image {
         Some(i) => bind(tr, frame, i),
         None => {
@@ -125,7 +128,7 @@ fn check_state(state_bits: u32) -> Q3Result<()> {
 /// The pipeline of a draw: `GL_State( state_bits )`, `GL_Cull( cull )`
 /// (with the view's mirror flip), the polygon offset, the env of unit 1
 /// and the portal clip plane of the current view.
-fn key(tr: &TrRenderer, frame: &Frame, state_bits: u32, cull: CullType, polygon_offset: bool, tex_env: TexEnv) -> PipelineKey {
+pub(crate) fn key(tr: &TrRenderer, frame: &Frame, state_bits: u32, cull: CullType, polygon_offset: bool, tex_env: TexEnv) -> PipelineKey {
     PipelineKey::new(state_bits, cull, tr.back_end.view_parms.is_mirror, polygon_offset, tex_env, frame.clip_plane, frame.targets)
 }
 
@@ -389,7 +392,7 @@ impl WgpuTessSink {
     }
 
     /// `RB_StageIteratorGeneric`.
-    fn stage_iterator_generic(&mut self, tr: &mut TrRenderer, frame: &mut Frame) -> Q3Result<()> {
+    pub(crate) fn stage_iterator_generic(&mut self, tr: &mut TrRenderer, frame: &mut Frame) -> Q3Result<()> {
         tr.rb_deform_tess_geometry();
         let polygon_offset = tr.tr.shaders[tr.tess.shader].polygon_offset;
         self.iterate_stages_generic(tr, frame, polygon_offset)?;
@@ -424,22 +427,6 @@ impl WgpuTessSink {
         self.dlights_and_fog(tr, frame, false, false)
     }
 
-    /// `RB_StageIteratorSky`.
-    ///
-    /// TODO(sky): not drawn yet. The GL port (`tr_sky.rs`,
-    /// `rb_stage_iterator_sky`) clips the sky polygons on the CPU
-    /// (`clip_sky_polygons`), draws the outer box at depth range 1..1
-    /// (`frame.set_depth_range(1.0, 1.0)`) with the view origin added to
-    /// the world modelview, builds the cloud layers into `tess`
-    /// (`r_build_cloud_data`) and runs the generic iterator on them
-    /// ([`WgpuTessSink::stage_iterator_generic`]), then sets
-    /// `back_end.sky_rendered_this_view`. The box needs `draw_sky_box`'s
-    /// vertexes split from its GL calls. `r_fastsky` draws nothing here
-    /// (the view was cleared to black by `RB_BeginDrawingView`).
-    fn stage_iterator_sky(&mut self, _tr: &mut TrRenderer, _frame: &mut Frame) -> Q3Result<()> {
-        Ok(())
-    }
-
     /// `DrawTris` (`r_showtris`): the batch's triangle outlines in white,
     /// never occluded (depth range 0..0).
     fn draw_tris(&mut self, tr: &mut TrRenderer, frame: &mut Frame) {
@@ -462,14 +449,13 @@ impl TessSink for WgpuTessSink {
     /// `RB_EndSurface` from the call of the stage iterator on (the checks
     /// and counters are done by the front end).
     fn flush(&mut self, tr: &mut TrRenderer) -> Q3Result<()> {
-        if tr.tess.shader == tr.tr.shadow_shader {
-            // TODO(shadows): RB_ShadowTessEnd (r_shadows 2), the stencil
-            // volumes of tr_shadows.rs; RB_ShadowFinish goes at the hook in
-            // WgpuBackend::render_draw_surf_list.
-            return Ok(());
-        }
         let frame = self.frame.clone();
         let mut frame = frame.borrow_mut();
+        if tr.tess.shader == tr.tr.shadow_shader {
+            // RB_ShadowTessEnd (r_shadows 2); RB_ShadowFinish is at the
+            // end of WgpuBackend::rb_render_draw_surf_list
+            return self.shadow_tess_end(tr, &mut frame);
+        }
         frame.batch_indices = None;
         let r = match tr.tess.current_stage_iterator {
             StageIterator::Generic => self.stage_iterator_generic(tr, &mut frame),

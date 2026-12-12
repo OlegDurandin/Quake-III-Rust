@@ -439,6 +439,7 @@ fn sharpen_at_zero_is_the_identity() {
     let (_scene_tex, scene) = g.scene(w, h, &rgb);
     let mut chain = PostChain::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
     chain.resize(&g.device, w, h);
+    chain.resize_inter(&g.device, (w, h));
     let sharpened = |strength: f32| {
         let (out, out_view) = g.texture(w, h, wgpu::TextureFormat::Rgba8Unorm);
         let (_, i0) = &chain.inter.as_ref().unwrap()[0];
@@ -455,6 +456,35 @@ fn sharpen_at_zero_is_the_identity() {
     // and through present()
     let full = g.read_u8(&present(&g, w, h, &rgb, wgpu::TextureFormat::Rgba8Unorm, &PostSettings { sharpen: 1.0, ..plain() }));
     assert_eq!(full, strong);
+}
+
+/// `r_supersample 2`: a scene twice the output's size comes out as the
+/// average of each 2x2 block, and FXAA and sharpening run at the output's
+/// size.
+#[test]
+fn a_double_size_scene_is_averaged_down() {
+    let Some(g) = gpu() else { return };
+    let (w, h) = (8u32, 6u32);
+    let rgb = noise(2 * w, 2 * h);
+    let (_scene_tex, scene) = g.scene(2 * w, 2 * h, &rgb);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut chain = PostChain::new(&g.device, format);
+    chain.resize(&g.device, 2 * w, 2 * h);
+    let (out, out_view) = g.texture(w, h, format);
+    g.run(|e| chain.present(&g.device, e, &scene, &out_view, &plain()));
+    for (i, c) in g.read_u8(&out).into_iter().enumerate() {
+        let (x, y) = (2 * (i as u32 % w), 2 * (i as u32 / w));
+        for (k, &v) in c.iter().enumerate() {
+            // the scene holds half floats
+            let block = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].map(|(sx, sy)| f32_of(f16(rgb[(sy * 2 * w + sx) as usize][k])));
+            let want = block.iter().sum::<f32>() / 4.0 * 255.0;
+            assert!((v as f32 - want).abs() <= 1.0, "{i} {k}: {v} vs {want}");
+        }
+    }
+    // the present chain's intermediates follow the output
+    let (_out2, out_view2) = g.texture(w, h, format);
+    g.run(|e| chain.present(&g.device, e, &scene, &out_view2, &PostSettings { fxaa: true, sharpen: 0.5, ..plain() }));
+    assert_eq!(chain.inter_size, (w, h));
 }
 
 #[test]

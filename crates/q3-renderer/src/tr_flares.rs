@@ -63,6 +63,16 @@ pub struct FlareModState {
     pub inactive: Vec<usize>,
 }
 
+/// The visibility test of `RB_TestFlare`: a flare at eye-space `eye_z`
+/// is visible unless the depth buffer holds something more than 24 units
+/// in front of it at its pixel (`depth`, the window depth read back,
+/// turned into eye space with the view's `projection`).
+pub fn flare_depth_visible(projection: &[f32; 16], eye_z: f32, depth: f32) -> bool {
+    let pm = projection;
+    let screen_z = pm[14] / ((2.0 * depth - 1.0) * pm[11] - pm[10]);
+    (-eye_z - -screen_z) < 24.0
+}
+
 impl TrRenderer {
     /// `R_ClearFlares`.
     pub fn r_clear_flares(&mut self) {
@@ -210,9 +220,7 @@ impl TrRenderer {
 
     /// `RB_TestFlare`: reads back the depth at the flare and fades it in or
     /// out.
-    fn rb_test_flare(&mut self, fi: usize) {
-        self.back_end.pc.c_flare_tests += 1;
-
+    fn rb_test_flare(&mut self, fi: usize) -> bool {
         // doing a readpixels is as good as doing a glFinish(), so
         // don't bother with another sync
         self.gl_state.finish_called = false;
@@ -240,13 +248,19 @@ impl TrRenderer {
             );
         }
 
-        let pm = &self.back_end.view_parms.projection_matrix;
-        let screen_z = pm[14] / ((2.0 * depth - 1.0) * pm[11] - pm[10]);
+        flare_depth_visible(
+            &self.back_end.view_parms.projection_matrix,
+            self.flares.flares[fi].eye_z,
+            depth,
+        )
+    }
 
+    /// The fade of `RB_TestFlare` once the depth test decided whether
+    /// flare `fi` is `visible`: sets its `draw_intensity`.
+    pub fn rb_fade_flare(&mut self, fi: usize, visible: bool) {
         let time = self.back_end.refdef.time;
         let flare_fade = self.cvars.r_flare_fade.value();
         let f = &mut self.flares.flares[fi];
-        let visible = (-f.eye_z - -screen_z) < 24.0;
 
         let mut fade = if visible {
             if !f.visible {
@@ -315,24 +329,35 @@ impl TrRenderer {
         self.rb_end_surface()
     }
 
-    /// `RB_RenderFlares`: tests visibility (reads depth) and draws the
-    /// active flares.
-    ///
-    /// Because flares simulate an ocular effect they should be drawn after
-    /// all views of the frame, but portals use the depth buffer to mark off
-    /// areas, so they are drawn after each view: flares in mirrors or
-    /// portals don't dim properly when occluded by something in the main
-    /// view, and portal flares that should extend past the portal edge are
-    /// overwritten.
+    /// The flares `RB_RenderFlares` tests in this view: the active ones
+    /// added last frame or this one, of this scene and portal.
+    pub fn rb_flares_to_test(&self) -> Vec<usize> {
+        let vp = self.back_end.view_parms;
+        let st = &self.flares;
+        st.active
+            .iter()
+            .copied()
+            .filter(|&fi| {
+                let f = &st.flares[fi];
+                f.added_frame >= vp.frame_count - 1
+                    && f.frame_scene_num == vp.frame_scene_num
+                    && f.in_portal == vp.is_portal
+            })
+            .collect()
+    }
+
+    /// The test loop of `RB_RenderFlares`: drops the flares not added last
+    /// frame, and tests and fades those of this view, `visible` deciding
+    /// for each (`RB_TestFlare`'s depth readback, by flare index). True if
+    /// any is to be drawn.
     ///
     /// ioq3 fix: the current entity is reset to the world (with the view's
     /// world orientation) so the last entity's flags don't affect the
     /// flares.
-    pub fn rb_render_flares(&mut self) -> Q3Result<()> {
-        if self.cvars.r_flares.integer() == 0 {
-            return Ok(());
-        }
-
+    pub fn rb_test_flares(
+        &mut self,
+        mut visible: impl FnMut(&mut TrRenderer, usize) -> bool,
+    ) -> bool {
         // Reset currentEntity to world so that any previously referenced entities
         // don't have influence on the rendering of these flares (i.e. RF_ renderer flags).
         self.back_end.current_entity = EntityRef::World;
@@ -354,7 +379,9 @@ impl TrRenderer {
             // don't draw any here that aren't from this scene / portal
             self.flares.flares[fi].draw_intensity = 0.0;
             if f.frame_scene_num == vp.frame_scene_num && f.in_portal == vp.is_portal {
-                self.rb_test_flare(fi);
+                self.back_end.pc.c_flare_tests += 1;
+                let v = visible(self, fi);
+                self.rb_fade_flare(fi, v);
                 if self.flares.flares[fi].draw_intensity != 0.0 {
                     draw = true;
                 } else {
@@ -367,11 +394,45 @@ impl TrRenderer {
             kept.push(fi);
         }
         self.flares.active = kept;
+        draw
+    }
 
-        if !draw {
+    /// The drawing loop of `RB_RenderFlares`: `RB_RenderFlare` for each
+    /// flare of this view with some intensity, in a projection of the
+    /// viewport's window coordinates the caller sets up.
+    pub fn rb_draw_flares(&mut self) -> Q3Result<()> {
+        let vp = self.back_end.view_parms;
+        for fi in self.flares.active.clone() {
+            let f = &self.flares.flares[fi];
+            if f.frame_scene_num == vp.frame_scene_num
+                && f.in_portal == vp.is_portal
+                && f.draw_intensity != 0.0
+            {
+                self.rb_render_flare(fi)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `RB_RenderFlares`: tests visibility (reads depth) and draws the
+    /// active flares.
+    ///
+    /// Because flares simulate an ocular effect they should be drawn after
+    /// all views of the frame, but portals use the depth buffer to mark off
+    /// areas, so they are drawn after each view: flares in mirrors or
+    /// portals don't dim properly when occluded by something in the main
+    /// view, and portal flares that should extend past the portal edge are
+    /// overwritten.
+    pub fn rb_render_flares(&mut self) -> Q3Result<()> {
+        if self.cvars.r_flares.integer() == 0 {
+            return Ok(());
+        }
+
+        if !self.rb_test_flares(|tr, fi| tr.rb_test_flare(fi)) {
             return Ok(()); // none visible
         }
 
+        let vp = self.back_end.view_parms;
         let gl = self.gl();
         // SAFETY: back end; the context is current.
         unsafe {
@@ -394,19 +455,7 @@ impl TrRenderer {
             );
         }
 
-        let mut result = Ok(());
-        for fi in self.flares.active.clone() {
-            let f = &self.flares.flares[fi];
-            if f.frame_scene_num == vp.frame_scene_num
-                && f.in_portal == vp.is_portal
-                && f.draw_intensity != 0.0
-            {
-                result = self.rb_render_flare(fi);
-                if result.is_err() {
-                    break;
-                }
-            }
-        }
+        let result = self.rb_draw_flares();
 
         // SAFETY: as above.
         unsafe {
@@ -415,5 +464,27 @@ impl TrRenderer {
             gl.pop_matrix();
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn depth_visibility() {
+        // R_SetupProjection's depth rows for znear 4, zfar 2048
+        let (n, f) = (4.0f32, 2048.0f32);
+        let mut pm = [0.0f32; 16];
+        pm[10] = -(f + n) / (f - n);
+        pm[11] = -1.0;
+        pm[14] = -2.0 * f * n / (f - n);
+        // the window depth of eye z
+        let depth = |z: f32| 0.5 * (pm[10] * z + pm[14]) / (pm[11] * z) + 0.5;
+        // nothing in front: visible
+        assert!(flare_depth_visible(&pm, -500.0, 1.0));
+        // a wall 10 units in front still shows it, 30 units hides it
+        assert!(flare_depth_visible(&pm, -500.0, depth(-490.0)));
+        assert!(!flare_depth_visible(&pm, -500.0, depth(-470.0)));
     }
 }

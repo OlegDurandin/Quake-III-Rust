@@ -53,9 +53,10 @@
 //!   cleared to 1.0) are recognised by the same thresholds. Any perspective
 //!   matrix with `m[11] == -1` and clip z in 0..w works; others skip SSAO.
 //! - Scene and depth have the same size, passed to [`PostChain::resize`];
-//!   the output of [`PostChain::present`] may be another size (the scene
-//!   is sampled bilinearly), except with sharpening, which works texel for
-//!   texel and needs the output the size of the scene.
+//!   the output of [`PostChain::present`] may be another size: the scene
+//!   is sampled bilinearly into it (`r_supersample 2` presents a scene
+//!   twice the output's size, a 2x2 box), and FXAA and sharpening run at
+//!   the output's size.
 //!
 //! Uniforms go into a small buffer made per draw, so several views or
 //! frames may be encoded before a submit without overwriting each other.
@@ -143,9 +144,12 @@ pub struct PostChain {
     sharpen: sharpen::SharpenPass,
     /// Bilinear, edge-clamped.
     sampler: wgpu::Sampler,
+    /// The scene size the SSAO targets are made for.
     size: (u32, u32),
-    /// The present chain's two ping-pong targets, frame-sized.
+    /// The present chain's two ping-pong targets, the size of the output
+    /// (`inter_size`).
     inter: Option<[(wgpu::Texture, wgpu::TextureView); 2]>,
+    inter_size: (u32, u32),
 }
 
 impl PostChain {
@@ -171,22 +175,33 @@ impl PostChain {
             sampler,
             size: (0, 0),
             inter: None,
+            inter_size: (0, 0),
         }
     }
 
-    /// (Re)creates the frame-sized targets for a `width` x `height` scene.
-    /// A no-op if the size is unchanged.
+    /// (Re)creates the scene-sized targets for a `width` x `height` scene.
+    /// A no-op if the size is unchanged. (The present chain's are made in
+    /// [`PostChain::present`] for its output.)
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         let (width, height) = (width.max(1), height.max(1));
-        if self.size == (width, height) && self.inter.is_some() {
+        if self.size == (width, height) {
             return;
         }
         self.size = (width, height);
+        self.ssao.resize(device, width, height);
+    }
+
+    /// (Re)creates the present chain's intermediates for an output of
+    /// `size`.
+    fn resize_inter(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+        if self.inter_size == size && self.inter.is_some() {
+            return;
+        }
+        self.inter_size = size;
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         self.inter = Some(std::array::from_fn(|i| {
-            target(device, if i == 0 { "post intermediate 0" } else { "post intermediate 1" }, (width, height), INTERMEDIATE_FORMAT, usage)
+            target(device, if i == 0 { "post intermediate 0" } else { "post intermediate 1" }, size, INTERMEDIATE_FORMAT, usage)
         }));
-        self.ssao.resize(device, width, height);
     }
 
     /// SSAO, then bloom, on the 3D view at `viewport` (`[x, y, w, h]`, top
@@ -226,8 +241,10 @@ impl PostChain {
 
     /// The frame into `target` (an [`PostChain::new`] `output_format`
     /// view), through overbright, gamma, tonemap and grading, then FXAA and
-    /// sharpening if enabled. `scene` is as for [`PostChain::apply_view`];
-    /// with sharpening `target` must be the same size.
+    /// sharpening if enabled. `scene` is as for [`PostChain::apply_view`].
+    /// `target` may be another size: the present pass samples the scene
+    /// bilinearly (at half the scene's size, a 2x2 box: `r_supersample`),
+    /// and FXAA and sharpening work at the output's size.
     pub fn present(
         &mut self,
         device: &wgpu::Device,
@@ -241,18 +258,16 @@ impl PostChain {
             self.present.apply(device, encoder, &self.sampler, scene, Dest::Output(target), s);
             return;
         }
-        let size = scene.texture().size();
-        if self.size != (size.width, size.height) || self.inter.is_none() {
-            self.resize(device, size.width, size.height);
-        }
+        let size = target.texture().size();
+        self.resize_inter(device, (size.width.max(1), size.height.max(1)));
         let [(_, i0), (_, i1)] = self.inter.as_ref().expect("resized");
         self.present.apply(device, encoder, &self.sampler, scene, Dest::Inter(i0), s);
         match (s.fxaa, sharpen) {
             (true, true) => {
-                self.fxaa.apply(device, encoder, &self.sampler, i0, self.size, Dest::Inter(i1));
+                self.fxaa.apply(device, encoder, &self.sampler, i0, self.inter_size, Dest::Inter(i1));
                 self.sharpen.apply(device, encoder, i1, target, s.sharpen);
             }
-            (true, false) => self.fxaa.apply(device, encoder, &self.sampler, i0, self.size, Dest::Output(target)),
+            (true, false) => self.fxaa.apply(device, encoder, &self.sampler, i0, self.inter_size, Dest::Output(target)),
             _ => self.sharpen.apply(device, encoder, i0, target, s.sharpen),
         }
     }

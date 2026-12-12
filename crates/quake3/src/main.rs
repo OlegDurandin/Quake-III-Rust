@@ -174,7 +174,12 @@ impl Engine {
         engine.dedicated = dedicated;
         if !dedicated {
             engine.start_client_output();
-            let (platform, re) = platform::ClientPlatform::new(&mut engine.com.cvars);
+            // the renderer is made before the configs run: a cl_renderer
+            // set in them is read ahead, in the order they will be executed
+            let safe = lines.iter().any(|l| l.eq_ignore_ascii_case("safe") || l.eq_ignore_ascii_case("cvar_restart"));
+            let configs: &[&str] = if safe { &["autoexec.cfg"] } else { &["q3config.cfg", "autoexec.cfg"] };
+            let config: Option<String> = configs.iter().filter_map(|f| engine.com.fs.read_text(f)).reduce(|a, b| a + "\n" + &b);
+            let (platform, re) = platform::ClientPlatform::new(&mut engine.com.cvars, config.as_deref());
             engine.platform = Some(platform);
             let mut cl = Client::new(re, platform::create_sound(&mut engine.com.cvars));
             cl.register_native_cgame(|| Box::new(q3_cgame::Cg::new()));

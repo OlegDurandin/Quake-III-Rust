@@ -19,12 +19,15 @@
 //!    depth/stencil, MSAA resolved at the end of each pass): a pass starts
 //!    at the first draw, at each 3D view (its depth cleared by the pass's
 //!    load op) and after each world view, where post-processing hooks in
-//!    ([`PostChain::apply_view`] at [`Op::EndWorldView`]). Pipelines come
+//!    ([`PostChain::apply_view`] at [`Op::EndWorldView`]; under
+//!    multisampling with [`MsaaPost`]'s depth resolve before it and colour
+//!    restore after it). Pipelines come
 //!    from the [`PipelineCache`], texture bind groups from a cache keyed by
 //!    the two (image, sampler) pairs.
 //! 3. At `SwapBuffers`, [`WgpuBackend::present_frame`]: the present pass
-//!    ([`PostChain::present`]: overbright, gamma, tonemap) from the scene
-//!    into the surface texture, if the window has one (an occluded window,
+//!    ([`PostChain::present`]: overbright, gamma, tonemap, grading, FXAA,
+//!    sharpening) from the scene into the surface texture, which is half
+//!    its size under `r_supersample 2`, if the window has one (an occluded window,
 //!    e.g. on a locked screen, has none: the frame is still drawn, and
 //!    screenshots don't need the surface).
 //!
@@ -41,11 +44,12 @@ use q3_client::refapi::{RDF_HYPERSPACE, RDF_NOWORLDMODEL, RF_DEPTHHACK};
 use q3_common::common::Common;
 use q3_common::error::Q3Result;
 use q3_common::fatal_error;
-use q3_renderer::glimp::{PresentParams, SurfaceWindow};
+use q3_renderer::glimp::{ContextInfo, PresentParams, SurfaceWindow};
 use q3_renderer::tr_backend::{portal_clip_plane, stretch_pic_quad};
 use q3_renderer::tr_image::UploadPlan;
 use q3_renderer::tr_light::r_transform_dlights;
 use q3_renderer::tr_main::r_rotate_for_entity;
+use q3_renderer::cvars::RendererCvars;
 use q3_renderer::{
     Backend, CullType, EntityRef, GLS_DEPTHTEST_DISABLE, GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, GLS_SRCBLEND_SRC_ALPHA, Image, ImageIndex, RenderCommand,
     ShaderIndex, TrRefdef, TrRenderer, ViewParms,
@@ -53,13 +57,14 @@ use q3_renderer::{
 use q3_shared::{ENTITYNUM_WORLD, com_printf};
 
 use crate::device::{Acquire, Gpu};
+use crate::flares::{FlarePoint, FlareTest, flare_test_depth};
 use crate::frame::{Frame, IDENTITY, Op, TexBinding, Viewport};
 use crate::pipelines::{
     DRAW_UNIFORMS_SIZE, DrawUniforms, PipelineCache, PipelineKey, PolygonOffset, SamplerCache, SamplerKey, StageVertex, TargetFormats, TexEnv,
     TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
 };
-use crate::post::{PostChain, PostSettings, SCENE_FORMAT};
-use crate::targets::{self, READBACK_FORMAT, SceneTargets};
+use crate::post::{PostChain, PostSettings, SCENE_FORMAT, SsaoSettings};
+use crate::targets::{self, MsaaPost, READBACK_FORMAT, SceneTargets};
 use crate::textures::Textures;
 
 /// How long to leave the surface alone after it had no drawable
@@ -138,6 +143,11 @@ struct Gfx {
     /// The present chain into the surface and into the readback copy.
     post_surface: PostChain,
     post_readback: PostChain,
+    /// The depth resolve and colour restore around the view's
+    /// post-processing under multisampling.
+    msaa_post: Option<MsaaPost>,
+    /// The depth test of the flares, made on first use.
+    flare_test: Option<FlareTest>,
 }
 
 /// A `screenshot` waiting for the end of the frame.
@@ -161,6 +171,9 @@ pub struct WgpuBackend {
     textures: Textures,
     gfx: Option<Gfx>,
     present: PresentParams,
+    /// The post-processing cvars as of the last run of the queue
+    /// ([`post_cvars`]); [`WgpuBackend::post_settings`] adds `present`.
+    post: PostSettings,
     /// Shared with the [`WgpuTessSink`](crate::WgpuTessSink).
     frame: Rc<RefCell<Frame>>,
     /// The next pass is the frame's first: its colour is cleared.
@@ -188,6 +201,7 @@ impl WgpuBackend {
             textures: Textures::default(),
             gfx: None,
             present: PresentParams::default(),
+            post: PostSettings::default(),
             frame,
             frame_start: true,
             depth_clear: true,
@@ -203,13 +217,15 @@ impl WgpuBackend {
     }
 
     /// The post-processing settings of the frame: the present ramp of
-    /// [`PresentParams`]; everything else off.
+    /// [`PresentParams`] and the cvars of [`post_cvars`].
     ///
-    /// TODO(post): `r_bloom`, `r_ssao`, FXAA, sharpening and grading
-    /// cvars go here.
+    /// The bloom threshold is in displayed brightness, as in the GL back
+    /// end's `rb_post_view`: the present pass scales the frame by
+    /// `2^overbright` again, so it is compared in the scene's units.
     fn post_settings(&self) -> PostSettings {
         let p = self.present;
-        PostSettings { overbright_bits: p.overbright_bits, gamma: p.gamma, tonemap: p.tonemap, ..PostSettings::default() }
+        let bloom = self.post.bloom.map(|(threshold, intensity)| (threshold / (1 << p.overbright_bits.clamp(0, 4)) as f32, intensity));
+        PostSettings { overbright_bits: p.overbright_bits, gamma: p.gamma, tonemap: p.tonemap, bloom, ..self.post }
     }
 
     /// Makes the frame targets and buffers for a `width` x `height` frame.
@@ -254,21 +270,36 @@ impl WgpuBackend {
             white: white_tex.create_view(&Default::default()),
             post_surface,
             post_readback,
+            msaa_post: (samples > 1).then(|| MsaaPost::new(device, samples)),
+            flare_test: None,
         });
         self.frame_start = true;
         self.depth_clear = true;
     }
 
     /// The settings read at each run of the queue: `r_textureMode`,
-    /// anisotropy, `r_offsetFactor` / `r_offsetUnits`.
+    /// anisotropy, `r_offsetFactor` / `r_offsetUnits`, the post-processing
+    /// cvars.
+    ///
+    /// wgpu filters anisotropically only if the minification,
+    /// magnification and mipmap filters are all linear, where GL also
+    /// does it under `GL_LINEAR_MIPMAP_NEAREST`, the default
+    /// `r_textureMode`: with anisotropy on, that mode is drawn as
+    /// `GL_LINEAR_MIPMAP_LINEAR` (else the anisotropy cvars would do
+    /// nothing; the picture then matches GL's in that mode).
     fn begin_execute(&mut self, tr: &TrRenderer) {
         let cv = &tr.cvars;
         let mut f = self.frame.borrow_mut();
         f.texture_mode = TextureMode::from_name(&cv.r_texture_mode.string()).unwrap_or_default();
         f.anisotropy = if cv.r_ext_texture_filter_anisotropic.integer() != 0 { cv.r_ext_max_anisotropy.integer().clamp(1, 16) as u16 } else { 1 };
+        if f.anisotropy > 1 && f.texture_mode == TextureMode::LinearMipmapNearest {
+            f.texture_mode = TextureMode::LinearMipmapLinear;
+        }
         if let Some(p) = &mut self.pipelines {
             p.set_polygon_offset(PolygonOffset { factor: cv.r_offset_factor.value(), units: cv.r_offset_units.value() });
         }
+        drop(f);
+        self.post = post_cvars(cv);
     }
 
     // -----------------------------------------------------------------------
@@ -530,15 +561,57 @@ impl WgpuBackend {
 
         // (RB_DrawSun is `#if 0` in 1.32)
 
-        // TODO(shadows): RB_ShadowFinish (r_shadows 2): darken the
-        // stencil-marked pixels with a screen quad (stencil test
-        // not-equal 0), here, after every surface of the view.
+        // darken down any stencil shadows
+        crate::shadows::shadow_finish(tr, &mut self.frame.borrow_mut());
 
-        // TODO(flares): RB_RenderFlares (r_flares): tr_flares.rs reads the
-        // depth under each flare with glReadPixels; here it needs a depth
-        // readback (or an occlusion query) of the view's flares, then the
-        // flare quads in a 2D projection of the view.
-        Ok(())
+        // add light flares on lights that aren't obscured
+        self.rb_render_flares(tr)
+    }
+
+    /// `RB_RenderFlares`: the depth test of the view's flares on the GPU
+    /// (see [`crate::flares`]: what is recorded so far is submitted and
+    /// the answer waited for, as `glReadPixels` does), the fade, and the
+    /// flare quads in the 2D projection of the view.
+    fn rb_render_flares(&mut self, tr: &mut TrRenderer) -> Q3Result<()> {
+        if tr.cvars.r_flares.integer() == 0 {
+            return Ok(());
+        }
+        let to_test = tr.rb_flares_to_test();
+        let mut results = None;
+        if !to_test.is_empty() {
+            // the depth so far
+            self.submit_recording();
+        }
+        // (a depth clear still pending: nothing is drawn, all visible)
+        if !to_test.is_empty() && !self.depth_clear {
+            if let (Some(gpu), Some(gfx)) = (&self.gpu, &mut self.gfx) {
+                let s = &gfx.scene;
+                let pm = tr.back_end.view_parms.projection_matrix;
+                let points: Vec<FlarePoint> = to_test
+                    .iter()
+                    .map(|&fi| {
+                        let f = &tr.flares.flares[fi];
+                        FlarePoint { x: f.window_x, y: f.window_y, depth: flare_test_depth(&pm, f.eye_z) }
+                    })
+                    .collect();
+                if gfx.flare_test.as_ref().is_none_or(|t| t.samples() != s.samples) {
+                    gfx.flare_test = Some(FlareTest::new(&gpu.device, s.samples));
+                }
+                let test = gfx.flare_test.as_ref().expect("flare test");
+                results = test.run(&gpu.device, &gpu.queue, &s.depth_view, s.width, s.height, &points);
+            }
+        }
+        let visible = |fi: usize| match &results {
+            Some(r) => to_test.iter().position(|&t| t == fi).and_then(|i| r.get(i).copied()).unwrap_or(true),
+            None => true,
+        };
+        if !tr.rb_test_flares(|_, fi| visible(fi)) {
+            return Ok(()); // none visible
+        }
+        let saved = crate::flares::begin_flares_2d(tr, &mut self.frame.borrow_mut());
+        let r = tr.rb_draw_flares();
+        crate::flares::end_flares_2d(&mut self.frame.borrow_mut(), saved);
+        r
     }
 
     /// `RB_DrawSurfs`.
@@ -684,7 +757,16 @@ impl WgpuBackend {
                     if let Some(vp) = wgpu_rect(viewport[0], viewport[1], viewport[2], viewport[3], tw, th) {
                         let projection = gl_projection_to_wgpu(projection);
                         let s = &gfx.scene;
+                        let msaa = gfx.msaa_post.as_ref().filter(|_| settings.ssao.is_some() || settings.bloom.is_some());
+                        if let Some(m) = msaa
+                            && settings.ssao.is_some()
+                        {
+                            m.resolve_depth(device, encoder, s, vp);
+                        }
                         gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, &settings);
+                        if let Some(m) = msaa {
+                            m.restore_color(device, encoder, s, vp);
+                        }
                     }
                 }
                 Op::Draw(d) => {
@@ -889,6 +971,25 @@ impl WgpuBackend {
     }
 }
 
+/// The post-processing cvars (our extensions): `r_ssao` (2 shows the
+/// occlusion), `r_ssao_radius`, `r_ssao_intensity` and `r_bloom`,
+/// `r_bloom_threshold`, `r_bloom_intensity` as the GL back end reads them
+/// (`rb_post_view`; the bloom threshold still in displayed units), and the
+/// wgpu-only `r_fxaa`, `r_sharpen` (0..1), `r_saturation`, `r_contrast`.
+/// The present ramp is left neutral.
+fn post_cvars(cv: &RendererCvars) -> PostSettings {
+    let ssao = cv.r_ssao.integer();
+    PostSettings {
+        bloom: (cv.r_bloom.integer() != 0).then(|| (cv.r_bloom_threshold.value().max(0.0), cv.r_bloom_intensity.value().max(0.0))),
+        ssao: (ssao != 0).then(|| SsaoSettings { radius: cv.r_ssao_radius.value().max(1.0), intensity: cv.r_ssao_intensity.value().max(0.0), show: ssao == 2 }),
+        fxaa: cv.r_fxaa.integer() != 0,
+        sharpen: cv.r_sharpen.value().clamp(0.0, 1.0),
+        saturation: cv.r_saturation.value().clamp(0.0, 4.0),
+        contrast: cv.r_contrast.value().clamp(0.0, 4.0),
+        ..PostSettings::default()
+    }
+}
+
 /// Group 0 over the uniform buffer `buffer`.
 fn uniform_group(device: &wgpu::Device, pipelines: &PipelineCache, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -909,16 +1010,24 @@ impl Backend for WgpuBackend {
         let mut started = None;
         for (m, fullscreen) in tr.glimp_mode_attempts() {
             let Some((vm, aspect)) = tr.glimp_video_mode(com, m, fullscreen) else { continue };
+            let supersample = vm.supersample.clamp(1, 2);
             if let Some((ctx, handle)) = self.window.set_mode(vm) {
-                started = Some((m, ctx, handle, aspect));
+                started = Some((m, ctx, handle, aspect, supersample));
                 break;
             }
             com_printf!("...failed to set mode {}\n", m);
         }
-        let Some((mode, ctx, handle, mode_aspect)) = started else {
+        let Some((mode, ctx, handle, mode_aspect, supersample)) = started else {
             fatal_error!("GLimp_Init() - could not open the window");
         };
-        tr.glimp_fill_config(com, mode, &ctx, mode_aspect);
+        // r_supersample (with r_fbo in the GL version, always here): the
+        // scene and glConfig are that many times the drawable, and the
+        // present pass samples them down bilinearly (2x: a 2x2 box)
+        let scene_ctx = ContextInfo { width: ctx.width * supersample, height: ctx.height * supersample, ..ctx };
+        tr.glimp_fill_config(com, mode, &scene_ctx, mode_aspect);
+        if supersample > 1 {
+            com_printf!("...supersampling: scene {}x{} for a {}x{} drawable\n", scene_ctx.width, scene_ctx.height, ctx.width, ctx.height);
+        }
 
         let interval = tr.cvars.r_swap_interval.integer();
         tr.cvars.r_swap_interval.set_modified(false);

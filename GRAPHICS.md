@@ -23,7 +23,7 @@ cvars turn the improvements on.
 | `r_ssao_radius` | `24` | How far the occlusion reaches, in world units. |
 | `r_ssao_intensity` | `1.5` | Strength of the occlusion. |
 | `r_fbo` | `0` | Our own, named as in Quake3e: the frame is drawn into an off-screen half-float buffer and presented through a shader, instead of straight into the 8-bit window. Light above white survives until the present pass, which applies overbright, gamma and `r_tonemap` to it. `r_ssao` and `r_bloom` read the buffer directly. The multisampling of `r_ext_multisample` goes to this buffer. Latched. Needs GLSL 1.20 and framebuffer objects; without them the game draws to the window as usual. |
-| `r_supersample` | `1` | Our own; works only with `r_fbo 1`. `2` draws the frame at twice the window's width and height, and the present pass averages each 2x2 block down to one pixel. This smooths what multisampling cannot: texture shimmer and alpha-tested edges such as grates and foliage. The game sees the larger size, so `glConfig` and screenshots use it too, and screenshots come out at double size. The console font is drawn in pixels, so it looks half as large. Latched. |
+| `r_supersample` | `1` | Our own; in the GL renderer works only with `r_fbo 1` (the wgpu renderer needs no `r_fbo`). `2` draws the frame at twice the window's width and height, and the present pass averages each 2x2 block down to one pixel. This smooths what multisampling cannot: texture shimmer and alpha-tested edges such as grates and foliage. The game sees the larger size, so `glConfig` and screenshots use it too, and screenshots come out at double size. The console font is drawn in pixels, so it looks half as large. Latched. |
 
 The first four, `r_fbo` and `r_supersample` are latched and archived. The game applies
 them after `vid_restart`. Without `r_fbo` the window's multisample count
@@ -50,6 +50,103 @@ with 4x multisampling, the median of three runs: about 710 fps without
 `r_fbo 1`, again with or without them. The scene buffer costs about
 0.6 ms a frame. `r_supersample 2` on top of that, which draws at
 3200x2400, runs at about 175 fps.
+
+## The wgpu renderer
+
+`q3-renderer-wgpu` is a second renderer (our own): the same front end as
+the OpenGL one, with the drawing done through wgpu (Metal on macOS). It
+always draws into an off-screen half-float scene, as `r_fbo 1` does, and
+presents it through a shader. Turn it on with
+
+```
+quake3 +set cl_renderer wgpu
+```
+
+or put `seta cl_renderer "wgpu"` in `q3config.cfg` or `autoexec.cfg`. The
+renderer is made before the configs run, so the game reads `cl_renderer`
+from them ahead of time; a change takes effect at the next start of the
+game, and `vid_restart` keeps the current renderer (it says so). `gl` is
+the default.
+
+Settings it reads:
+
+- the shared ones above: `r_ext_multisample`, the anisotropy cvars,
+  `r_picmip`, `r_tonemap`, `r_bloom`, `r_bloom_threshold`,
+  `r_bloom_intensity`, `r_ssao`, `r_ssao_radius`, `r_ssao_intensity` and
+  `r_supersample`, with the same meaning and look as in GL with `r_fbo 1`.
+  `r_fbo` itself is not needed. `r_supersample 2` works without it: the
+  scene is drawn at twice the window's size and the present pass averages
+  each 2x2 block. `r_ssao` and `r_bloom` work with multisampling.
+- four of its own, archived, which the GL renderer ignores for now:
+
+| Cvar | Default | Effect |
+|---|---|---|
+| `r_fxaa` | `0` | `1`: FXAA on the presented frame. Smooths the edges multisampling misses (alpha-tested grates and foliage, edges inside textures) for almost no cost, at the price of a little softness. |
+| `r_sharpen` | `0` | Contrast-adaptive sharpening (in the manner of AMD's CAS), `0` (off) to `1`. Brings back texture detail that FXAA, supersampling or `r_picmip 1` soften. |
+| `r_saturation` | `1` | Colour saturation of the presented frame: `1` is unchanged, `0` grey, above 1 more vivid. |
+| `r_contrast` | `1` | Contrast about mid grey: `1` is unchanged. |
+
+All of these take effect at once, except the latched
+`r_ext_multisample`, anisotropy cvars, `r_supersample` and `r_picmip`
+(after `vid_restart`).
+
+For the best picture with wgpu:
+
+```
+seta cl_renderer "wgpu"
+seta r_ext_multisample 4
+seta r_ext_texture_filter_anisotropic 1
+seta r_ext_max_anisotropy 16
+seta r_picmip 0
+seta r_tonemap 1
+seta r_bloom 1
+seta r_ssao 1
+seta r_fxaa 1
+seta r_sharpen 0.5
+```
+
+Cost on an Apple M2 Pro, `timedemo 1` of `demo four` at `r_mode 4`
+(1600x1200) with `com_maxfps 0` and `r_swapInterval 0`, the median of
+five runs. At these rates the game is limited by the CPU more than by the
+GPU, so effects that only add GPU work cost little:
+
+| Settings | fps |
+|---|---|
+| nothing (wgpu defaults) | 804 |
+| `r_tonemap 1` | 813 |
+| `r_bloom 1` | 715 |
+| `r_ssao 1` | 802 |
+| `r_fxaa 1` | 807 |
+| `r_sharpen 0.5` | 809 |
+| `r_saturation 1.1`, `r_contrast 1.05` | 809 |
+| `r_ext_texture_filter_anisotropic 1`, `r_ext_max_anisotropy 16` | 818 |
+| `r_ext_multisample 4` | 760 |
+| `r_ext_multisample 4`, `r_ssao 1` | 505 |
+| `r_ext_multisample 4`, `r_bloom 1` | 629 |
+| `r_supersample 2` (3200x2400) | 783 |
+| the "best picture" settings above | 389 |
+| GL, `r_fbo 1` (for comparison) | 755 |
+| GL, `r_fbo 1`, `r_bloom 1` | 753 |
+| GL, `r_fbo 1` and the same "best picture" settings | 441 |
+
+Bloom costs about 0.15 ms a frame, so its 13 small passes were kept as
+they are. Multisampling makes SSAO and bloom dearer: wgpu does not
+resolve depth, so for SSAO a pass copies one sample of each pixel's depth
+out of the multisampled buffer, and after either effect another writes
+the processed view back into the multisampled buffer, which the rest of
+the frame keeps drawing into. Each of these passes costs about 0.15 ms,
+and SSAO itself costs more on top of multisampling (about 0.4 ms), so
+`r_ext_multisample 4` with `r_ssao 1` is the most expensive pair. GL is
+somewhat faster with the same settings; it draws the rest of the frame
+into the resolved buffer instead, and ignores FXAA and sharpening.
+
+wgpu filters anisotropically only when the mipmap filter is linear too,
+so with the anisotropy cvars on, the default `r_textureMode
+GL_LINEAR_MIPMAP_NEAREST` is drawn as `GL_LINEAR_MIPMAP_LINEAR`; the
+picture then matches GL's in that mode.
+
+Not drawn yet by the wgpu renderer: the debugging views `r_showImages`,
+`r_shownormals` and `r_measureOverdraw`.
 
 ## Fixes
 
