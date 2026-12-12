@@ -135,6 +135,19 @@ Put the pk3 in `baseq3`. The Skirmish menu lists the map once an
   to 128 is brighter than the texture, and above 128 is clipped, so
   darkening there is invisible. With `r_overBrightBits 0` the lightmap is
   multiplied by 4 and clipped at 64.
+- **Bounced light.** `LIGHT_ARGS="-extra -bounce 1"` adds light reflected
+  off walls and the ground: shadows and inner rooms get a soft fill,
+  tinted by the surfaces around them. It is our own extension, like
+  `-dirty`, and combines with it. Each pass shoots 32 rays from every
+  luxel of every flat lightmapped surface. A ray that lands on another
+  such surface takes the light of the luxel it hits, times the average
+  colour of that surface's texture. `-bounce N` runs N passes (each
+  bounces only what the last one added; 1 or 2 is usually enough), and
+  `-bouncescale F` scales what each pass gathers (1). The worldspawn
+  `ambient` is not reflected. Only flat lightmapped surfaces send and
+  receive bounced light: patches, triangle soups, vertex light and the
+  light grid do not. Surfaces with `surfaceparm trans` are invisible to
+  the light tracer, so they neither cast shadows nor reflect light.
 
 ### Generated content
 

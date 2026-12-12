@@ -38,12 +38,12 @@ impl Default for DirtOptions {
     }
 }
 
-/// Unit directions around +z, cosine-weighted (projected onto the disk
+/// `N` unit directions around +z, cosine-weighted (projected onto the disk
 /// they are evenly spread by area): a golden-angle spiral.
-pub(super) fn directions() -> [[f32; 3]; RAYS] {
+pub(super) fn directions<const N: usize>() -> [[f32; 3]; N] {
     let golden = std::f32::consts::PI * (3. - 5f32.sqrt());
     std::array::from_fn(|k| {
-        let u = (k as f32 + 0.5) / RAYS as f32;
+        let u = (k as f32 + 0.5) / N as f32;
         let r = u.sqrt();
         let (s, c) = (k as f32 * golden).sin_cos();
         [r * c, r * s, (1. - u).sqrt()]
@@ -63,7 +63,9 @@ pub(super) fn dirt_value(hits: impl IntoIterator<Item = Option<f32>>, o: &DirtOp
     if n == 0 {
         return 1.;
     }
-    (1. - o.scale * gather / n as f32).clamp(0., 1.).powf(o.gain)
+    (1. - o.scale * gather / n as f32)
+        .clamp(0., 1.)
+        .powf(o.gain)
 }
 
 /// A per-sample rotation of the ray set, in radians, from integer
@@ -85,14 +87,21 @@ impl Context<'_> {
         let Some(o) = self.o.dirt else {
             return 1.;
         };
-        let (t, b) = make_normal_vectors(normal);
-        let (s, c) = spin.sin_cos();
-        let hits = directions().map(|[x, y, z]| {
-            let (x, y) = (x * c - y * s, x * s + y * c);
-            let dir = t * x + b * y + normal * z;
+        let hits = hemisphere::<RAYS>(normal, spin).map(|dir| {
             let hit = self.tr.trace(self, p, vma(p, o.depth, dir), false, w);
             hit.solid.then(|| vector_length(hit.pos - p) as f32)
         });
         dirt_value(hits, &o)
     }
+}
+
+/// [`directions`] turned onto the hemisphere of `normal` and rotated about
+/// it by `spin` radians.
+pub(super) fn hemisphere<const N: usize>(normal: Vec3, spin: f32) -> [Vec3; N] {
+    let (t, b) = make_normal_vectors(normal);
+    let (s, c) = spin.sin_cos();
+    directions::<N>().map(|[x, y, z]| {
+        let (x, y) = (x * c - y * s, x * s + y * c);
+        t * x + b * y + normal * z
+    })
 }

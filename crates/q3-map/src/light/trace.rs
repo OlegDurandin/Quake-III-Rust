@@ -219,6 +219,9 @@ pub(super) struct Hit {
     pub pos: Vec3,
     pub filter: f32,
     frac: f32,
+    /// The drawsurface whose facet ended the ray, when one did (`all`
+    /// traces only; an extension for `-bounce`, not in TraceLine).
+    pub surface: Option<usize>,
 }
 #[derive(Default)]
 pub(super) struct Work {
@@ -310,6 +313,7 @@ impl Tracer {
             pos: pos.unwrap_or(stop),
             filter: 1.,
             frac: 1.,
+            surface: None,
         };
         if hit.solid && !all || ctx.o.nosurf {
             return hit;
@@ -332,7 +336,16 @@ impl Tracer {
                 if !w.patch && s.patch {
                     continue;
                 }
-                trace_against_surface(&mut hit, s, &ctx.materials[s.shader], start, stop, dir, len);
+                trace_against_surface(
+                    &mut hit,
+                    j,
+                    s,
+                    &ctx.materials[s.shader],
+                    start,
+                    stop,
+                    dir,
+                    len,
+                );
             }
             if hit.frac < 1. {
                 hit.solid = true;
@@ -344,8 +357,10 @@ impl Tracer {
     }
 }
 /// `TraceAgainstSurface`. All surfaces on this ray share the normalized direction.
+#[allow(clippy::too_many_arguments)]
 fn trace_against_surface(
     hit: &mut Hit,
+    index: usize,
     surface: &Surface,
     material: &Material,
     start: Vec3,
@@ -357,7 +372,9 @@ fn trace_against_surface(
         return;
     }
     for f in &surface.facets {
-        trace_facet(hit, f, material, start, stop, stop - start);
+        if trace_facet(hit, f, material, start, stop, stop - start) {
+            hit.surface = Some(index)
+        }
     }
 }
 /// `SphereCull`.
@@ -367,28 +384,37 @@ fn sphere_cull(start: Vec3, dir: Vec3, len: f32, s: &Surface) -> bool {
         || d < -s.radius
         || (vector_length(vma(start, d, dir) - s.center) as f32) > s.radius
 }
-/// `TraceAgainstFacet`.
-fn trace_facet(hit: &mut Hit, f: &Facet, m: &Material, start: Vec3, stop: Vec3, delta: Vec3) {
+/// `TraceAgainstFacet`. True when the facet became the nearest hit.
+fn trace_facet(
+    hit: &mut Hit,
+    f: &Facet,
+    m: &Material,
+    start: Vec3,
+    stop: Vec3,
+    delta: Vec3,
+) -> bool {
     let a = f.plane.distance(start);
     let b = f.plane.distance(stop);
     if a.abs() < 1. || b.abs() < 1. {
-        return;
+        return false;
     }
     let t = ((f64::from(a) - 0.1) / f64::from(a - b)) as f32;
     if t <= 0. || t >= hit.frac {
-        return;
+        return false;
     }
     let pos = ma(start, t, delta);
     if f.bounds
         .iter()
         .any(|p| f64::from(dot(pos, p.n)) > f64::from(p.d) + 0.1)
     {
-        return;
+        return false;
     }
-    if m.info.surface_flags & SURF_ALPHASHADOW == 0 {
+    let opaque = m.info.surface_flags & SURF_ALPHASHADOW == 0;
+    if opaque {
         hit.frac = t;
     }
     set_facet_filter(hit, f, m, pos);
+    opaque
 }
 /// `SetFacetFilter`.
 fn set_facet_filter(hit: &mut Hit, f: &Facet, m: &Material, pos: Vec3) {

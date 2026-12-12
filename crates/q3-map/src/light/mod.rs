@@ -13,6 +13,7 @@ use crate::{
     threads::Threads,
 };
 use std::{path::Path, sync::OnceLock};
+mod bounce;
 mod dirt;
 mod lights;
 mod samples;
@@ -36,6 +37,8 @@ struct Options {
     dump: bool,
     /// `-dirty`: ambient occlusion (an extension, see dirt.rs).
     dirt: Option<dirt::DirtOptions>,
+    /// `-bounce`: bounced light (an extension, see bounce.rs).
+    bounce: Option<bounce::BounceOptions>,
 }
 struct Material {
     info: ShaderInfo,
@@ -179,9 +182,14 @@ pub fn main(args: &[String]) -> Result<()> {
         border: false,
         dump: false,
         dirt: None,
+        bounce: None,
     };
     let mut dirty = false;
     let mut dirt = dirt::DirtOptions::default();
+    let mut bounce = bounce::BounceOptions {
+        passes: 0,
+        scale: 1.,
+    };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || {
@@ -210,6 +218,8 @@ pub fn main(args: &[String]) -> Result<()> {
             "-dirtdepth" => dirt.depth = (crate::cmdlib::atof(val()?) as f32).max(1.),
             "-dirtscale" => dirt.scale = (crate::cmdlib::atof(val()?) as f32).max(0.),
             "-dirtgain" => dirt.gain = (crate::cmdlib::atof(val()?) as f32).max(0.01),
+            "-bounce" => bounce.passes = crate::cmdlib::atoi(val()?).clamp(0, 16) as usize,
+            "-bouncescale" => bounce.scale = (crate::cmdlib::atof(val()?) as f32).max(0.),
             "-tempname" => {
                 val()?;
             }
@@ -218,6 +228,9 @@ pub fn main(args: &[String]) -> Result<()> {
     }
     if dirty {
         o.dirt = Some(dirt)
+    }
+    if bounce.passes > 0 {
+        o.bounce = Some(bounce)
     }
     let path = std::path::absolute(name)
         .map_err(|e| Error(e.to_string()))?
@@ -266,20 +279,52 @@ fn light_world(b: &mut BspFile, dirs: GameDirs, o: Options) -> Result<()> {
     ctx.entity_lights(&entities);
     ctx.lights.reverse();
     let grid = ctx.grid(world)?;
-    let results = parallel(ctx.o.threads, b.surfaces.len(), |i| ctx.trace_ltm(i));
+    let mut results = parallel(ctx.o.threads, b.surfaces.len(), |i| ctx.trace_ltm(i))
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(o) = ctx.o.bounce {
+        let mut emit: Vec<Vec<Vec3>> = results
+            .iter()
+            .map(|(_, l)| l.iter().map(|&c| bounce::emitted(c, ctx.ambient)).collect())
+            .collect();
+        for pass in 1..=o.passes {
+            crate::printf!("--- bounce {} ---\n", pass);
+            let added = parallel(ctx.o.threads, b.surfaces.len(), |i| ctx.bounce(i, &emit));
+            for ((_, l), a) in results.iter_mut().zip(&added) {
+                for (c, &d) in l.iter_mut().zip(a) {
+                    *c += d
+                }
+            }
+            emit = added;
+        }
+    }
+    let border = ctx.o.border;
     drop(ctx);
     b.light_grid = grid;
     b.lightmaps.resize(n, 0);
     for (s, r) in b.surfaces.iter().zip(results) {
-        let (colors, pixels) = r?;
+        let (colors, luxels) = r;
         for (v, c) in b.draw_verts[range(s.first_vert, s.num_verts)]
             .iter_mut()
             .zip(colors)
         {
             v.color[..3].copy_from_slice(&c)
         }
-        if !pixels.is_empty() {
+        if !luxels.is_empty() {
             let w = s.lightmap_width as usize;
+            let h = s.lightmap_height as usize;
+            let pixels: Vec<u8> = luxels
+                .iter()
+                .enumerate()
+                .flat_map(|(k, &c)| {
+                    let (x, y) = (k % w, k / w);
+                    if border && (x == 0 || y == 0 || x + 1 == w || y + 1 == h) {
+                        [255, 0, 0]
+                    } else {
+                        samples::color_bytes(c)
+                    }
+                })
+                .collect();
             for (y, row) in pixels.chunks_exact(w * 3).enumerate() {
                 let off = ((s.lightmap_num as usize * 128 + s.lightmap_y as usize + y) * 128
                     + s.lightmap_x as usize)

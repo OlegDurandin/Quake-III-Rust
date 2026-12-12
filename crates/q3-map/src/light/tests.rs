@@ -142,7 +142,7 @@ gothic_floor/largerblock3b
 
 #[test]
 fn dirt_directions_cover_the_hemisphere_cosine_weighted() {
-    let dirs = dirt::directions();
+    let dirs = dirt::directions::<{ dirt::RAYS }>();
     let mut mean_z = 0.;
     for [x, y, z] in dirs {
         assert!((x * x + y * y + z * z - 1.).abs() < 1e-5);
@@ -175,4 +175,69 @@ fn dirt_spin_is_stable_and_spread() {
     assert!(a.iter().all(|v| (0. ..std::f32::consts::TAU).contains(v)));
     let mean = a.iter().sum::<f32>() / a.len() as f32;
     assert!((mean - std::f32::consts::PI).abs() < 0.6, "{mean}");
+}
+
+#[test]
+fn bounce_luxel_lookup() {
+    let (o, x, y) = (
+        Vec3([100., 0., 0.]),
+        Vec3([16., 0., 0.]),
+        Vec3([0., 16., 0.]),
+    );
+    let at = |p| bounce::luxel_at(o, x, y, 8, 4, Vec3(p));
+    assert_eq!(at([100., 0., 1.]), Some((0, 0)));
+    assert_eq!(at([100. + 16. * 3., 16. * 2., 0.]), Some((3, 2)));
+    assert_eq!(at([100. + 16. * 3.4, 16. * 1.6, 0.]), Some((3, 2)));
+    // outside the rectangle: the nearest edge luxel
+    assert_eq!(at([0., -100., 0.]), Some((0, 0)));
+    assert_eq!(at([1000., 1000., 0.]), Some((7, 3)));
+    // skewed axes
+    let skew = Vec3([16., 0., 8.]);
+    let p = o + skew * 5. + Vec3([0., 0., 16.]) * 2.;
+    assert_eq!(
+        bounce::luxel_at(o, skew, Vec3([0., 0., 16.]), 8, 4, p),
+        Some((5, 2))
+    );
+    assert_eq!(bounce::luxel_at(o, x, x, 8, 4, o), None);
+    assert_eq!(bounce::luxel_at(o, x, y, 0, 4, o), None);
+}
+
+#[test]
+fn bounce_emits_light_above_ambient() {
+    let e = bounce::emitted(Vec3([100., 20., 5.]), Vec3([10., 10., 10.]));
+    assert_eq!(e.0, [90., 10., 0.]);
+}
+
+/// `-bounce` only ever adds light, and does add some on a lit room.
+#[test]
+fn bounce_brightens_the_lightmaps() {
+    let Some(f) = Fixture::new("rq3dm1", "bounce") else {
+        return;
+    };
+    f.c(&["-vis"], "input.bsp");
+    f.copy("input.bsp", "plain.bsp");
+    f.copy("input.bsp", "bounce.bsp");
+    f.rust(main, &[], "plain.bsp");
+    f.rust(main, &["-bounce", "2"], "bounce.bsp");
+    let plain = f.read("plain.bsp");
+    let lit = f.read("bounce.bsp");
+    assert_eq!(plain.lightmaps.len(), lit.lightmaps.len());
+    let (mut brighter, mut darker) = (0, 0);
+    for (a, b) in plain
+        .lightmaps
+        .chunks_exact(3)
+        .zip(lit.lightmaps.chunks_exact(3))
+    {
+        let sum = |c: &[u8]| c.iter().map(|&v| u32::from(v)).sum::<u32>();
+        brighter += u32::from(sum(b) > sum(a) + 3);
+        // ColorToBytes scales an overbright luxel by its largest channel,
+        // so a tinted bounce may lower the others; the largest never drops
+        // (but for truncation: 255 * c / c can come out as 254.99)
+        let max = |c: &[u8]| u16::from(*c.iter().max().unwrap());
+        darker += u32::from(max(b) + 1 < max(a));
+    }
+    eprintln!("bounce: {brighter} luxels brighter, {darker} darker");
+    assert!(brighter > 1000, "{brighter}");
+    assert_eq!(darker, 0);
+    assert!(plain.light_grid == lit.light_grid);
 }

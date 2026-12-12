@@ -45,3 +45,6 @@ seta r_picmip 0
 - **Ambient occlusion (`q3map -light -dirty`).** Darkens inner corners,
   the feet of walls and narrow gaps in the lightmaps. See
   [tools/map/README.md](tools/map/README.md).
+- **Bounced light (`q3map -light -bounce N`).** Light reflected off walls
+  and the ground fills shadows with soft, tinted light. See the same
+  README.

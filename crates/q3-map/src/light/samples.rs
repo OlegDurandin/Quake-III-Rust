@@ -1,7 +1,7 @@
 use super::*;
 use crate::bsp::mesh::{subdivide_mesh_quads, transpose_mesh};
 /// `ColorToBytes`.
-fn color_bytes(mut c: Vec3) -> [u8; 3] {
+pub(super) fn color_bytes(mut c: Vec3) -> [u8; 3] {
     let max = c[0].max(c[1]).max(c[2]);
     if max > 255. {
         c *= 255. / max
@@ -153,7 +153,9 @@ impl Context<'_> {
             .collect()
     }
     /// `TraceLtm`. Scratch samples are x-major, including in-place wide filtering.
-    pub fn trace_ltm(&self, i: usize) -> Result<(Vec<[u8; 3]>, Vec<u8>)> {
+    /// Returns the vertex colours and the luxels, row-major and still in
+    /// floating point (`light_world` encodes them, after any `-bounce`).
+    pub fn trace_ltm(&self, i: usize) -> Result<(Vec<[u8; 3]>, Vec<Vec3>)> {
         let s = &self.b.surfaces[i];
         let si = &self.materials[s.shader_num as usize].info;
         let mut w = Work::default();
@@ -326,16 +328,10 @@ impl Context<'_> {
                 }
             }
         }
-        let mut out = Vec::with_capacity(width * height * 3);
+        let mut out = Vec::with_capacity(width * height);
         for y in 0..height {
             for x in 0..width {
-                out.extend(
-                    if self.o.border && (x == 0 || y == 0 || x + 1 == width || y + 1 == height) {
-                        [255, 0, 0]
-                    } else {
-                        color_bytes(pixels[x * sh + y])
-                    },
-                )
+                out.push(pixels[x * sh + y])
             }
         }
         Ok((colors, out))
