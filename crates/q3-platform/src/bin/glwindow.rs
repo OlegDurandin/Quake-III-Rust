@@ -56,6 +56,7 @@ impl Smoke {
             high_dpi: true,
             samples: 0,
             fbo: false,
+            supersample: 1,
         };
         let Some(info) = self.window.set_mode(mode) else {
             eprintln!("set_mode failed");

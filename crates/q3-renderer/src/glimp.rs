@@ -29,6 +29,11 @@ pub struct VideoMode {
     /// buffer and present it through a shader. The samples then go to
     /// that buffer, not the window.
     pub fbo: bool,
+    /// `r_supersample` (our extension, with `fbo`): the scene buffer is
+    /// this many times the drawable in each direction (1 = off, 2 = 4
+    /// samples per pixel), averaged down by the present pass. `glConfig`
+    /// gets the scene buffer's size.
+    pub supersample: i32,
 }
 
 /// How [`GlWindow::present`] turns the floating-point frame into the

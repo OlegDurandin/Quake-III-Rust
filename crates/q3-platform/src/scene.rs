@@ -447,6 +447,18 @@ impl SceneTarget {
     }
 }
 
+impl SceneTarget {
+    /// `r_supersample`: after [`SceneTarget::present`], point
+    /// `glReadPixels` at the full-size scene (the next frame's
+    /// [`SceneTarget::begin`] binds both targets again).
+    pub(crate) fn read_from_scene(&mut self) {
+        if let Some(v) = self.view {
+            // SAFETY: current context; `v.fbo` is the resolved buffer
+            unsafe { (self.fns.bind_framebuffer)(GL_READ_FRAMEBUFFER, v.fbo) };
+        }
+    }
+}
+
 impl Drop for SceneTarget {
     fn drop(&mut self) {
         self.release();

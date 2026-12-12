@@ -23,8 +23,9 @@ cvars turn the improvements on.
 | `r_ssao_radius` | `24` | How far the occlusion reaches, in world units. |
 | `r_ssao_intensity` | `1.5` | Strength of the occlusion. |
 | `r_fbo` | `0` | Our own, named as in Quake3e: the frame is drawn into an off-screen half-float buffer and presented through a shader, instead of straight into the 8-bit window. Light above white survives until the present pass, which applies overbright, gamma and `r_tonemap` to it. `r_ssao` and `r_bloom` read the buffer directly. The multisampling of `r_ext_multisample` goes to this buffer. Latched. Needs GLSL 1.20 and framebuffer objects; without them the game draws to the window as usual. |
+| `r_supersample` | `1` | Our own; works only with `r_fbo 1`. `2` draws the frame at twice the window's width and height, and the present pass averages each 2x2 block down to one pixel. This smooths what multisampling cannot: texture shimmer and alpha-tested edges such as grates and foliage. The game sees the larger size, so `glConfig` and screenshots use it too, and screenshots come out at double size. The console font is drawn in pixels, so it looks half as large. Latched. |
 
-The first four and `r_fbo` are latched and archived. The game applies
+The first four, `r_fbo` and `r_supersample` are latched and archived. The game applies
 them after `vid_restart`. Without `r_fbo` the window's multisample count
 changes only after the game restarts, because the window and its GL
 context survive a `vid_restart`; with `r_fbo` it changes at
@@ -47,7 +48,8 @@ Cost on an Apple Silicon Mac, `timedemo` of `demo four` at `r_mode 4`
 with 4x multisampling, the median of three runs: about 710 fps without
 `r_fbo`, with or without `r_ssao` and `r_bloom`, and about 510 fps with
 `r_fbo 1`, again with or without them. The scene buffer costs about
-0.6 ms a frame.
+0.6 ms a frame. `r_supersample 2` on top of that, which draws at
+3200x2400, runs at about 175 fps.
 
 ## Fixes
 

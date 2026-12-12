@@ -89,6 +89,9 @@ pub struct PlatformWindow {
     ssao: Option<Option<crate::ssao::SsaoPass>>,
     /// `r_fbo`: the scene buffer of the current context and mode.
     scene: Option<crate::scene::SceneTarget>,
+    /// `r_supersample`: the scene buffer's size over the drawable's, in
+    /// each direction (1 without a scene buffer).
+    supersample: i32,
     /// Its settings, kept across mode changes.
     present_params: PresentParams,
     /// The frame went through [`GlWindow::present`]: no gamma pass at the
@@ -121,7 +124,7 @@ impl PlatformWindow {
     }
 
     pub fn with_backend(window: SharedWindow, backend: GlBackend) -> Self {
-        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None, bloom: None, ssao: None, scene: None, present_params: PresentParams::default(), presented: false, draw_to_back: true, high_dpi: true }
+        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None, bloom: None, ssao: None, scene: None, supersample: 1, present_params: PresentParams::default(), presented: false, draw_to_back: true, high_dpi: true }
     }
 
     /// The window shared with the input code.
@@ -195,9 +198,10 @@ impl PlatformWindow {
             .current_monitor()
             .and_then(|m| m.refresh_rate_millihertz())
             .map_or(0, |mhz| ((mhz + 500) / 1000) as i32);
+        let ss = self.supersample as u32;
         Some(ContextInfo {
-            width: size.width as i32,
-            height: size.height as i32,
+            width: (size.width * ss) as i32,
+            height: (size.height * ss) as i32,
             color_bits,
             depth_bits,
             stencil_bits,
@@ -222,6 +226,13 @@ fn apply_mode(window: &Window, mode: &VideoMode) {
 }
 
 impl PlatformWindow {
+    /// The size the frame is drawn at: the drawable's, times
+    /// `r_supersample`.
+    fn scene_size(&self) -> (i32, i32) {
+        let (w, h) = self.drawable_size();
+        (w * self.supersample, h * self.supersample)
+    }
+
     /// `r_fbo`: (re)makes the scene buffer for `mode` in the current
     /// context. The post passes are made again too, as what they read
     /// changes with it.
@@ -229,6 +240,7 @@ impl PlatformWindow {
         self.bloom = None;
         self.ssao = None;
         self.scene = None;
+        self.supersample = 1;
         self.presented = false;
         let Some(ctx) = &self.ctx else { return };
         if mode.fbo {
@@ -236,7 +248,12 @@ impl PlatformWindow {
             match &mut self.scene {
                 Some(s) => {
                     s.set_params(self.present_params);
-                    com_printf!("...using a floating-point scene buffer ({} samples)\n", mode.samples.max(0));
+                    self.supersample = mode.supersample.clamp(1, 2);
+                    com_printf!(
+                        "...using a floating-point scene buffer ({} samples, {}x size)\n",
+                        mode.samples.max(0),
+                        self.supersample
+                    );
                 }
                 None => com_printf!("WARNING: r_fbo needs GLSL 1.20 and framebuffer objects\n"),
             }
@@ -286,7 +303,8 @@ impl GlWindow for PlatformWindow {
         }
         self.setup_scene(&mode);
         let info = self.context_info()?;
-        self.size = (info.width as u32, info.height as u32);
+        let (w, h) = self.drawable_size();
+        self.size = (w as u32, h as u32);
         if let Some(w) = self.window.get() {
             w.focus_window();
         }
@@ -312,16 +330,24 @@ impl GlWindow for PlatformWindow {
 
     fn set_draw_buffer(&mut self, buffer: u32) -> bool {
         self.draw_to_back = buffer == q3_renderer::qgl::GL_BACK;
-        let (w, h) = self.drawable_size();
+        let (w, h) = self.scene_size();
         self.scene.as_mut().is_some_and(|s| s.begin(w, h))
     }
 
     fn present(&mut self) -> bool {
         let (w, h) = self.drawable_size();
+        let ss = self.supersample;
         let Some(scene) = self.scene.as_mut().filter(|s| s.active()) else { return false };
         scene.present(w, h);
         self.presented = true;
-        true
+        if ss == 1 {
+            return true;
+        }
+        // r_supersample: the back buffer is smaller than glConfig says, so
+        // reads (screenshots) come from the scene buffer, before the
+        // present pass's gamma
+        scene.read_from_scene();
+        false
     }
 
     fn set_present(&mut self, params: PresentParams) {
@@ -356,7 +382,7 @@ impl GlWindow for PlatformWindow {
     /// `r_ssao` (our extension, see [`crate::ssao`]).
     fn ssao(&mut self, viewport: [i32; 4], projection: &[f32; 16], radius: f32, intensity: f32, show: bool) {
         let view = self.scene.as_mut().and_then(|s| s.resolve());
-        let size = view.map_or_else(|| self.drawable_size(), |v| v.size);
+        let size = view.map_or_else(|| self.scene_size(), |v| v.size);
         let Some(ctx) = &self.ctx else { return };
         let pass = self.ssao.get_or_insert_with(|| {
             let pass = crate::ssao::SsaoPass::new(&|name| ctx.get_proc_address(name));

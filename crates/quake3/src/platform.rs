@@ -111,6 +111,7 @@ impl ClientPlatform {
             // the null renderer draws nothing worth antialiasing
             samples: 0,
             fbo: false,
+            supersample: 1,
         };
         let Some(info) = window.set_mode(mode) else {
             com_printf!("WARNING: could not open the window\n");

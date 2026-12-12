@@ -366,6 +366,7 @@ impl TrRenderer {
                 high_dpi,
                 samples: self.cvars.r_ext_multisample.integer().clamp(0, 8),
                 fbo: self.cvars.r_fbo.integer() != 0,
+                supersample: self.cvars.r_supersample.integer().clamp(1, 2),
             };
             if let Some(ctx) = self.window.set_mode(vm) {
                 started = Some((m, ctx, aspect));

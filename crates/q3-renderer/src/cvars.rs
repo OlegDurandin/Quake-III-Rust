@@ -72,6 +72,9 @@ pub struct RendererCvars {
     /// Our extension, named as in Quake3e: draw into a floating-point
     /// scene buffer and present it through a shader (latched).
     pub r_fbo: CvarRef,
+    /// Our extension: with `r_fbo`, draw at 2x the window's size in each
+    /// direction and average down (latched).
+    pub r_supersample: CvarRef,
     pub r_ssao_radius: CvarRef,
     pub r_ssao_intensity: CvarRef,
     pub r_ignore_gl_errors: CvarRef,
@@ -161,6 +164,7 @@ impl RendererCvars {
             r_bloom_intensity: cv.get("r_bloom_intensity", "0.5", ARCHIVE),
             r_ssao: cv.get("r_ssao", "0", ARCHIVE),
             r_fbo: cv.get("r_fbo", "0", al),
+            r_supersample: cv.get("r_supersample", "1", al),
             r_ssao_radius: cv.get("r_ssao_radius", "24", ARCHIVE),
             r_ssao_intensity: cv.get("r_ssao_intensity", "1.5", ARCHIVE),
             r_picmip: cv.get("r_picmip", "1", al),
