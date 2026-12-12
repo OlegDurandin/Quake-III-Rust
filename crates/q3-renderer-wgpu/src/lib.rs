@@ -21,6 +21,9 @@
 //!   (`RB_ShadowTessEnd`, `RB_ShadowFinish`).
 //! - [`flares`]: the depth test and projection of `RB_RenderFlares`.
 //! - [`frame`]: the recording of a frame the two share.
+//! - [`lighting`], [`normalmap`]: the modern lighting (our extension, off
+//!   by default): per-pixel dlights, generated normal maps, the static
+//!   bump and specular, drawn by `shaders/lit.wgsl`.
 //! - [`targets`]: the offscreen scene targets.
 //! - [`post`]: post-processing and the present pass.
 //!
@@ -30,6 +33,8 @@ pub mod backend;
 pub mod device;
 pub mod flares;
 pub mod frame;
+pub mod lighting;
+pub mod normalmap;
 pub mod pipelines;
 pub mod post;
 pub mod shadows;

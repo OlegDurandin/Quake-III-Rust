@@ -1050,6 +1050,8 @@ impl Backend for WgpuBackend {
         c.device_supports_gamma = 1;
         com_printf!("...using {} ({:?})\n", info.name, info.backend);
 
+        // our extension: the modern lighting's cvars (latched ones apply here)
+        crate::lighting::register(&mut com.cvars);
         let offset = PolygonOffset { factor: tr.cvars.r_offset_factor.value(), units: tr.cvars.r_offset_units.value() };
         self.pipelines = Some(PipelineCache::new(&gpu.device, offset));
         self.gpu = Some(gpu);

@@ -148,6 +148,26 @@ picture then matches GL's in that mode.
 Not drawn yet by the wgpu renderer: the debugging views `r_showImages`,
 `r_shownormals` and `r_measureOverdraw`.
 
+### Modern lighting (wgpu)
+
+Our extension, wgpu only, every part off by default (then the picture is
+retail's, checked with `tools/parity`). All the cvars are archived.
+
+| Cvar | Default | Effect |
+|---|---|---|
+| `r_dlightMode` | `0` | `1`: per-pixel dynamic lights. Instead of retail's projected falloff texture, which adds light in proportion to what is already on screen (so a rocket barely shows on a dark wall), each dlight is added per pixel: a sphere of the light's radius with a smooth `(1 - (d/r)²)²` falloff, `N·L` with the surface normal (or the normal map), times the texture's colour (additive lights, as in retail, without it). World surfaces take every light that reaches them, which also removes retail's hard cut-offs where a surface spans BSP leaves. Models keep retail's per-vertex lighting. |
+| `r_normalMapping` | `0` | `1` (after `vid_restart`): normal maps generated at load from the brightness of each world and model texture (Sobel filter, mipmapped). Not for lightmaps, 2D art, fonts, skies, sprites or environment maps. Texture memory roughly doubles. On its own it changes nothing; the cvars below use it. |
+| `r_normalMapStrength` | `1` | Height of the generated bumps (after `vid_restart`). |
+| `r_deluxeLight` | `0` | `1` with `r_normalMapping`: bumps under the static light. Lightmaps have no direction, so one is taken per vertex from the light grid, and the lightmapped colour is scaled by the bumped over the flat shading (0.5 to 1.5): a flat texture looks exactly as before. |
+| `r_specular` | `0` | `1`: Blinn-Phong highlights on opaque lightmapped world surfaces (light-grid direction, lightmap colour), on per-pixel dlights and on models (their light direction). Gloss follows the texture's brightness. |
+| `r_specularScale` | `0.25` | Strength of the highlights. |
+
+The tangent frame comes from screen-space derivatives in the fragment
+shader, so no per-vertex tangents are stored. Cost (as above, `demo
+four`, two runs each): defaults about 800 fps, `r_dlightMode 1` 780,
+`r_normalMapping 1` 790, with `r_deluxeLight 1` 750, `r_specular 1`
+680 to 750, everything on 715 to 740.
+
 ## Fixes
 
 - **Multisampling on macOS.** The macOS window (NSOpenGL) did not ask

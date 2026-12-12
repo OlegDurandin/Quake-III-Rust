@@ -11,15 +11,32 @@
 //!
 //! The sky iterator is in [`crate::sky`], the stencil shadow volumes in
 //! [`crate::shadows`].
+//!
+//! Our extension, the modern lighting of [`crate::lighting`] (all off by
+//! default, and then nothing here differs from retail):
+//!
+//! - `r_dlightMode 1` replaces `ProjectDlightTexture` with
+//!   [`WgpuTessSink::per_pixel_dlights`]: per affecting dlight, the
+//!   triangles inside its sphere's box are drawn again by the lit
+//!   pipeline, added under `GLS_DEPTHFUNC_EQUAL` as retail's pass is, on
+//!   the same surfaces (`tess_needs_dlights`, not `SURF_NODLIGHT` or sky).
+//!   The albedo is the first non-lightmap texture of the shader
+//!   ([`albedo_stage`]) with that stage's texture coordinates.
+//! - `r_deluxeLight` / `r_specular` add [`WgpuTessSink::static_pass`]
+//!   right after each opaque lightmap-times-diffuse draw (the collapsed
+//!   multitexture stage of `DrawMultitextured`, or the lightmapped
+//!   multitexture iterator), with a light-grid direction per vertex.
+//! - `r_specular` adds [`WgpuTessSink::model_specular`] right after each
+//!   opaque `rgbGen lightingDiffuse` stage of an entity.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use q3_common::drop_error;
 use q3_common::error::Q3Result;
-use q3_renderer::qgl::GL_REPLACE;
+use q3_renderer::qgl::{GL_MODULATE, GL_REPLACE};
 use q3_renderer::{
-    CullType, FUNCTABLE_SIZE, FUNCTABLE_SIZE2, FogPass, GLS_DEFAULT, GLS_DEPTHFUNC_EQUAL, GLS_DEPTHMASK_TRUE, GLS_DSTBLEND_ONE,
+    ColorGen, CullType, EntityRef, FUNCTABLE_SIZE, FUNCTABLE_SIZE2, FogPass, GLS_DSTBLEND_BITS, GLS_SRCBLEND_BITS, GLS_DEFAULT, GLS_DEPTHFUNC_EQUAL, GLS_DEPTHMASK_TRUE, GLS_DSTBLEND_ONE,
     GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, GLS_POLYMODE_LINE, GLS_SRCBLEND_DST_COLOR, GLS_SRCBLEND_ONE, GLS_SRCBLEND_SRC_ALPHA, ImageIndex,
     SHADER_MAX_INDEXES, StageIterator, TessSink, TrRenderer, sort,
 };
@@ -28,7 +45,10 @@ use q3_shared::math::Vec3;
 use q3_shared::surfaceflags::{SURF_NODLIGHT, SURF_SKY};
 
 use crate::frame::{Frame, TexBinding};
-use crate::pipelines::{PipelineKey, SamplerKey, StageVertex, TexEnv, validate_blend_bits};
+use crate::lighting::{self, LightingSettings};
+use crate::normalmap::wants_normal_map;
+use crate::pipelines::{LitKey, LitPass, LitVertex, PipelineKey, SamplerKey, StageVertex, TexEnv, validate_blend_bits};
+use crate::textures::NORMAL_MAP_BIT;
 
 /// `GLHW_PERMEDIA2` of `glHardwareType_t`.
 const GLHW_PERMEDIA2: i32 = 4;
@@ -43,6 +63,11 @@ pub struct WgpuTessSink {
     dlight_colors: Vec<[u8; 4]>,
     dlight_clip_bits: Vec<u8>,
     dlight_hit_indexes: Vec<u32>,
+    /// The lighting settings of the batch (our extension).
+    lit: LightingSettings,
+    /// Lit pass scratch: its vertexes and the light grid per vertex.
+    lit_vertices: Vec<LitVertex>,
+    grid: Vec<([f32; 3], f32)>,
 }
 
 /// Where a stage's vertex attributes come from.
@@ -186,10 +211,94 @@ fn tess_fog_color(tr: &TrRenderer) -> [u8; 4] {
     tr.tr.world.as_deref().and_then(|w| w.fogs.get(tr.tess.fog_num as usize)).map(|f| f.color_int.to_le_bytes()).unwrap_or([0; 4])
 }
 
+/// Appends lit vertexes (our extension) as pairs of [`StageVertex`]
+/// slots from an even slot; returns their base vertex in 64-byte units
+/// (see the lit passes in [`crate::pipelines`]).
+fn push_lit_vertices(frame: &mut Frame, verts: &[LitVertex]) -> i32 {
+    if frame.vertices.len() % 2 == 1 {
+        frame.vertices.push(StageVertex::default());
+    }
+    let base = frame.vertices.len() / 2;
+    frame.vertices.extend_from_slice(bytemuck::cast_slice::<LitVertex, StageVertex>(verts));
+    base as i32
+}
+
+/// A normal as `Snorm8x4`.
+fn snorm_normal(n: [f32; 4]) -> [i8; 4] {
+    let s = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
+    [s(n[0]), s(n[1]), s(n[2]), 0]
+}
+
+/// The stage and bundle of the shader's albedo for the per-pixel dlights:
+/// the first texture that is not a lightmap or an environment map (the
+/// diffuse of a collapsed lightmap stage is bundle 0, as
+/// `CollapseMultitexture` puts the lightmap in bundle 1).
+fn albedo_stage(tr: &TrRenderer) -> Option<(usize, usize)> {
+    let sh = &tr.tr.shaders[tr.tess.shader];
+    for (s, st) in sh.stages.iter().enumerate() {
+        for (b, bd) in st.bundle.iter().enumerate().take(2) {
+            if bd.image[0].is_some() && !bd.is_lightmap && !bd.vertex_lightmap && bd.tc_gen != q3_renderer::TexCoordGen::EnvironmentMapped {
+                return Some((s, b));
+            }
+        }
+    }
+    None
+}
+
+/// The normal map of `tex` (same sampler) when `r_normalMapping` made one
+/// for its image.
+fn normal_binding(tr: &TrRenderer, lit: &LightingSettings, tex: TexBinding) -> Option<TexBinding> {
+    if !lit.normal_mapping {
+        return None;
+    }
+    let img = tr.tr.images.get(tex.image)?;
+    wants_normal_map(img).then_some(TexBinding { image: tex.image | NORMAL_MAP_BIT, sampler: tex.sampler })
+}
+
+/// The [`LitKey`] of a pass.
+fn lit_key(lit: &LightingSettings, pass: LitPass, normal_map: bool) -> LitKey {
+    LitKey {
+        pass,
+        normal_map,
+        specular: lit.specular,
+        deluxe: lit.deluxe && pass == LitPass::Static,
+        specular_scale: (lit.specular_scale * 1000.0).round() as u16,
+    }
+}
+
+/// True for stage state without blending.
+fn opaque_stage(state_bits: u32) -> bool {
+    state_bits & (GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS) == 0
+}
+
+/// Whether stage `stage` (just drawn) gets the static pass: an opaque
+/// lightmap-times-diffuse stage of an opaque shader.
+fn wants_static_pass(tr: &TrRenderer, lit: &LightingSettings, stage: usize, env: u32) -> bool {
+    let sh = &tr.tr.shaders[tr.tess.shader];
+    let st = &sh.stages[stage];
+    lit.static_pass()
+        && tr.cvars.r_lightmap.integer() == 0
+        && env == GL_MODULATE
+        && sh.sort <= sort::SS_OPAQUE
+        && opaque_stage(st.state_bits)
+        && st.bundle[1].is_lightmap
+        && st.bundle[1].image[0].is_some()
+        && !st.bundle[0].is_lightmap
+}
+
 impl WgpuTessSink {
     /// A sink recording into `frame`.
     pub fn new(frame: Rc<RefCell<Frame>>) -> WgpuTessSink {
-        WgpuTessSink { frame, dlight_tex_coords: Vec::new(), dlight_colors: Vec::new(), dlight_clip_bits: Vec::new(), dlight_hit_indexes: Vec::new() }
+        WgpuTessSink {
+            frame,
+            dlight_tex_coords: Vec::new(),
+            dlight_colors: Vec::new(),
+            dlight_clip_bits: Vec::new(),
+            dlight_hit_indexes: Vec::new(),
+            lit: LightingSettings::default(),
+            lit_vertices: Vec::new(),
+            grid: Vec::new(),
+        }
     }
 
     /// `RB_IterateStagesGeneric`.
@@ -220,6 +329,9 @@ impl WgpuTessSink {
                 let t1 = bind_animated_image(tr, frame, stage, 1);
                 let k = key(tr, frame, state_bits, cull, polygon_offset, tex_env);
                 frame.draw(k, t0, Some(t1), indices, base);
+                if wants_static_pass(tr, &self.lit, stage, env) {
+                    self.static_pass(tr, frame, t0, t1, true, cull, polygon_offset);
+                }
             } else {
                 let cv = &tr.cvars;
                 let t0 = if vertex_lightmap
@@ -232,6 +344,15 @@ impl WgpuTessSink {
                 };
                 let k = key(tr, frame, state_bits, cull, polygon_offset, TexEnv::None);
                 frame.draw(k, t0, None, indices, base);
+                let st = &tr.tr.shaders[tr.tess.shader].stages[stage];
+                if self.lit.specular
+                    && st.rgb_gen == ColorGen::LightingDiffuse
+                    && opaque_stage(state_bits)
+                    && tr.tr.shaders[tr.tess.shader].sort <= sort::SS_OPAQUE
+                    && matches!(tr.back_end.current_entity, EntityRef::Scene(_))
+                {
+                    self.model_specular(tr, frame, t0, cull, polygon_offset);
+                }
             }
             // allow skipping out to show just lightmaps during development
             if r_lightmap && (is_lightmap || vertex_lightmap) {
@@ -357,6 +478,196 @@ impl WgpuTessSink {
         Ok(())
     }
 
+    /// `r_dlightMode 1` (our extension, in place of
+    /// `ProjectDlightTexture`): per affecting dlight, the triangles that
+    /// may be inside its sphere drawn again by the lit pipeline, which adds
+    /// the light's colour times [`dlight_falloff`], `N·L` and the albedo
+    /// (not for additive dlights) under `GLS_DEPTHFUNC_EQUAL`.
+    ///
+    /// World batches take every dlight of the view, not only their
+    /// `dlightBits`: the front end marks a world surface with the dlights
+    /// of the first BSP leaf it is found in (`R_RecursiveWorldNode`,
+    /// `R_AddWorldSurface`; ioq3 alike), so a surface spanning leaves can
+    /// miss a light that reaches it. Retail's projected light rarely shows
+    /// it (it reaches about half the radius across a surface); the full
+    /// sphere here showed hard cut-offs at surface edges. The per-vertex
+    /// box test below culls the triangles instead.
+    ///
+    /// The colour of non-additive dlights is scaled by `tr.identityLight`,
+    /// so that a full light shows the albedo at its displayed brightness
+    /// after the overbright shift, as a full-bright lightmap does.
+    ///
+    /// [`dlight_falloff`]: crate::lighting::dlight_falloff
+    pub(crate) fn per_pixel_dlights(&mut self, tr: &mut TrRenderer, frame: &mut Frame, polygon_offset: bool) {
+        let num_dlights = tr.back_end.refdef.num_dlights;
+        if num_dlights == 0 {
+            return;
+        }
+        let nv = tr.tess.num_vertexes;
+        self.dlight_clip_bits.resize(nv.max(self.dlight_clip_bits.len()), 0);
+        let cull = tr.tr.shaders[tr.tess.shader].cull_type;
+        let (albedo, tc_bundle) = match albedo_stage(tr) {
+            Some((s, b)) => {
+                tr.compute_tex_coords(s);
+                (bind_animated_image(tr, frame, s, b), Some(b))
+            }
+            None => (bind(tr, frame, tr.tr.white_image), None),
+        };
+        let lit = self.lit;
+        let normal = normal_binding(tr, &lit, albedo);
+        let lit_key = lit_key(&lit, LitPass::Dlight, normal.is_some());
+        let scale = tr.tr.identity_light;
+        let view = tr.back_end.ori.view_origin;
+
+        let mask = if tr.back_end.current_entity == EntityRef::World { -1 } else { tr.tess.dlight_bits };
+        for l in 0..num_dlights {
+            if mask & (1 << l) == 0 {
+                continue; // this surface definitely doesn't have any of this light
+            }
+            let Some(&dl) = tr.back_end_data.dlights.get(tr.back_end.refdef.first_dlight + l) else { break };
+            let (o, r) = (dl.transformed, dl.radius);
+            for i in 0..nv {
+                let p = tr.tess.xyz[i];
+                let mut clip = 0u8;
+                for a in 0..3 {
+                    if p[a] < o[a] - r {
+                        clip |= 1 << (2 * a);
+                    } else if p[a] > o[a] + r {
+                        clip |= 2 << (2 * a);
+                    }
+                }
+                self.dlight_clip_bits[i] = clip;
+            }
+            tr.back_end.pc.c_dlight_vertexes += nv as i32;
+
+            // the triangles that may be lit
+            self.dlight_hit_indexes.clear();
+            let ni = tr.tess.num_indexes.min(SHADER_MAX_INDEXES);
+            let bits = |x: u32| self.dlight_clip_bits.get(x as usize).copied().unwrap_or(63);
+            for tri in tr.tess.indexes[..ni].chunks_exact(3) {
+                if bits(tri[0]) & bits(tri[1]) & bits(tri[2]) != 0 {
+                    continue;
+                }
+                self.dlight_hit_indexes.extend_from_slice(tri);
+            }
+            if self.dlight_hit_indexes.is_empty() {
+                continue;
+            }
+
+            let c = |v: f32| (v * if dl.additive { 255.0 } else { 255.0 * scale }).clamp(0.0, 255.0) as u8;
+            let color = [c(dl.color[0]), c(dl.color[1]), c(dl.color[2]), if dl.additive { 255 } else { 0 }];
+            let t = &*tr.tess;
+            self.lit_vertices.clear();
+            self.lit_vertices.extend((0..nv).map(|i| {
+                let p = t.xyz[i];
+                LitVertex {
+                    position: [p[0], p[1], p[2]],
+                    tc0: tc_bundle.map_or([0.0; 2], |b| t.svars.texcoords[b][i]),
+                    tc1: [0.0; 2],
+                    normal: snorm_normal(t.normal[i]),
+                    light: [o[0] - p[0], o[1] - p[1], o[2] - p[2]],
+                    light_param: r,
+                    color,
+                    view: [view[0], view[1], view[2]],
+                }
+            }));
+            let base = push_lit_vertices(frame, &self.lit_vertices);
+            let indices = frame.push_indices(&self.dlight_hit_indexes);
+            let k = key(tr, frame, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL, cull, polygon_offset, TexEnv::None).with_lit(lit_key);
+            frame.draw(k, albedo, normal, indices, base);
+            let n = self.dlight_hit_indexes.len() as i32;
+            tr.back_end.pc.c_total_indexes += n;
+            tr.back_end.pc.c_dlight_indexes += n;
+        }
+    }
+
+    /// The static pass (our extension: `r_deluxeLight`, `r_specular`)
+    /// after a lightmap-times-diffuse draw of `diffuse` and `lightmap`:
+    /// `dst * ratio + specular` under `GLS_DEPTHFUNC_EQUAL`, with the
+    /// light grid's direction and ambient fraction per vertex
+    /// (`R_LightForPoint` at the vertex in world space). `svars` takes the
+    /// texture coordinates from `tess.svars` (else `tess.texCoords`).
+    fn static_pass(&mut self, tr: &mut TrRenderer, frame: &mut Frame, diffuse: TexBinding, lightmap: TexBinding, svars: bool, cull: CullType, polygon_offset: bool) {
+        let nv = tr.tess.num_vertexes;
+        let ori = tr.back_end.ori;
+        self.grid.clear();
+        for i in 0..nv {
+            let p = tr.tess.xyz[i];
+            let world = ori.origin + ori.axis[0] * p[0] + ori.axis[1] * p[1] + ori.axis[2] * p[2];
+            let n = tr.tess.normal[i];
+            self.grid.push(match tr.r_light_for_point(world) {
+                Some((ambient, directed, dir)) => {
+                    let local = [dir.dot(ori.axis[0]), dir.dot(ori.axis[1]), dir.dot(ori.axis[2])];
+                    (local, lighting::ambient_fraction(ambient.0, directed.0))
+                }
+                // no light grid: all ambient, no bump
+                None => ([n[0], n[1], n[2]], 1.0),
+            });
+        }
+        let lit = self.lit;
+        let normal = normal_binding(tr, &lit, diffuse);
+        let lit_key = lit_key(&lit, LitPass::Static, normal.is_some());
+        let view = ori.view_origin;
+        let t = &*tr.tess;
+        let grid = &self.grid;
+        self.lit_vertices.clear();
+        self.lit_vertices.extend((0..nv).map(|i| {
+            let p = t.xyz[i];
+            let (tc0, tc1) = if svars { (t.svars.texcoords[0][i], t.svars.texcoords[1][i]) } else { (t.tex_coords[i][0], t.tex_coords[i][1]) };
+            LitVertex {
+                position: [p[0], p[1], p[2]],
+                tc0,
+                tc1,
+                normal: snorm_normal(t.normal[i]),
+                light: grid[i].0,
+                light_param: grid[i].1,
+                color: [0; 4],
+                view: [view[0], view[1], view[2]],
+            }
+        }));
+        let base = push_lit_vertices(frame, &self.lit_vertices);
+        let indices = batch_indices(tr, frame);
+        let k = key(tr, frame, GLS_DEPTHFUNC_EQUAL, cull, polygon_offset, TexEnv::None).with_lit(lit_key);
+        frame.draw(k, normal.unwrap_or(diffuse), Some(lightmap), indices, base);
+    }
+
+    /// The model specular (our extension: `r_specular`) after an opaque
+    /// `rgbGen lightingDiffuse` stage of `diffuse`: Blinn-Phong from the
+    /// entity's light direction (`R_SetupEntityLighting`'s `lightDir`,
+    /// local) coloured by its directed light, added under
+    /// `GLS_DEPTHFUNC_EQUAL`.
+    fn model_specular(&mut self, tr: &mut TrRenderer, frame: &mut Frame, diffuse: TexBinding, cull: CullType, polygon_offset: bool) {
+        let ent = *tr.entity(tr.back_end.current_entity);
+        let lit = self.lit;
+        let normal = normal_binding(tr, &lit, diffuse);
+        let lit_key = lit_key(&lit, LitPass::ModelSpecular, normal.is_some());
+        let d = ent.directed_light;
+        let c = |v: f32| v.clamp(0.0, 255.0) as u8;
+        let color = [c(d[0]), c(d[1]), c(d[2]), 255];
+        let light = [ent.light_dir[0], ent.light_dir[1], ent.light_dir[2]];
+        let view = tr.back_end.ori.view_origin;
+        let nv = tr.tess.num_vertexes;
+        let t = &*tr.tess;
+        self.lit_vertices.clear();
+        self.lit_vertices.extend((0..nv).map(|i| {
+            let p = t.xyz[i];
+            LitVertex {
+                position: [p[0], p[1], p[2]],
+                tc0: t.svars.texcoords[0][i],
+                tc1: [0.0; 2],
+                normal: snorm_normal(t.normal[i]),
+                light,
+                light_param: 0.0,
+                color,
+                view: [view[0], view[1], view[2]],
+            }
+        }));
+        let base = push_lit_vertices(frame, &self.lit_vertices);
+        let indices = batch_indices(tr, frame);
+        let k = key(tr, frame, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL, cull, polygon_offset, TexEnv::None).with_lit(lit_key);
+        frame.draw(k, normal.unwrap_or(diffuse), None, indices, base);
+    }
+
     /// `RB_FogPass`: blends a fog texture on top of everything else.
     fn fog_pass(&mut self, tr: &mut TrRenderer, frame: &mut Frame, polygon_offset: bool) {
         let color = tess_fog_color(tr);
@@ -381,7 +692,15 @@ impl WgpuTessSink {
     fn dlights_and_fog(&mut self, tr: &mut TrRenderer, frame: &mut Frame, polygon_offset: bool, check_surface_flags: bool) -> Q3Result<()> {
         // now do any dynamic lighting needed
         let flags_ok = !check_surface_flags || tr.tr.shaders[tr.tess.shader].surface_flags & (SURF_NODLIGHT | SURF_SKY) == 0;
-        if tess_needs_dlights(tr) && flags_ok {
+        if self.lit.per_pixel_dlights {
+            // our extension: the world's batches are tested against every
+            // dlight (see per_pixel_dlights)
+            let world = tr.back_end.current_entity == EntityRef::World && tr.back_end.refdef.num_dlights > 0;
+            let opaque = tr.tr.shaders[tr.tess.shader].sort <= sort::SS_OPAQUE;
+            if (tess_needs_dlights(tr) || (world && opaque)) && flags_ok {
+                self.per_pixel_dlights(tr, frame, polygon_offset);
+            }
+        } else if tess_needs_dlights(tr) && flags_ok {
             self.project_dlight_texture(tr, frame, polygon_offset)?;
         }
         // now do fog
@@ -424,6 +743,9 @@ impl WgpuTessSink {
         let base = push_stage_vertices(tr, frame, Source::TessTexCoordsWhite);
         let indices = batch_indices(tr, frame);
         frame.draw(k, t0, Some(t1), indices, base);
+        if wants_static_pass(tr, &self.lit, 0, GL_MODULATE) {
+            self.static_pass(tr, frame, t0, t1, false, cull, false);
+        }
         self.dlights_and_fog(tr, frame, false, false)
     }
 
@@ -457,6 +779,7 @@ impl TessSink for WgpuTessSink {
             return self.shadow_tess_end(tr, &mut frame);
         }
         frame.batch_indices = None;
+        self.lit = lighting::settings();
         let r = match tr.tess.current_stage_iterator {
             StageIterator::Generic => self.stage_iterator_generic(tr, &mut frame),
             StageIterator::Sky => self.stage_iterator_sky(tr, &mut frame),

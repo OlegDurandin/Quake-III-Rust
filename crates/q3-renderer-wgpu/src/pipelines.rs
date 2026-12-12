@@ -50,6 +50,14 @@
 //!   interleaving them per triangle could end on a different count. The
 //!   stencil reference is the render pass default, 0 (only
 //!   `NOTEQUAL 0` reads it).
+//! - **Lit passes** (our extension, [`crate::lighting`]): the per-pixel
+//!   dlights, the static bump/specular pass and the model specular are
+//!   pipelines of `shaders/lit.wgsl`, selected by [`LitKey`] in the key
+//!   (its flags are override constants too). They read [`LitVertex`]es,
+//!   64 bytes, which the sink writes into the same vertex buffer as pairs
+//!   of [`StageVertex`] slots starting at an even slot, so the buffer
+//!   bound once per pass serves both strides (`base_vertex` counts in
+//!   64-byte vertexes). The bind group layouts are the stage's.
 //! - **Clamping**: the fragment shader clamps to [0, 1] as each GL texture
 //!   stage does, but blending into an `Rgba16Float` target is not clamped
 //!   (an 8-bit GL framebuffer is), so additive stages can exceed 1; the
@@ -80,6 +88,9 @@ use wgpu::{BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunct
 
 /// WGSL source of the stage shader.
 pub const STAGE_WGSL: &str = include_str!("shaders/stage.wgsl");
+
+/// WGSL source of the lit passes (our extension).
+pub const LIT_WGSL: &str = include_str!("shaders/lit.wgsl");
 
 /// The `GLS_*` bits that select pipeline state; [`PipelineKey::new`]
 /// masks the rest away.
@@ -117,6 +128,82 @@ impl StageVertex {
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &STAGE_VERTEX_ATTRIBUTES,
     };
+}
+
+/// One vertex of a lit pass (our extension; `VsIn` of lit.wgsl). Every
+/// vector is in the entity's local space (`tess.xyz`'s).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct LitVertex {
+    pub position: [f32; 3],
+    /// The colour image's (or normal map's) texture coordinates.
+    pub tc0: [f32; 2],
+    /// The lightmap's (static pass).
+    pub tc1: [f32; 2],
+    /// `tess.normal`, `Snorm8x4`.
+    pub normal: [i8; 4],
+    /// Dlight: light origin minus position; static and model passes: the
+    /// unit direction towards the light.
+    pub light: [f32; 3],
+    /// Dlight: its radius; static: the light grid's ambient fraction.
+    pub light_param: f32,
+    /// Dlight: its colour, alpha 255 if additive; model: the directed
+    /// light. `Unorm8x4`.
+    pub color: [u8; 4],
+    /// The view origin (`or.viewOrigin`).
+    pub view: [f32; 3],
+}
+
+const LIT_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Snorm8x4, 4 => Float32x3, 5 => Float32, 6 => Unorm8x4, 7 => Float32x3
+];
+
+impl LitVertex {
+    /// The vertex buffer layout matching `VsIn` in lit.wgsl.
+    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<LitVertex>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &LIT_VERTEX_ATTRIBUTES,
+    };
+}
+
+/// Which lit pass a pipeline draws (our extension).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum LitPass {
+    /// A stage of stage.wgsl.
+    #[default]
+    None,
+    /// `r_dlightMode 1`: one dynamic light, added.
+    Dlight,
+    /// After a lightmap-times-diffuse stage: `dst * ratio + specular`
+    /// (`r_deluxeLight`, `r_specular`).
+    Static,
+    /// After a model's `rgbGen lightingDiffuse` stage: the specular, added.
+    ModelSpecular,
+}
+
+impl LitPass {
+    /// The `PASS` override value.
+    pub fn shader_value(self) -> u32 {
+        match self {
+            LitPass::None => 0,
+            LitPass::Dlight => 1,
+            LitPass::Static => 2,
+            LitPass::ModelSpecular => 3,
+        }
+    }
+}
+
+/// The lit part of a [`PipelineKey`] (our extension).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct LitKey {
+    pub pass: LitPass,
+    /// Texture unit 1 (dlight) or 0 (static, model) is the normal map.
+    pub normal_map: bool,
+    pub specular: bool,
+    pub deluxe: bool,
+    /// `r_specularScale` in thousandths.
+    pub specular_scale: u16,
 }
 
 /// Group 0 binding 0 (`DrawUniforms` in stage.wgsl), bound with a dynamic
@@ -435,6 +522,8 @@ pub struct PipelineKey {
     pub clip_plane: bool,
     /// The stencil test and colour mask of the stencil shadows.
     pub stencil: StencilMode,
+    /// A lit pass (our extension); [`LitPass::None`] for the stages.
+    pub lit: LitKey,
     pub color_format: wgpu::TextureFormat,
     pub sample_count: u32,
     pub depth_format: Option<wgpu::TextureFormat>,
@@ -449,6 +538,7 @@ impl PipelineKey {
             tex_env,
             clip_plane,
             stencil: StencilMode::None,
+            lit: LitKey::default(),
             color_format: targets.color,
             sample_count: targets.sample_count,
             depth_format: targets.depth,
@@ -458,6 +548,11 @@ impl PipelineKey {
     /// The key with stencil mode `stencil`.
     pub fn with_stencil(self, stencil: StencilMode) -> PipelineKey {
         PipelineKey { stencil, ..self }
+    }
+
+    /// The key of lit pass `lit`.
+    pub fn with_lit(self, lit: LitKey) -> PipelineKey {
+        PipelineKey { lit, ..self }
     }
 
     pub fn alpha_test(&self) -> AlphaTest {
@@ -471,6 +566,7 @@ impl PipelineKey {
 /// group 1 complete: bind any texture (e.g. `*white`) as texture1.
 pub struct PipelineCache {
     module: wgpu::ShaderModule,
+    lit_module: wgpu::ShaderModule,
     view_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -485,6 +581,7 @@ impl PipelineCache {
             label: Some("q3 stage"),
             source: wgpu::ShaderSource::Wgsl(STAGE_WGSL.into()),
         });
+        let lit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit"), source: wgpu::ShaderSource::Wgsl(LIT_WGSL.into()) });
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("q3 draw uniforms"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -524,7 +621,7 @@ impl PipelineCache {
             immediate_size: 0,
         });
         let line_mode = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
-        PipelineCache { module, view_layout, texture_layout, pipeline_layout, polygon_offset, line_mode, pipelines: HashMap::new() }
+        PipelineCache { module, lit_module, view_layout, texture_layout, pipeline_layout, polygon_offset, line_mode, pipelines: HashMap::new() }
     }
 
     /// Group 0 layout: [`DrawUniforms`] with a dynamic offset.
@@ -573,23 +670,45 @@ impl PipelineCache {
     }
 
     fn build(&self, device: &wgpu::Device, key: &PipelineKey) -> wgpu::RenderPipeline {
-        let constants = [
+        let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        let stage_constants = [
             ("TEX_ENV", key.tex_env.shader_value() as f64),
             ("ATEST", key.alpha_test().shader_value() as f64),
-            ("CLIP_PLANE", if key.clip_plane { 1.0 } else { 0.0 }),
+            ("CLIP_PLANE", flag(key.clip_plane)),
         ];
+        let l = key.lit;
+        let lit_constants = [
+            ("PASS", l.pass.shader_value() as f64),
+            ("NORMAL_MAP", flag(l.normal_map)),
+            ("SPECULAR", flag(l.specular)),
+            ("DELUXE", flag(l.deluxe)),
+            ("SPECULAR_SCALE", l.specular_scale as f64 / 1000.0),
+            ("CLIP_PLANE", flag(key.clip_plane)),
+        ];
+        let lit = l.pass != LitPass::None;
+        let (module, constants, layout): (_, &[(&str, f64)], _) =
+            if lit { (&self.lit_module, &lit_constants, LitVertex::LAYOUT) } else { (&self.module, &stage_constants, StageVertex::LAYOUT) };
+        // the static pass: rgb = src + dst * src.a, alpha kept
+        let blend = if l.pass == LitPass::Static {
+            Some(BlendState {
+                color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::SrcAlpha, operation: BlendOperation::Add },
+                alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+            })
+        } else {
+            blend_state(key.state_bits)
+        };
         let polygon_mode =
             if key.state_bits & GLS_POLYMODE_LINE != 0 && self.line_mode { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill };
         let offset = key.polygon_offset.then_some(self.polygon_offset);
-        let label = format!("q3 stage {:#010x} {:?} {:?} {:?}", key.state_bits, key.tex_env, key.cull, key.stencil);
+        let label = format!("q3 stage {:#010x} {:?} {:?} {:?} {:?}", key.state_bits, key.tex_env, key.cull, key.stencil, key.lit);
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&label),
             layout: Some(&self.pipeline_layout),
             vertex: wgpu::VertexState {
-                module: &self.module,
+                module,
                 entry_point: Some("vs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(StageVertex::LAYOUT)],
+                buffers: &[Some(layout)],
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -603,12 +722,12 @@ impl PipelineCache {
             depth_stencil: key.depth_format.map(|f| depth_stencil(key.state_bits, offset, key.stencil, f)),
             multisample: wgpu::MultisampleState { count: key.sample_count, mask: !0, alpha_to_coverage_enabled: false },
             fragment: Some(wgpu::FragmentState {
-                module: &self.module,
+                module,
                 entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+                compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
                 targets: &[Some(wgpu::ColorTargetState {
                     format: key.color_format,
-                    blend: blend_state(key.state_bits),
+                    blend,
                     write_mask: key.stencil.color_writes(),
                 })],
             }),
@@ -901,6 +1020,10 @@ mod tests {
         assert_eq!(StageVertex::LAYOUT.attributes[3].format, wgpu::VertexFormat::Unorm8x4);
         assert_eq!(DRAW_UNIFORMS_SIZE, 144);
         assert_eq!(draw_uniforms_stride(&wgpu::Limits::default()), 256);
+        // a lit vertex fills exactly two stage vertex slots
+        assert_eq!(std::mem::size_of::<LitVertex>(), 2 * std::mem::size_of::<StageVertex>());
+        let offs: Vec<u64> = LitVertex::LAYOUT.attributes.iter().map(|a| a.offset).collect();
+        assert_eq!(offs, [0, 12, 20, 28, 32, 44, 48, 52]);
     }
 
     #[test]
