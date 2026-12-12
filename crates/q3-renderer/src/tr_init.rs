@@ -364,6 +364,7 @@ impl TrRenderer {
                 depth_bits: self.cvars.r_depthbits.integer(),
                 stencil_bits: self.cvars.r_stencilbits.integer(),
                 high_dpi,
+                samples: self.cvars.r_ext_multisample.integer().clamp(0, 8),
             };
             if let Some(ctx) = self.window.set_mode(vm) {
                 started = Some((m, ctx, aspect));
@@ -487,6 +488,28 @@ impl TrRenderer {
         } else {
             com_printf!("...GL_EXT_texture_env_add not found\n");
         }
+
+        // GL_EXT_texture_filter_anisotropic (ioq3)
+        let mut max_anisotropy = 0;
+        if has_extension(extensions, "GL_EXT_texture_filter_anisotropic") {
+            if cv.r_ext_texture_filter_anisotropic.integer() != 0 {
+                // SAFETY: the context is current.
+                let max = unsafe { gl.get_integer(crate::qgl::GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT) };
+                if max <= 0 {
+                    com_printf!("...GL_EXT_texture_filter_anisotropic not properly supported!\n");
+                } else {
+                    com_printf!("...using GL_EXT_texture_filter_anisotropic (max: {})\n", max);
+                    max_anisotropy = max;
+                }
+            } else {
+                com_printf!("...ignoring GL_EXT_texture_filter_anisotropic\n");
+            }
+        } else {
+            com_printf!("...GL_EXT_texture_filter_anisotropic not found\n");
+        }
+        self.image_mod.max_anisotropy = max_anisotropy;
+        let cv = &self.cvars;
+        let c = &mut self.gl_config;
 
         let window = &self.window;
         let loader = |name: &str| window.get_proc_address(name);

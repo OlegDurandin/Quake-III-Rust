@@ -46,6 +46,8 @@ pub struct ImageModState {
     pub gl_filter_min: u32,
     /// `gl_filter_max`.
     pub gl_filter_max: u32,
+    /// ioq3 `maxAnisotropy` when `textureFilterAnisotropic` (0: off).
+    pub max_anisotropy: i32,
 }
 
 impl Default for ImageModState {
@@ -56,6 +58,7 @@ impl Default for ImageModState {
             intensity_table: [0; 256],
             gl_filter_min: GL_LINEAR_MIPMAP_NEAREST,
             gl_filter_max: GL_LINEAR,
+            max_anisotropy: 0,
         }
     }
 }
@@ -731,6 +734,11 @@ impl TrRenderer {
             } else {
                 (GL_LINEAR, GL_LINEAR)
             };
+            // ioq3: anisotropic filtering for mipmapped textures
+            if mipmap && self.image_mod.max_anisotropy > 0 {
+                let degree = self.cvars.r_ext_max_anisotropy.integer().clamp(1, self.image_mod.max_anisotropy);
+                gl.tex_parameterf(GL_TEXTURE_2D, crate::qgl::GL_TEXTURE_MAX_ANISOTROPY_EXT, degree as f32);
+            }
             gl.tex_parameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min as f32);
             gl.tex_parameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag as f32);
         }

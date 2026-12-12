@@ -54,6 +54,7 @@ impl Smoke {
             depth_bits: 24,
             stencil_bits: 8,
             high_dpi: true,
+            samples: 0,
         };
         let Some(info) = self.window.set_mode(mode) else {
             eprintln!("set_mode failed");

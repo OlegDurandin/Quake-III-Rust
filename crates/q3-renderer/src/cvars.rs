@@ -50,6 +50,13 @@ pub struct RendererCvars {
     pub r_ext_multitexture: CvarRef,
     pub r_ext_compiled_vertex_array: CvarRef,
     pub r_ext_texture_env_add: CvarRef,
+    /// ioq3: anisotropic filtering of mipmapped textures (off by default).
+    pub r_ext_texture_filter_anisotropic: CvarRef,
+    /// ioq3: its degree, clamped to the driver's maximum.
+    pub r_ext_max_anisotropy: CvarRef,
+    /// ioq3: multisample antialiasing, samples per pixel (0 = off; 0..4 as
+    /// in ioq3, 8 allowed too).
+    pub r_ext_multisample: CvarRef,
     pub r_ignore_gl_errors: CvarRef,
     pub r_logfile: CvarRef,
     pub r_stencilbits: CvarRef,
@@ -128,6 +135,9 @@ impl RendererCvars {
             r_ext_multitexture: cv.get("r_ext_multitexture", "1", al),
             r_ext_compiled_vertex_array: cv.get("r_ext_compiled_vertex_array", "1", al),
             r_ext_texture_env_add: cv.get("r_ext_texture_env_add", "1", al),
+            r_ext_texture_filter_anisotropic: cv.get("r_ext_texture_filter_anisotropic", "0", al),
+            r_ext_max_anisotropy: cv.get("r_ext_max_anisotropy", "2", al),
+            r_ext_multisample: cv.get("r_ext_multisample", "0", al),
             r_picmip: cv.get("r_picmip", "1", al),
             r_round_images_down: cv.get("r_roundImagesDown", "1", al),
             r_color_mip_levels: cv.get("r_colorMipLevels", "0", LATCH),

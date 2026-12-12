@@ -22,6 +22,9 @@ pub struct VideoMode {
     /// pixels). Off, the drawable and `glConfig` use the mode's size in
     /// points, as the C engine and ioquake3's SDL window do.
     pub high_dpi: bool,
+    /// Multisample antialiasing: samples per pixel, 0 for none
+    /// (ioq3 `r_ext_multisample`).
+    pub samples: i32,
 }
 
 /// What the platform reports about the context it created.

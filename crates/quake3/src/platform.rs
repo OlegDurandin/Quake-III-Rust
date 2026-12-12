@@ -108,6 +108,8 @@ impl ClientPlatform {
             high_dpi: cvars.variable_string("r_allowHighDPI") != "0"
                 && cvars.variable_integer("vm_ui") == 0
                 && cvars.variable_integer("vm_cgame") == 0,
+            // the null renderer draws nothing worth antialiasing
+            samples: 0,
         };
         let Some(info) = window.set_mode(mode) else {
             com_printf!("WARNING: could not open the window\n");

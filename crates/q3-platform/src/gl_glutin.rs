@@ -31,14 +31,17 @@ pub(crate) struct GlutinContext {
 }
 
 /// The best config: double-buffered, then as close to the requested depth
-/// and stencil as possible.
+/// and stencil as possible, then with at least the requested multisample
+/// count (ioq3 `r_ext_multisample`) and no more samples than needed.
 fn pick_config(configs: Box<dyn Iterator<Item = Config> + '_>, mode: &VideoMode) -> Option<Config> {
     let want_depth = if mode.depth_bits > 0 { mode.depth_bits as u8 } else { 24 };
     let want_stencil = mode.stencil_bits.max(0) as u8;
+    let want_samples = mode.samples.clamp(0, 16) as u8;
     configs.max_by_key(|c| {
         (
             c.depth_size() >= want_depth,
             c.stencil_size() >= want_stencil,
+            c.num_samples() >= want_samples,
             !c.srgb_capable(),
             u8::MAX - c.num_samples(),
             c.depth_size(),
@@ -52,7 +55,11 @@ pub(crate) fn create(
     attrs: WindowAttributes,
     mode: &VideoMode,
 ) -> Result<(Window, GlutinContext), String> {
-    let template = ConfigTemplateBuilder::new().with_alpha_size(8).with_depth_size(16);
+    let mut template = ConfigTemplateBuilder::new().with_alpha_size(8).with_depth_size(16);
+    if mode.samples > 0 {
+        // without it the platform may not list multisampled formats
+        template = template.with_multisampling(mode.samples.clamp(1, 16) as u8);
+    }
     let (window, config) = DisplayBuilder::new()
         .with_window_attributes(Some(attrs))
         // find_configs fails instead of returning no configs
