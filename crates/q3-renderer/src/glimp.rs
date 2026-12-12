@@ -7,6 +7,9 @@
 //! 2.1 legacy profile.
 
 use std::ffi::c_void;
+use std::sync::Arc;
+
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 /// The video mode the renderer asks for (`r_mode`, `r_fullscreen`, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +134,29 @@ pub trait GlWindow {
     /// and whenever the cvar changes.
     fn set_swap_interval(&mut self, _interval: i32) {}
     /// `GLimp_Shutdown`: destroys the context (and the window if
+    /// `destroy_window`).
+    fn shutdown(&mut self, destroy_window: bool);
+}
+
+/// What a GPU API needs to make a presentable surface on the window: its
+/// raw window and display handles (winit's `Arc<Window>` is one).
+pub trait SurfaceHandle: HasWindowHandle + HasDisplayHandle + Send + Sync {}
+
+impl<T: HasWindowHandle + HasDisplayHandle + Send + Sync + ?Sized> SurfaceHandle for T {}
+
+/// The platform window without an OpenGL context, for renderers that make
+/// their own surface on it (our extension: the wgpu renderer). The
+/// window half of `GLimp_*`.
+pub trait SurfaceWindow {
+    /// `GLimp_Init` / mode change: creates (or reuses) the window for
+    /// `mode` and returns what it got, with the handles to draw into.
+    /// `None` if it failed (the renderer then tries the fallback mode).
+    /// [`ContextInfo`]'s bit counts are what the renderer will make its
+    /// own buffers with.
+    fn set_mode(&mut self, mode: VideoMode) -> Option<(ContextInfo, Arc<dyn SurfaceHandle>)>;
+    /// The current drawable size in pixels, after window resizes.
+    fn drawable_size(&self) -> (i32, i32);
+    /// `GLimp_Shutdown`: lets go of the window (destroys it if
     /// `destroy_window`).
     fn shutdown(&mut self, destroy_window: bool);
 }

@@ -603,8 +603,10 @@ fn vertex_lighting_collapse(w: &mut Work) {
 
 impl TrRenderer {
     /// True if `GL_ARB_multitexture` is in use (`qglActiveTextureARB`).
+    /// A [`Backend`](crate::Backend) always has two texture units (our
+    /// extension).
     fn has_multitexture(&self) -> bool {
-        self.gl.as_ref().is_some_and(|gl| gl.multitexture.is_some())
+        self.has_backend || self.gl.as_ref().is_some_and(|gl| gl.multitexture.is_some())
     }
 
     /// `R_FindImageFile` for a shader stage, with the shader's mip flags.
@@ -977,7 +979,7 @@ impl TrRenderer {
         if w.sh.sky.cloud_height == 0.0 {
             w.sh.sky.cloud_height = 512.0;
         }
-        if self.gl.is_some() {
+        if self.gl.is_some() || self.has_backend {
             self.r_init_sky_tex_coords(w.sh.sky.cloud_height);
         }
 

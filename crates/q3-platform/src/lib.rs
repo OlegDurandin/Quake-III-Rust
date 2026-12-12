@@ -5,7 +5,10 @@
 //! `code/sdl/sdl_glimp.c` and `sdl_input.c`, on top of winit.
 //!
 //! - [`PlatformWindow`] implements the renderer's
-//!   [`GlWindow`](q3_renderer::glimp::GlWindow) (`GLimp_*`).
+//!   [`GlWindow`](q3_renderer::glimp::GlWindow) (`GLimp_*`);
+//!   [`SurfacePlatformWindow`] its
+//!   [`SurfaceWindow`](q3_renderer::glimp::SurfaceWindow), a window
+//!   without a GL context for the wgpu renderer.
 //! - [`Input`] turns winit events into the engine's [`SysEvent`]s
 //!   (`Sys_GetEvent`) and grabs the mouse (`IN_Frame`).
 //! - [`CpalDevice`] is the sound output device (`SNDDMA_*`, ioq3's
@@ -25,12 +28,14 @@ mod gl_glutin;
 mod gl_macos;
 pub mod input;
 pub mod keymap;
+pub mod surface;
 pub mod window;
 
 pub use active::{active_event_loop, with_active_event_loop};
 pub use audio::CpalDevice;
 pub use events::{EventQueue, SysEvent, SysEventKind};
 pub use input::{Input, InputFrame};
+pub use surface::SurfacePlatformWindow;
 pub use window::{GlBackend, PlatformWindow, SharedWindow};
 
 use winit::application::ApplicationHandler;

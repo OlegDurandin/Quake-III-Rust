@@ -1,0 +1,14 @@
+[package]
+name = "q3-renderer-wgpu"
+description = "Quake 3 renderer on wgpu: the q3-renderer front end with a wgpu back end (our extension)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-shared.workspace = true
+q3-common.workspace = true
+q3-renderer.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true

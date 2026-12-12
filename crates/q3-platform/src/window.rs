@@ -33,7 +33,7 @@ impl SharedWindow {
         self.0.borrow().clone()
     }
 
-    fn set(&self, w: Option<Arc<Window>>) {
+    pub(crate) fn set(&self, w: Option<Arc<Window>>) {
         *self.0.borrow_mut() = w;
     }
 }
@@ -106,7 +106,7 @@ pub struct PlatformWindow {
 
 /// The drawable size of `window` in pixels: its physical size at full
 /// resolution, else its size in points.
-fn drawable_px(window: &Window, high_dpi: bool) -> winit::dpi::PhysicalSize<u32> {
+pub(crate) fn drawable_px(window: &Window, high_dpi: bool) -> winit::dpi::PhysicalSize<u32> {
     let s = window.inner_size();
     if high_dpi {
         s
@@ -142,16 +142,7 @@ impl PlatformWindow {
     }
 
     fn attributes(&self, el: &ActiveEventLoop, mode: &VideoMode) -> WindowAttributes {
-        let attrs = Window::default_attributes()
-            .with_title(self.title.clone())
-            .with_inner_size(LogicalSize::new(mode.width.max(1), mode.height.max(1)))
-            // a mode change is a vid_restart: the window keeps its size
-            .with_resizable(false);
-        if mode.fullscreen {
-            attrs.with_fullscreen(Some(Fullscreen::Borderless(el.primary_monitor())))
-        } else {
-            attrs
-        }
+        window_attributes(el, &self.title, mode)
     }
 
     /// Creates the window (unless it can be kept) and the context.
@@ -194,10 +185,7 @@ impl PlatformWindow {
         let ctx = self.ctx.as_ref()?;
         let size = drawable_px(&window, self.high_dpi);
         let (color_bits, depth_bits, stencil_bits) = ctx.bits();
-        let display_frequency = window
-            .current_monitor()
-            .and_then(|m| m.refresh_rate_millihertz())
-            .map_or(0, |mhz| ((mhz + 500) / 1000) as i32);
+        let display_frequency = display_frequency(&window);
         let ss = self.supersample as u32;
         Some(ContextInfo {
             width: (size.width * ss) as i32,
@@ -211,8 +199,27 @@ impl PlatformWindow {
     }
 }
 
+/// The attributes of a new game window for `mode`.
+pub(crate) fn window_attributes(el: &ActiveEventLoop, title: &str, mode: &VideoMode) -> WindowAttributes {
+    let attrs = Window::default_attributes()
+        .with_title(title.to_string())
+        .with_inner_size(LogicalSize::new(mode.width.max(1), mode.height.max(1)))
+        // a mode change is a vid_restart: the window keeps its size
+        .with_resizable(false);
+    if mode.fullscreen {
+        attrs.with_fullscreen(Some(Fullscreen::Borderless(el.primary_monitor())))
+    } else {
+        attrs
+    }
+}
+
+/// The display refresh rate of `window`'s monitor in Hz, 0 if unknown.
+pub(crate) fn display_frequency(window: &Window) -> i32 {
+    window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(0, |mhz| ((mhz + 500) / 1000) as i32)
+}
+
 /// Switches an existing window to `mode`.
-fn apply_mode(window: &Window, mode: &VideoMode) {
+pub(crate) fn apply_mode(window: &Window, mode: &VideoMode) {
     if mode.fullscreen {
         if window.fullscreen().is_none() {
             window.set_fullscreen(Some(Fullscreen::Borderless(window.current_monitor())));

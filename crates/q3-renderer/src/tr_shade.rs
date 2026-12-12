@@ -1101,6 +1101,11 @@ impl TrRenderer {
     /// `RB_EndSurface`: draws the batch with the shader's stage iterator
     /// (and shadows, `r_showtris`, `r_shownormals`). ERR_DROP if the batch
     /// overflowed, or for an invalid wave function (see tr_shade_calc).
+    ///
+    /// Without GL, a [`TessSink`](crate::TessSink) (our extension) gets
+    /// the batch in place of the stage iterators and the GL debug drawing;
+    /// that includes the stencil shadow batches (`tess.shader ==
+    /// tr.shadowShader`), which it must tell apart itself.
     pub fn rb_end_surface(&mut self) -> Q3Result<()> {
         if self.tess.num_indexes == 0 {
             return Ok(());
@@ -1113,7 +1118,11 @@ impl TrRenderer {
             drop_error!("RB_EndSurface() - SHADER_MAX_VERTEXES hit");
         }
 
+        let sink = self.gl.is_none() && self.tess_sink.is_some();
         if self.tess.shader == self.tr.shadow_shader {
+            if sink {
+                return self.rb_flush_tess_sink();
+            }
             let r = self.rb_shadow_tess_end();
             // (C returns without clearing; the next RB_BeginSurface does)
             return r;
@@ -1137,6 +1146,15 @@ impl TrRenderer {
         //
         // call off to shader specific tess end function
         //
+        if sink {
+            let r = self.rb_flush_tess_sink();
+            if let Some(e) = self.shade.pending_error.take() {
+                self.tess.num_indexes = 0;
+                drop_error!("{e}");
+            }
+            self.tess.num_indexes = 0;
+            return r;
+        }
         let it = self.tess.current_stage_iterator;
         self.rb_run_stage_iterator(it)?;
 
@@ -1157,6 +1175,15 @@ impl TrRenderer {
         // clear shader so we can tell we don't have any unclosed surfaces
         self.tess.num_indexes = 0;
         Ok(())
+    }
+
+    /// Hands the batch to the [`TessSink`](crate::TessSink) (our
+    /// extension), taken out of the renderer for the call.
+    fn rb_flush_tess_sink(&mut self) -> Q3Result<()> {
+        let Some(mut sink) = self.tess_sink.take() else { return Ok(()) };
+        let r = sink.flush(self);
+        self.tess_sink = Some(sink);
+        r
     }
 }
 

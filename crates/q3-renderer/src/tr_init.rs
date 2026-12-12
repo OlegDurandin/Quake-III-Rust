@@ -299,11 +299,13 @@ impl TrRenderer {
         self.r_model_init();
         self.r_init_free_type();
 
-        let gl = self.gl();
-        // SAFETY: the context created by init_opengl is current.
-        let err = unsafe { gl.get_error() };
-        if err != GL_NO_ERROR {
-            com_printf!("glGetError() = 0x{:x}\n", err);
+        // (no GL context with a backend)
+        if let Some(gl) = self.gl.clone() {
+            // SAFETY: the context created by init_opengl is current.
+            let err = unsafe { gl.get_error() };
+            if err != GL_NO_ERROR {
+                com_printf!("glGetError() = 0x{:x}\n", err);
+            }
         }
 
         com_printf!("----- finished R_Init -----\n");
@@ -313,7 +315,21 @@ impl TrRenderer {
     /// `InitOpenGL`: starts the window and GL (`GLimp_Init`) unless already
     /// running (`glConfig.vidWidth != 0`), prints `gfxinfo` and sets the
     /// default GL state.
+    ///
+    /// With a [`Backend`](crate::Backend) (our extension) its
+    /// [`init`](crate::Backend::init) does `GLimp_Init`, and there is no GL
+    /// state to set.
     fn init_opengl(&mut self, com: &mut Common) -> Q3Result<()> {
+        if self.has_backend {
+            if self.gl_config.vid_width == 0 {
+                match self.with_backend_mut(|b, tr| b.init(tr, com)) {
+                    Some(r) => r?,
+                    None => fatal_error!("InitOpenGL: the renderer backend is busy"),
+                }
+            }
+            self.gfx_info_f(com);
+            return Ok(());
+        }
         if self.gl_config.vid_width == 0 || self.gl.is_none() {
             self.glimp_init(com)?;
 
@@ -330,13 +346,18 @@ impl TrRenderer {
         Ok(())
     }
 
-    /// `GLimp_Init`: sets the video mode (falling back to mode 3 windowed
-    /// like the platform code), loads GL, fills in `glConfig`, checks the
-    /// extensions and hardware gamma, and applies `r_swapInterval`.
-    fn glimp_init(&mut self, com: &mut Common) -> Q3Result<()> {
-        com_printf!("Initializing OpenGL subsystem\n");
+    /// The modes `GLimp_Init` tries, in order: `r_mode` with
+    /// `r_fullscreen`, then mode 3 windowed (the safe fallback of the C
+    /// platform code). Public for a [`Backend`](crate::Backend)'s `init`,
+    /// with [`TrRenderer::glimp_video_mode`].
+    pub fn glimp_mode_attempts(&self) -> [(i32, bool); 2] {
+        [(self.cvars.r_mode.integer(), self.cvars.r_fullscreen.integer() != 0), (3, false)]
+    }
 
-        let mode = self.cvars.r_mode.integer();
+    /// `GLimp_Init`'s request for mode `m`: prints `...setting mode`, and
+    /// returns the video mode from the cvars with the mode's aspect, or
+    /// `None` for an invalid mode.
+    pub fn glimp_video_mode(&self, com: &Common, m: i32, fullscreen: bool) -> Option<(VideoMode, f32)> {
         // Retina drawables only for our own modules. The retail QVMs size
         // things from glConfig in pixels (q3_ui's player preview: its fov
         // grows with the pixel width), so they get the C engine's
@@ -344,51 +365,37 @@ impl TrRenderer {
         let high_dpi = self.cvars.r_allow_high_dpi.integer() != 0
             && com.cvars.variable_integer("vm_ui") == 0
             && com.cvars.variable_integer("vm_cgame") == 0;
-        let attempts = [
-            (mode, self.cvars.r_fullscreen.integer() != 0),
-            (3, false), // the safe fallback of the C platform code
-        ];
-        let mut started: Option<(i32, ContextInfo, f32)> = None;
-        for (m, fullscreen) in attempts {
-            com_printf!("...setting mode {}:", m);
-            let Some((width, height, aspect)) = self.r_get_mode_info(m) else {
-                com_printf!(" invalid mode\n");
-                continue;
-            };
-            com_printf!(" {} {}\n", width, height);
-            let vm = VideoMode {
-                width,
-                height,
-                fullscreen,
-                color_bits: self.cvars.r_colorbits.integer(),
-                depth_bits: self.cvars.r_depthbits.integer(),
-                stencil_bits: self.cvars.r_stencilbits.integer(),
-                high_dpi,
-                samples: self.cvars.r_ext_multisample.integer().clamp(0, 8),
-                fbo: self.cvars.r_fbo.integer() != 0,
-                supersample: self.cvars.r_supersample.integer().clamp(1, 2),
-            };
-            if let Some(ctx) = self.window.set_mode(vm) {
-                started = Some((m, ctx, aspect));
-                break;
-            }
-            com_printf!("...failed to set mode {}\n", m);
-        }
-        let Some((mode, ctx, mode_aspect)) = started else {
-            fatal_error!("GLimp_Init() - could not load OpenGL subsystem");
+        com_printf!("...setting mode {}:", m);
+        let Some((width, height, aspect)) = self.r_get_mode_info(m) else {
+            com_printf!(" invalid mode\n");
+            return None;
         };
+        com_printf!(" {} {}\n", width, height);
+        let vm = VideoMode {
+            width,
+            height,
+            fullscreen,
+            color_bits: self.cvars.r_colorbits.integer(),
+            depth_bits: self.cvars.r_depthbits.integer(),
+            stencil_bits: self.cvars.r_stencilbits.integer(),
+            high_dpi,
+            samples: self.cvars.r_ext_multisample.integer().clamp(0, 8),
+            fbo: self.cvars.r_fbo.integer() != 0,
+            supersample: self.cvars.r_supersample.integer().clamp(1, 2),
+        };
+        Some((vm, aspect))
+    }
+
+    /// The part of `GLimp_Init` after the mode is set: a fallback mode is
+    /// written back to `r_mode` / `r_fullscreen`, and `glConfig` is reset
+    /// and filled from what the platform made (size, aspect, bits,
+    /// fullscreen, refresh). The GL strings and limits are left to the
+    /// caller. Public for a [`Backend`](crate::Backend)'s `init`.
+    pub fn glimp_fill_config(&mut self, com: &mut Common, mode: i32, ctx: &ContextInfo, mode_aspect: f32) {
         if mode != self.cvars.r_mode.integer() {
             com.cvars.set("r_mode", &mode.to_string());
             com.cvars.set("r_fullscreen", "0");
         }
-
-        // QGL_Init
-        let window = &self.window;
-        let mut gl = match Gl::load(&|name| window.get_proc_address(name)) {
-            Ok(gl) => gl,
-            Err(e) => fatal_error!("{}", e),
-        };
-
         let c = &mut self.gl_config;
         *c = GlConfig::default();
         c.driver_type = GLDRV_ICD;
@@ -414,7 +421,36 @@ impl TrRenderer {
         c.display_frequency = ctx.display_frequency;
         c.stereo_enabled = 0;
         c.smp_active = 0;
+    }
 
+    /// `GLimp_Init`: sets the video mode (falling back to mode 3 windowed
+    /// like the platform code), loads GL, fills in `glConfig`, checks the
+    /// extensions and hardware gamma, and applies `r_swapInterval`.
+    fn glimp_init(&mut self, com: &mut Common) -> Q3Result<()> {
+        com_printf!("Initializing OpenGL subsystem\n");
+
+        let mut started: Option<(i32, ContextInfo, f32)> = None;
+        for (m, fullscreen) in self.glimp_mode_attempts() {
+            let Some((vm, aspect)) = self.glimp_video_mode(com, m, fullscreen) else { continue };
+            if let Some(ctx) = self.window.set_mode(vm) {
+                started = Some((m, ctx, aspect));
+                break;
+            }
+            com_printf!("...failed to set mode {}\n", m);
+        }
+        let Some((mode, ctx, mode_aspect)) = started else {
+            fatal_error!("GLimp_Init() - could not load OpenGL subsystem");
+        };
+        self.glimp_fill_config(com, mode, &ctx, mode_aspect);
+
+        // QGL_Init
+        let window = &self.window;
+        let mut gl = match Gl::load(&|name| window.get_proc_address(name)) {
+            Ok(gl) => gl,
+            Err(e) => fatal_error!("{}", e),
+        };
+
+        let c = &mut self.gl_config;
         // SAFETY: set_mode made the new context current.
         let (vendor, renderer, version, extensions) = unsafe {
             (
@@ -603,6 +639,10 @@ impl TrRenderer {
 
         self.r_done_free_type();
 
+        // our extension: the backend drops its textures (and with
+        // destroy_window its device and window)
+        self.with_backend_mut(|b, _| b.shutdown(destroy_window));
+
         // shut down the platform specific OpenGL stuff
         if destroy_window {
             self.window.shutdown(true);
@@ -618,6 +658,10 @@ impl TrRenderer {
     /// are resident.
     pub fn re_end_registration(&mut self, com: &mut Common) -> Q3Result<()> {
         self.r_sync_render_thread(com)?;
+        // a backend's textures are resident when uploaded
+        if self.has_backend {
+            return Ok(());
+        }
         self.rb_show_images()
     }
 
@@ -967,7 +1011,8 @@ impl TrRenderer {
                 gl.multitexture.is_some(),
                 gl.compiled_vertex_array.is_some(),
             ),
-            None => (false, false),
+            // a backend has two texture units (has_multitexture)
+            None => (self.has_backend, false),
         };
         com_printf!("rendering primitives: ");
         let mut primitives = cv.r_primitives.integer();

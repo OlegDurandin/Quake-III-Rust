@@ -10,7 +10,7 @@ use std::ffi::c_void;
 use q3_client::refapi::Renderer;
 use q3_client::sound::{NullSound, SoundSystem};
 use q3_common::cvar::{Cvars, flags};
-use q3_platform::{Input, InputFrame, PlatformWindow, SharedWindow};
+use q3_platform::{Input, InputFrame, PlatformWindow, SharedWindow, SurfacePlatformWindow};
 use q3_renderer::glimp::{GlWindow, VideoMode};
 use q3_shared::com_printf;
 
@@ -31,14 +31,26 @@ struct Presenter {
 
 const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 
-/// The renderer for the client, drawing into `window`.
+/// The renderer for the client, on the window shared with the input code
+/// (`shared`). `cl_renderer` (our extension, latched) picks it: "wgpu" is
+/// `q3-renderer-wgpu` on a window without a GL context; anything else
+/// (the default "gl") is the OpenGL renderer on [`PlatformWindow`].
 ///
-/// Integration point for `q3-renderer`: once it has its renderer this
-/// becomes `(Box::new(TrRenderer::new(window)), None)`; the renderer then
-/// calls `set_mode` itself from `BeginRegistration` (`GLimp_Init`), which
-/// runs inside the event loop, and `swap_buffers` from `EndFrame`.
-pub fn create_renderer(window: Box<dyn GlWindow>) -> (Box<dyn Renderer>, Option<Box<dyn GlWindow>>) {
-    (Box::new(q3_renderer::TrRenderer::new(window)), None)
+/// The renderer calls `set_mode` itself from `BeginRegistration`
+/// (`GLimp_Init`), which runs inside the event loop, and presents from
+/// `EndFrame`; the window returned is the one the engine still owns (the
+/// null renderer's), none here.
+///
+/// The choice is made when the client starts, before the configs run:
+/// only a `+set cl_renderer` on the command line (or an earlier
+/// `Cvar_Get`) counts, as for `dedicated`.
+pub fn create_renderer(cvars: &mut Cvars, shared: SharedWindow) -> (Box<dyn Renderer>, Option<Box<dyn GlWindow>>) {
+    let renderer = cvars.get("cl_renderer", "gl", flags::ARCHIVE | flags::LATCH).string().clone();
+    if renderer.eq_ignore_ascii_case("wgpu") {
+        com_printf!("cl_renderer: wgpu\n");
+        return (Box::new(q3_renderer_wgpu::create(Box::new(SurfacePlatformWindow::new(shared)))), None);
+    }
+    (Box::new(q3_renderer::TrRenderer::new(Box::new(PlatformWindow::new(shared)))), None)
 }
 
 /// The client's sound system (`S_Init`'s choice of `SNDDMA_*` backend):
@@ -87,7 +99,7 @@ impl ClientPlatform {
         cvars.get("com_minimized", "0", flags::ROM);
         let shared = SharedWindow::default();
         let input = Input::new(shared.clone());
-        let (re, window) = create_renderer(Box::new(PlatformWindow::new(shared)));
+        let (re, window) = create_renderer(cvars, shared);
         (ClientPlatform { input, window, present: None }, re)
     }
 

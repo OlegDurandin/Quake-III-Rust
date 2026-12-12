@@ -16,6 +16,7 @@ q3-game = { path = "crates/q3-game" }
 q3-server = { path = "crates/q3-server" }
 q3-client = { path = "crates/q3-client" }
 q3-renderer = { path = "crates/q3-renderer" }
+q3-renderer-wgpu = { path = "crates/q3-renderer-wgpu" }
 q3-platform = { path = "crates/q3-platform" }
 q3-sound = { path = "crates/q3-sound" }
 q3-cgame = { path = "crates/q3-cgame" }
@@ -28,6 +29,9 @@ glutin = "0.32"
 glutin-winit = "0.5"
 raw-window-handle = "0.6"
 cpal = "0.15"
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
 
 [profile.dev]
 opt-level = 1

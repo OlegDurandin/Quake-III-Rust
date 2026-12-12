@@ -61,6 +61,7 @@
 //! TrueType fonts (FreeType) aren't available: only the prebuilt
 //! `fonts/fontImage_*.dat` fonts load (as with retail).
 
+pub mod backend;
 pub mod cvars;
 pub mod glimp;
 pub mod qfiles;
@@ -106,6 +107,7 @@ use q3_common::cvar::Cvars;
 use q3_shared::MAX_MAP_AREA_BYTES;
 use q3_shared::math::{Plane, Vec3};
 
+pub use backend::{Backend, TessSink};
 pub use cvars::RendererCvars;
 pub use glimp::GlWindow;
 pub use qfiles::{DShader, DrawVert, Md3, Md4, SHADER_MAX_INDEXES, SHADER_MAX_VERTEXES};
@@ -1484,6 +1486,15 @@ pub struct TrRenderer {
     /// `r_fbo`: the window's back buffer holds this frame's final picture
     /// (between `GlWindow::present` and the swap).
     pub presented: bool,
+    /// Our extension: the GPU back end in place of GL (see [`backend`]);
+    /// taken out while it runs.
+    pub backend: Option<Box<dyn Backend>>,
+    /// Our extension: what `RB_EndSurface` hands batches to without GL;
+    /// taken out while it runs.
+    pub tess_sink: Option<Box<dyn TessSink>>,
+    /// Made by [`TrRenderer::with_backend`]: true even while the backend
+    /// is taken out.
+    pub has_backend: bool,
 }
 
 impl TrRenderer {
@@ -1517,6 +1528,9 @@ impl TrRenderer {
             pending_screenshot: None,
             pending_post: None,
             presented: false,
+            backend: None,
+            tess_sink: None,
+            has_backend: false,
         }
     }
 

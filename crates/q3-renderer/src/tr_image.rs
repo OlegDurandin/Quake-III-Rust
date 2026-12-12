@@ -753,7 +753,8 @@ impl TrRenderer {
     /// `R_CreateImage`: uploads RGBA `pic` (`width * height`) as a new
     /// image. ERR_DROP if `name` is too long or there are too many images.
     /// Without a GL context (tests, tools) the image is recorded but not
-    /// uploaded.
+    /// uploaded. With a [`Backend`](crate::Backend) (our extension) the
+    /// CPU half of `Upload32` runs as for GL and the backend gets the plan.
     ///
     /// ioq3 fix: the GL state cache is told that texture 0 is bound after
     /// the upload (1.32 left `glState.currenttextures` stale, so the next
@@ -777,6 +778,41 @@ impl TrRenderer {
             drop_error!("R_CreateImage: MAX_DRAWIMAGES hit");
         }
         let index = self.tr.images.len();
+        if self.has_backend {
+            let plan = prepare_upload32(
+                pic,
+                width,
+                height,
+                mipmap,
+                allow_picmip,
+                is_lightmap,
+                &self.upload_params(),
+                &self.image_mod.gamma_table,
+                &self.image_mod.intensity_table,
+            )?;
+            self.tr.images.push(Image {
+                name: name.to_owned(),
+                width,
+                height,
+                upload_width: plan.upload_width,
+                upload_height: plan.upload_height,
+                texnum: 1024 + index as u32,
+                internal_format: plan.internal_format,
+                // lightmaps are always allocated on TMU 1 (two units)
+                tmu: if is_lightmap { 1 } else { 0 },
+                mipmap,
+                allow_picmip,
+                wrap_clamp_mode,
+                ..Default::default()
+            });
+            self.image_mod.hash_table[generate_hash_value(name)].push(index);
+            let image = &self.tr.images[index];
+            match &mut self.backend {
+                Some(b) => b.upload_image(index, image, &plan),
+                None => com_printf!("WARNING: R_CreateImage: {name} created while the backend runs\n"),
+            }
+            return Ok(index);
+        }
         let Some(gl) = self.gl.clone() else {
             // no GL context (tests, tools): record the image unuploaded
             self.tr.images.push(Image {
@@ -1038,7 +1074,9 @@ impl TrRenderer {
         // in windowed mode, unless the gamma only affects the game's
         // drawable (the C macOS build's shader gamma: there the windowed
         // check is compiled out under Q3_GL_LINKED)
-        let windowed_gamma = self.window.windowed_gamma();
+        // a backend presents through its own pass (set_present), which
+        // only touches the game's drawable
+        let windowed_gamma = self.has_backend || self.window.windowed_gamma();
         let cfg = &self.gl_config;
         let bits = color_mapping_overbright_bits(
             self.cvars.r_over_bright_bits.integer(),
@@ -1066,11 +1104,16 @@ impl TrRenderer {
             self.image_mod.gamma_table
         };
         self.image_mod.intensity_table = intensity_table(self.cvars.r_intensity.value());
-        self.window.set_present(crate::glimp::PresentParams {
+        let present = crate::glimp::PresentParams {
             gamma: self.cvars.r_gamma.value(),
             overbright_bits: bits,
             tonemap: self.cvars.r_tonemap.integer() != 0,
-        });
+        };
+        self.window.set_present(present);
+        // our extension: the backend applies the ramp itself
+        if self.with_backend_mut(|b, _| b.set_present(present)).is_some() {
+            return;
+        }
 
         if self.gl_config.device_supports_gamma != 0 {
             // r_tonemap only shapes the display ramp: without hardware

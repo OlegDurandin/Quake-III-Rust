@@ -155,11 +155,31 @@ impl TrRenderer {
 
         // actually start the commands going
         let result = if self.cvars.r_skip_back_end.integer() == 0 {
-            self.rb_execute_render_commands(com)
+            if self.has_backend {
+                self.r_execute_backend_commands(com)
+            } else {
+                self.rb_execute_render_commands(com)
+            }
         } else {
             Ok(())
         };
         self.back_end_data.commands.cmds.clear();
+        result
+    }
+
+    /// `RB_ExecuteRenderCommands` with a [`Backend`](crate::Backend) (our
+    /// extension): hands it the queued commands, timed into
+    /// `backEnd.pc.msec` as the GL back end does. Like
+    /// `rb_execute_render_commands` the queue is left in place.
+    fn r_execute_backend_commands(&mut self, com: &mut Common) -> Q3Result<()> {
+        let t1 = self.milliseconds();
+        let cmds = std::mem::take(&mut self.back_end_data.commands.cmds);
+        let result = self.with_backend_mut(|b, tr| b.execute(tr, com, &cmds)).unwrap_or(Ok(()));
+        // keep anything queued while running (nothing should be)
+        let mut cmds = cmds;
+        cmds.append(&mut self.back_end_data.commands.cmds);
+        self.back_end_data.commands.cmds = cmds;
+        self.back_end.pc.msec = self.milliseconds() - t1;
         result
     }
 
@@ -286,9 +306,9 @@ impl TrRenderer {
                     "Warning: stencil shadows and overdraw measurement are mutually exclusive\n"
                 );
                 com.cvars.set("r_measureOverdraw", "0");
-            } else {
+            } else if let Some(gl) = self.gl.clone() {
+                // (TODO for a backend: no overdraw measurement yet)
                 self.r_sync_render_thread(com)?;
-                let gl = self.gl();
                 // SAFETY: the renderer's context is current.
                 unsafe {
                     gl.enable(GL_STENCIL_TEST);
@@ -303,9 +323,10 @@ impl TrRenderer {
             // only reached if it was on and is now off
             if overdraw.modified() {
                 self.r_sync_render_thread(com)?;
-                let gl = self.gl();
-                // SAFETY: the renderer's context is current.
-                unsafe { gl.disable(GL_STENCIL_TEST) };
+                if let Some(gl) = self.gl.clone() {
+                    // SAFETY: the renderer's context is current.
+                    unsafe { gl.disable(GL_STENCIL_TEST) };
+                }
             }
             overdraw.set_modified(false);
         }
@@ -338,11 +359,13 @@ impl TrRenderer {
         // check for errors
         if self.cvars.r_ignore_gl_errors.integer() == 0 {
             self.r_sync_render_thread(com)?;
-            let gl = self.gl();
-            // SAFETY: the renderer's context is current.
-            let err = unsafe { gl.get_error() };
-            if err != GL_NO_ERROR {
-                fatal_error!("RE_BeginFrame() - glGetError() failed (0x{:x})!\n", err);
+            // (a backend has no GL errors to check)
+            if let Some(gl) = self.gl.clone() {
+                // SAFETY: the renderer's context is current.
+                let err = unsafe { gl.get_error() };
+                if err != GL_NO_ERROR {
+                    fatal_error!("RE_BeginFrame() - glGetError() failed (0x{:x})!\n", err);
+                }
             }
         }
 

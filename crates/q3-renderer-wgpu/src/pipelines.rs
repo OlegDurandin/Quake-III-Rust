@@ -1,0 +1,1264 @@
+//! GPU state layer of the wgpu back end: what the GL renderer sets with
+//! `GL_State`, `GL_Cull`, `GL_TexEnv`, `glPolygonOffset`, `glAlphaFunc`
+//! and `glClipPlane` (code/renderer/tr_backend.c, tr_shade.c) becomes a
+//! [`PipelineKey`] and an immutable `wgpu::RenderPipeline` built from
+//! `shaders/stage.wgsl`.
+//!
+//! # Decisions
+//!
+//! - **Alpha test** (`GLS_ATEST_*`) is the `ATEST` pipeline-override
+//!   constant, not a uniform. The test is part of the `GL_State` bits that
+//!   already key the pipeline, there are only four values, and an override
+//!   folds the comparison away so pipelines without a test carry no
+//!   `discard` (keeping early depth on Apple GPUs for opaque surfaces).
+//! - **Multitexture** (`GL_TexEnv` of unit 1) is the `TEX_ENV` override,
+//!   for the same reasons ([`TexEnv`]).
+//! - **Portal clip plane** (`glClipPlane(GL_CLIP_PLANE0)`) is the
+//!   `CLIP_PLANE` override plus a fragment `discard` on the interpolated
+//!   eye-space plane distance. wgpu 30 exposes `Features::CLIP_DISTANCES`
+//!   on Metal, but it needs `enable clip_distances;` in the WGSL module,
+//!   which then fails to compile on devices without the feature; the
+//!   discard is exact (the distance is affine in position) and costs only
+//!   portal views. Switching to `@builtin(clip_distances)` later is local
+//!   to the shader.
+//! - **Polygon offset** (`shader.polygonOffset`, `glPolygonOffset(
+//!   r_offsetFactor, r_offsetUnits)` = -1, -2) is a [`wgpu::DepthBiasState`]
+//!   with `slope_scale = factor` and `constant = units`. Both GL and
+//!   WebGPU count the constant in the depth format's minimum resolvable
+//!   difference (2^-24 for 24-bit depth; for `Depth32Float` the driver
+//!   scales it by the exponent of the primitive's depth, as GL does for
+//!   float buffers), so the cvar values carry over unchanged. The values
+//!   belong to the [`PipelineCache`], not the key: they are cvars, and
+//!   changing them flushes the cache.
+//! - **Line mode** (`GLS_POLYMODE_LINE`, `r_showtris` only) maps to
+//!   `PolygonMode::Line` when the device has `Features::POLYGON_MODE_LINE`
+//!   (Metal does), and silently falls back to filled triangles otherwise.
+//! - **Depth-range hack** (`RF_DEPTHHACK`, the first-person weapon:
+//!   `glDepthRange(0, 0.3)`) is not pipeline state: the caller sets it with
+//!   `RenderPass::set_viewport(x, y, w, h, 0.0, 0.3)` for those entities and
+//!   back to `0.0, 1.0` afterwards.
+//! - **Depth test off** (`GLS_DEPTHTEST_DISABLE`): GL does not write depth
+//!   while the test is disabled, so the pipeline uses `Always` with writes
+//!   off regardless of `GLS_DEPTHMASK_TRUE`.
+//! - **Clamping**: the fragment shader clamps to [0, 1] as each GL texture
+//!   stage does, but blending into an `Rgba16Float` target is not clamped
+//!   (an 8-bit GL framebuffer is), so additive stages can exceed 1; the
+//!   final copy to the swap chain must saturate.
+//!
+//! # Coordinate conventions
+//!
+//! `FrontFace::Ccw` as in GL. Q3 renders front-sided surfaces with
+//! `glCullFace(GL_FRONT)`, i.e. its visible faces are clockwise on screen;
+//! [`cull_mode`] keeps that. The projection matrix comes from
+//! `R_SetupProjection` (GL clip depth -1..1) and must go through
+//! [`gl_projection_to_wgpu`]; the modelview is the GL one
+//! (`or.modelMatrix`, `s_flipMatrix` included).
+
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+
+use bytemuck::{Pod, Zeroable};
+use q3_renderer::{
+    CullType, GLS_ATEST_BITS, GLS_ATEST_GE_80, GLS_ATEST_GT_0, GLS_ATEST_LT_80, GLS_DEPTHFUNC_EQUAL, GLS_DEPTHMASK_TRUE,
+    GLS_DEPTHTEST_DISABLE, GLS_DSTBLEND_BITS, GLS_DSTBLEND_DST_ALPHA, GLS_DSTBLEND_ONE, GLS_DSTBLEND_ONE_MINUS_DST_ALPHA,
+    GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, GLS_DSTBLEND_ONE_MINUS_SRC_COLOR, GLS_DSTBLEND_SRC_ALPHA, GLS_DSTBLEND_SRC_COLOR,
+    GLS_DSTBLEND_ZERO, GLS_POLYMODE_LINE, GLS_SRCBLEND_ALPHA_SATURATE, GLS_SRCBLEND_BITS, GLS_SRCBLEND_DST_ALPHA,
+    GLS_SRCBLEND_DST_COLOR, GLS_SRCBLEND_ONE, GLS_SRCBLEND_ONE_MINUS_DST_ALPHA, GLS_SRCBLEND_ONE_MINUS_DST_COLOR,
+    GLS_SRCBLEND_ONE_MINUS_SRC_ALPHA, GLS_SRCBLEND_SRC_ALPHA, GLS_SRCBLEND_ZERO,
+};
+use wgpu::{BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, DepthBiasState, DepthStencilState, Face};
+
+/// WGSL source of the stage shader.
+pub const STAGE_WGSL: &str = include_str!("shaders/stage.wgsl");
+
+/// The `GLS_*` bits that select pipeline state; [`PipelineKey::new`]
+/// masks the rest away.
+pub const PIPELINE_STATE_BITS: u32 = GLS_SRCBLEND_BITS
+    | GLS_DSTBLEND_BITS
+    | GLS_DEPTHMASK_TRUE
+    | GLS_POLYMODE_LINE
+    | GLS_DEPTHTEST_DISABLE
+    | GLS_DEPTHFUNC_EQUAL
+    | GLS_ATEST_BITS;
+
+// ---------------------------------------------------------------------------
+// Vertex and uniform layouts
+// ---------------------------------------------------------------------------
+
+/// One vertex of a stage draw: `tess.xyz`, `svars.texcoords[0..2]` and
+/// `svars.colors` interleaved.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
+pub struct StageVertex {
+    pub position: [f32; 3],
+    pub tc0: [f32; 2],
+    pub tc1: [f32; 2],
+    /// RGBA, read as `Unorm8x4`.
+    pub color: [u8; 4],
+}
+
+const STAGE_VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Unorm8x4];
+
+impl StageVertex {
+    /// The vertex buffer layout matching `VsIn` in stage.wgsl.
+    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<StageVertex>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &STAGE_VERTEX_ATTRIBUTES,
+    };
+}
+
+/// Group 0 binding 0 (`DrawUniforms` in stage.wgsl), bound with a dynamic
+/// offset so that per-entity matrices only cost a slot write and a
+/// `set_bind_group` offset. Column-major, as `glLoadMatrixf` takes them.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct DrawUniforms {
+    /// GL modelview (`backEnd.or.modelMatrix`).
+    pub modelview: [f32; 16],
+    /// Projection after [`gl_projection_to_wgpu`].
+    pub projection: [f32; 16],
+    /// Portal plane in eye space ([`portal_plane_to_eye`]); ignored by
+    /// pipelines without `clip_plane`.
+    pub clip_plane: [f32; 4],
+}
+
+/// Size of [`DrawUniforms`] (the binding's `min_binding_size`).
+pub const DRAW_UNIFORMS_SIZE: u64 = std::mem::size_of::<DrawUniforms>() as u64;
+
+/// Distance between [`DrawUniforms`] slots in the uniform buffer: the
+/// struct size rounded up to `min_uniform_buffer_offset_alignment`.
+pub fn draw_uniforms_stride(limits: &wgpu::Limits) -> u64 {
+    let align = limits.min_uniform_buffer_offset_alignment.max(1) as u64;
+    DRAW_UNIFORMS_SIZE.div_ceil(align) * align
+}
+
+/// Remaps a GL projection matrix (clip z in -w..w) to wgpu's 0..w:
+/// `z' = 0.5 * z + 0.5 * w`. Column-major in and out.
+pub fn gl_projection_to_wgpu(m: &[f32; 16]) -> [f32; 16] {
+    let mut r = *m;
+    for col in 0..4 {
+        r[col * 4 + 2] = 0.5 * m[col * 4 + 2] + 0.5 * m[col * 4 + 3];
+    }
+    r
+}
+
+/// The `portal_clip_plane` result (in the axis space of `s_flipMatrix`'s
+/// input, which `glClipPlane` transforms by the inverse modelview) moved
+/// into the GL eye space the shader evaluates it in. `s_flipMatrix` is a
+/// rotation, so the plane normal goes through it unchanged in length:
+/// `(x, y, z) -> (-y, z, -x)`.
+pub fn portal_plane_to_eye(plane: [f64; 4]) -> [f32; 4] {
+    [-plane[1] as f32, plane[2] as f32, -plane[0] as f32, plane[3] as f32]
+}
+
+// ---------------------------------------------------------------------------
+// State mapping
+// ---------------------------------------------------------------------------
+
+/// The `GL_TexEnv` mode of texture unit 1 (`shader.multitextureEnv`, or
+/// `GL_REPLACE` under `r_lightmap 1`). Unit 0 is always `GL_MODULATE`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TexEnv {
+    /// Single texture: `t0 * color`.
+    #[default]
+    None,
+    /// `t0 * color * t1`.
+    Modulate,
+    /// `rgb = t0 * color + t1`, `a = t0.a * color.a * t1.a`.
+    Add,
+    /// `rgb = mix(t0 * color, t1, t1.a)`, `a = t0.a * color.a`.
+    Decal,
+    /// `t1`.
+    Replace,
+}
+
+impl TexEnv {
+    /// From a `GL_*` env enum (`shader_t.multitextureEnv`); 0 is
+    /// [`TexEnv::None`]; `None` for an enum `GL_TexEnv` rejects.
+    pub fn from_gl(env: u32) -> Option<TexEnv> {
+        use q3_renderer::qgl::{GL_ADD, GL_DECAL, GL_MODULATE, GL_REPLACE};
+        Some(match env {
+            0 => TexEnv::None,
+            GL_MODULATE => TexEnv::Modulate,
+            GL_ADD => TexEnv::Add,
+            GL_DECAL => TexEnv::Decal,
+            GL_REPLACE => TexEnv::Replace,
+            _ => return None,
+        })
+    }
+
+    /// The `TEX_ENV` override value.
+    pub fn shader_value(self) -> u32 {
+        match self {
+            TexEnv::None => 0,
+            TexEnv::Modulate => 1,
+            TexEnv::Add => 2,
+            TexEnv::Decal => 3,
+            TexEnv::Replace => 4,
+        }
+    }
+}
+
+/// `glAlphaFunc` of the `GLS_ATEST_*` bits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum AlphaTest {
+    #[default]
+    None,
+    /// `GL_GREATER 0`.
+    Gt0,
+    /// `GL_LESS 0.5`.
+    Lt80,
+    /// `GL_GEQUAL 0.5`.
+    Ge80,
+}
+
+impl AlphaTest {
+    /// From `state_bits`; an invalid combination is no test, as
+    /// `GL_State` leaves the alpha test alone (`assert( 0 )`).
+    pub fn from_state_bits(state_bits: u32) -> AlphaTest {
+        match state_bits & GLS_ATEST_BITS {
+            GLS_ATEST_GT_0 => AlphaTest::Gt0,
+            GLS_ATEST_LT_80 => AlphaTest::Lt80,
+            GLS_ATEST_GE_80 => AlphaTest::Ge80,
+            _ => AlphaTest::None,
+        }
+    }
+
+    /// The `ATEST` override value.
+    pub fn shader_value(self) -> u32 {
+        match self {
+            AlphaTest::None => 0,
+            AlphaTest::Gt0 => 1,
+            AlphaTest::Lt80 => 2,
+            AlphaTest::Ge80 => 3,
+        }
+    }
+}
+
+/// The source factor of the `GLS_SRCBLEND_*` bits (`src_blend_factor`
+/// in tr_backend.rs); `None` if invalid.
+pub fn src_blend_factor(state_bits: u32) -> Option<BlendFactor> {
+    Some(match state_bits & GLS_SRCBLEND_BITS {
+        GLS_SRCBLEND_ZERO => BlendFactor::Zero,
+        GLS_SRCBLEND_ONE => BlendFactor::One,
+        GLS_SRCBLEND_DST_COLOR => BlendFactor::Dst,
+        GLS_SRCBLEND_ONE_MINUS_DST_COLOR => BlendFactor::OneMinusDst,
+        GLS_SRCBLEND_SRC_ALPHA => BlendFactor::SrcAlpha,
+        GLS_SRCBLEND_ONE_MINUS_SRC_ALPHA => BlendFactor::OneMinusSrcAlpha,
+        GLS_SRCBLEND_DST_ALPHA => BlendFactor::DstAlpha,
+        GLS_SRCBLEND_ONE_MINUS_DST_ALPHA => BlendFactor::OneMinusDstAlpha,
+        // (f, f, f, 1) with f = min(As, 1 - Ad), as GL_SRC_ALPHA_SATURATE
+        GLS_SRCBLEND_ALPHA_SATURATE => BlendFactor::SrcAlphaSaturated,
+        _ => return None,
+    })
+}
+
+/// The destination factor of the `GLS_DSTBLEND_*` bits
+/// (`dst_blend_factor` in tr_backend.rs); `None` if invalid.
+pub fn dst_blend_factor(state_bits: u32) -> Option<BlendFactor> {
+    Some(match state_bits & GLS_DSTBLEND_BITS {
+        GLS_DSTBLEND_ZERO => BlendFactor::Zero,
+        GLS_DSTBLEND_ONE => BlendFactor::One,
+        GLS_DSTBLEND_SRC_COLOR => BlendFactor::Src,
+        GLS_DSTBLEND_ONE_MINUS_SRC_COLOR => BlendFactor::OneMinusSrc,
+        GLS_DSTBLEND_SRC_ALPHA => BlendFactor::SrcAlpha,
+        GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA => BlendFactor::OneMinusSrcAlpha,
+        GLS_DSTBLEND_DST_ALPHA => BlendFactor::DstAlpha,
+        GLS_DSTBLEND_ONE_MINUS_DST_ALPHA => BlendFactor::OneMinusDstAlpha,
+        _ => return None,
+    })
+}
+
+/// `GL_State`'s ERR_DROP check: blending is on when any blend bit is set,
+/// and then both halves must be valid.
+pub fn validate_blend_bits(state_bits: u32) -> Result<(), &'static str> {
+    if state_bits & (GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS) == 0 {
+        return Ok(());
+    }
+    if src_blend_factor(state_bits).is_none() {
+        return Err("GL_State: invalid src blend state bits");
+    }
+    if dst_blend_factor(state_bits).is_none() {
+        return Err("GL_State: invalid dst blend state bits");
+    }
+    Ok(())
+}
+
+/// The blend of `GL_State`: `None` (disabled) when no blend bits are set,
+/// else `glBlendFunc(src, dst)` applied to colour and alpha alike with
+/// `GL_FUNC_ADD`. Invalid bits ([`validate_blend_bits`] fails) give
+/// `None`; the caller should drop the stage as GL does.
+pub fn blend_state(state_bits: u32) -> Option<BlendState> {
+    if state_bits & (GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS) == 0 {
+        return None;
+    }
+    let src_factor = src_blend_factor(state_bits)?;
+    let dst_factor = dst_blend_factor(state_bits)?;
+    let c = BlendComponent { src_factor, dst_factor, operation: BlendOperation::Add };
+    Some(BlendState { color: c, alpha: c })
+}
+
+/// `glPolygonOffset` values (`r_offsetFactor`, `r_offsetUnits`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PolygonOffset {
+    pub factor: f32,
+    pub units: f32,
+}
+
+impl Default for PolygonOffset {
+    /// The cvar defaults: -1, -2.
+    fn default() -> Self {
+        PolygonOffset { factor: -1.0, units: -2.0 }
+    }
+}
+
+impl PolygonOffset {
+    /// The equivalent wgpu bias; see the module docs for the units.
+    pub fn depth_bias(self) -> DepthBiasState {
+        DepthBiasState { constant: self.units.round() as i32, slope_scale: self.factor, clamp: 0.0 }
+    }
+}
+
+/// The depth state of `GL_State` (`glDepthFunc` LEQUAL / EQUAL,
+/// `glDepthMask`, `GL_DEPTH_TEST`) plus polygon offset. The stencil is
+/// unused (Q3 only touches it for `r_shadows 2`).
+pub fn depth_stencil(state_bits: u32, polygon_offset: Option<PolygonOffset>, format: wgpu::TextureFormat) -> DepthStencilState {
+    let (compare, write) = if state_bits & GLS_DEPTHTEST_DISABLE != 0 {
+        // a disabled GL depth test also disables depth writes
+        (CompareFunction::Always, false)
+    } else if state_bits & GLS_DEPTHFUNC_EQUAL != 0 {
+        (CompareFunction::Equal, state_bits & GLS_DEPTHMASK_TRUE != 0)
+    } else {
+        (CompareFunction::LessEqual, state_bits & GLS_DEPTHMASK_TRUE != 0)
+    };
+    DepthStencilState {
+        format,
+        depth_write_enabled: Some(write),
+        depth_compare: Some(compare),
+        stencil: wgpu::StencilState::default(),
+        bias: polygon_offset.map(PolygonOffset::depth_bias).unwrap_or_default(),
+    }
+}
+
+/// `GL_Cull`: front-sided surfaces cull GL front (CCW) faces, back-sided
+/// cull GL back faces, and a mirror view swaps the two. Use with
+/// `FrontFace::Ccw`.
+pub fn cull_mode(cull: CullType, mirror: bool) -> Option<Face> {
+    let cull_front = match cull {
+        CullType::TwoSided => return None,
+        CullType::FrontSided => !mirror,
+        CullType::BackSided => mirror,
+    };
+    Some(if cull_front { Face::Front } else { Face::Back })
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline key and cache
+// ---------------------------------------------------------------------------
+
+/// Render-target description shared by every pipeline of a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TargetFormats {
+    pub color: wgpu::TextureFormat,
+    pub sample_count: u32,
+    /// `None` for passes without depth (2D only).
+    pub depth: Option<wgpu::TextureFormat>,
+}
+
+/// Everything that selects a [`wgpu::RenderPipeline`] for one stage draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PipelineKey {
+    /// `GLS_*` bits masked with [`PIPELINE_STATE_BITS`].
+    pub state_bits: u32,
+    /// `GL_Cull` resolved through [`cull_mode`] (the mirror flip is
+    /// applied here, so front-sided in a mirror shares a pipeline with
+    /// back-sided outside one).
+    pub cull: Option<Face>,
+    /// `shader.polygonOffset`.
+    pub polygon_offset: bool,
+    pub tex_env: TexEnv,
+    /// Portal view (`viewParms.isPortal`).
+    pub clip_plane: bool,
+    pub color_format: wgpu::TextureFormat,
+    pub sample_count: u32,
+    pub depth_format: Option<wgpu::TextureFormat>,
+}
+
+impl PipelineKey {
+    pub fn new(state_bits: u32, cull: CullType, mirror: bool, polygon_offset: bool, tex_env: TexEnv, clip_plane: bool, targets: TargetFormats) -> PipelineKey {
+        PipelineKey {
+            state_bits: state_bits & PIPELINE_STATE_BITS,
+            cull: cull_mode(cull, mirror),
+            polygon_offset,
+            tex_env,
+            clip_plane,
+            color_format: targets.color,
+            sample_count: targets.sample_count,
+            depth_format: targets.depth,
+        }
+    }
+
+    pub fn alpha_test(&self) -> AlphaTest {
+        AlphaTest::from_state_bits(self.state_bits)
+    }
+}
+
+/// Builds and memoises the stage pipelines. Owns the shared layouts:
+/// group 0 = [`DrawUniforms`] (dynamic offset), group 1 = texture0,
+/// sampler0, texture1, sampler1. Single-texture pipelines still need
+/// group 1 complete: bind any texture (e.g. `*white`) as texture1.
+pub struct PipelineCache {
+    module: wgpu::ShaderModule,
+    view_layout: wgpu::BindGroupLayout,
+    texture_layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    polygon_offset: PolygonOffset,
+    line_mode: bool,
+    pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
+}
+
+impl PipelineCache {
+    pub fn new(device: &wgpu::Device, polygon_offset: PolygonOffset) -> PipelineCache {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("q3 stage"),
+            source: wgpu::ShaderSource::Wgsl(STAGE_WGSL.into()),
+        });
+        let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("q3 draw uniforms"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: NonZeroU64::new(DRAW_UNIFORMS_SIZE),
+                },
+                count: None,
+            }],
+        });
+        let tex = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let samp = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("q3 stage textures"),
+            entries: &[tex(0), samp(1), tex(2), samp(3)],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("q3 stage"),
+            bind_group_layouts: &[Some(&view_layout), Some(&texture_layout)],
+            immediate_size: 0,
+        });
+        let line_mode = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
+        PipelineCache { module, view_layout, texture_layout, pipeline_layout, polygon_offset, line_mode, pipelines: HashMap::new() }
+    }
+
+    /// Group 0 layout: [`DrawUniforms`] with a dynamic offset.
+    pub fn view_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.view_layout
+    }
+
+    /// Group 1 layout: texture0, sampler0, texture1, sampler1.
+    pub fn texture_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.texture_layout
+    }
+
+    pub fn polygon_offset(&self) -> PolygonOffset {
+        self.polygon_offset
+    }
+
+    /// New `r_offsetFactor` / `r_offsetUnits`; drops every pipeline if
+    /// they changed.
+    pub fn set_polygon_offset(&mut self, offset: PolygonOffset) {
+        if offset != self.polygon_offset {
+            self.polygon_offset = offset;
+            self.pipelines.clear();
+        }
+    }
+
+    /// Whether `GLS_POLYMODE_LINE` draws lines on this device.
+    pub fn supports_line_mode(&self) -> bool {
+        self.line_mode
+    }
+
+    pub fn len(&self) -> usize {
+        self.pipelines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pipelines.is_empty()
+    }
+
+    /// The pipeline for `key`, built on first use.
+    pub fn get(&mut self, device: &wgpu::Device, key: PipelineKey) -> &wgpu::RenderPipeline {
+        if !self.pipelines.contains_key(&key) {
+            let p = self.build(device, &key);
+            self.pipelines.insert(key, p);
+        }
+        &self.pipelines[&key]
+    }
+
+    fn build(&self, device: &wgpu::Device, key: &PipelineKey) -> wgpu::RenderPipeline {
+        let constants = [
+            ("TEX_ENV", key.tex_env.shader_value() as f64),
+            ("ATEST", key.alpha_test().shader_value() as f64),
+            ("CLIP_PLANE", if key.clip_plane { 1.0 } else { 0.0 }),
+        ];
+        let polygon_mode =
+            if key.state_bits & GLS_POLYMODE_LINE != 0 && self.line_mode { wgpu::PolygonMode::Line } else { wgpu::PolygonMode::Fill };
+        let offset = key.polygon_offset.then_some(self.polygon_offset);
+        let label = format!("q3 stage {:#010x} {:?} {:?}", key.state_bits, key.tex_env, key.cull);
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(&label),
+            layout: Some(&self.pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &self.module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(StageVertex::LAYOUT)],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: key.cull,
+                unclipped_depth: false,
+                polygon_mode,
+                conservative: false,
+            },
+            depth_stencil: key.depth_format.map(|f| depth_stencil(key.state_bits, offset, f)),
+            multisample: wgpu::MultisampleState { count: key.sample_count, mask: !0, alpha_to_coverage_enabled: false },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.module,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: key.color_format,
+                    blend: blend_state(key.state_bits),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Samplers
+// ---------------------------------------------------------------------------
+
+/// `r_textureMode` (`modes[]` in tr_image.c).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TextureMode {
+    Nearest,
+    Linear,
+    NearestMipmapNearest,
+    LinearMipmapNearest,
+    NearestMipmapLinear,
+    #[default]
+    LinearMipmapLinear,
+}
+
+impl TextureMode {
+    /// `GL_TextureMode`'s case-insensitive lookup; `None` for a bad name.
+    pub fn from_name(name: &str) -> Option<TextureMode> {
+        const NAMES: [(&str, TextureMode); 6] = [
+            ("GL_NEAREST", TextureMode::Nearest),
+            ("GL_LINEAR", TextureMode::Linear),
+            ("GL_NEAREST_MIPMAP_NEAREST", TextureMode::NearestMipmapNearest),
+            ("GL_LINEAR_MIPMAP_NEAREST", TextureMode::LinearMipmapNearest),
+            ("GL_NEAREST_MIPMAP_LINEAR", TextureMode::NearestMipmapLinear),
+            ("GL_LINEAR_MIPMAP_LINEAR", TextureMode::LinearMipmapLinear),
+        ];
+        NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|&(_, m)| m)
+    }
+
+    /// `(min, mipmap, mag)` = `gl_filter_min` split into its two parts,
+    /// and `gl_filter_max`.
+    pub fn filters(self) -> (wgpu::FilterMode, wgpu::MipmapFilterMode, wgpu::FilterMode) {
+        use wgpu::FilterMode::{Linear as L, Nearest as N};
+        use wgpu::MipmapFilterMode::{Linear as ML, Nearest as MN};
+        match self {
+            TextureMode::Nearest => (N, MN, N),
+            TextureMode::Linear => (L, MN, L),
+            TextureMode::NearestMipmapNearest => (N, MN, N),
+            TextureMode::LinearMipmapNearest => (L, MN, L),
+            TextureMode::NearestMipmapLinear => (N, ML, N),
+            TextureMode::LinearMipmapLinear => (L, ML, L),
+        }
+    }
+
+    fn has_mipmaps(self) -> bool {
+        !matches!(self, TextureMode::Nearest | TextureMode::Linear)
+    }
+}
+
+/// What selects a sampler for an image.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SamplerKey {
+    /// `wrapClampMode == GL_CLAMP` (uploaded as `GL_CLAMP_TO_EDGE`, the
+    /// ioq3 fix) instead of `GL_REPEAT`.
+    pub clamp: bool,
+    /// `image_t.mipmap`: without mipmaps `Upload32` sets both filters to
+    /// `gl_filter_max`.
+    pub mipmap: bool,
+    pub mode: TextureMode,
+    /// `r_ext_texture_filter_anisotropic`; 1 = off. Forced to 1 unless
+    /// every filter is linear (a wgpu requirement).
+    pub anisotropy: u16,
+}
+
+impl SamplerKey {
+    /// From `image_t.wrapClampMode` (a `GL_*` enum).
+    pub fn for_image(wrap_clamp_mode: u32, mipmap: bool, mode: TextureMode, anisotropy: u16) -> SamplerKey {
+        use q3_renderer::qgl::{GL_CLAMP, GL_CLAMP_TO_EDGE};
+        SamplerKey { clamp: matches!(wrap_clamp_mode, GL_CLAMP | GL_CLAMP_TO_EDGE), mipmap, mode, anisotropy }
+    }
+
+    /// The descriptor this key builds.
+    pub fn descriptor(&self) -> wgpu::SamplerDescriptor<'static> {
+        let address = if self.clamp { wgpu::AddressMode::ClampToEdge } else { wgpu::AddressMode::Repeat };
+        let (mut min, mut mip, mag) = self.mode.filters();
+        if !self.mipmap {
+            min = mag;
+            mip = wgpu::MipmapFilterMode::Nearest;
+        }
+        let lod_max_clamp = if self.mipmap && self.mode.has_mipmaps() { 32.0 } else { 0.0 };
+        let all_linear = min == wgpu::FilterMode::Linear
+            && mag == wgpu::FilterMode::Linear
+            && mip == wgpu::MipmapFilterMode::Linear;
+        let anisotropy_clamp = if all_linear { self.anisotropy.clamp(1, 16) } else { 1 };
+        wgpu::SamplerDescriptor {
+            label: Some("q3 image"),
+            address_mode_u: address,
+            address_mode_v: address,
+            address_mode_w: address,
+            mag_filter: mag,
+            min_filter: min,
+            mipmap_filter: mip,
+            lod_min_clamp: 0.0,
+            lod_max_clamp,
+            compare: None,
+            anisotropy_clamp,
+            border_color: None,
+        }
+    }
+}
+
+/// Memoised samplers by [`SamplerKey`]. Clear it on `r_textureMode` or
+/// anisotropy changes only if the old samplers are no longer referenced
+/// (bind groups keep their own handles, so clearing is always safe).
+#[derive(Default)]
+pub struct SamplerCache {
+    samplers: HashMap<SamplerKey, wgpu::Sampler>,
+}
+
+impl SamplerCache {
+    pub fn new() -> SamplerCache {
+        SamplerCache::default()
+    }
+
+    pub fn get(&mut self, device: &wgpu::Device, key: SamplerKey) -> &wgpu::Sampler {
+        self.samplers.entry(key).or_insert_with(|| device.create_sampler(&key.descriptor()))
+    }
+
+    pub fn clear(&mut self) {
+        self.samplers.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.samplers.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.samplers.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use q3_renderer::qgl;
+
+    /// The wgpu factor equivalent to a `glBlendFunc` enum.
+    fn gl_factor(e: u32) -> BlendFactor {
+        match e {
+            qgl::GL_ZERO => BlendFactor::Zero,
+            qgl::GL_ONE => BlendFactor::One,
+            qgl::GL_SRC_COLOR => BlendFactor::Src,
+            qgl::GL_ONE_MINUS_SRC_COLOR => BlendFactor::OneMinusSrc,
+            qgl::GL_DST_COLOR => BlendFactor::Dst,
+            qgl::GL_ONE_MINUS_DST_COLOR => BlendFactor::OneMinusDst,
+            qgl::GL_SRC_ALPHA => BlendFactor::SrcAlpha,
+            qgl::GL_ONE_MINUS_SRC_ALPHA => BlendFactor::OneMinusSrcAlpha,
+            qgl::GL_DST_ALPHA => BlendFactor::DstAlpha,
+            qgl::GL_ONE_MINUS_DST_ALPHA => BlendFactor::OneMinusDstAlpha,
+            qgl::GL_SRC_ALPHA_SATURATE => BlendFactor::SrcAlphaSaturated,
+            _ => panic!("unexpected GL blend enum {e:#x}"),
+        }
+    }
+
+    #[test]
+    fn blend_factors_match_gl_backend() {
+        for src in 0..=GLS_SRCBLEND_BITS {
+            for dst in 0..=(GLS_DSTBLEND_BITS >> 4) {
+                let bits = src | (dst << 4);
+                let gl_src = q3_renderer::tr_backend::src_blend_factor(bits).map(gl_factor);
+                let gl_dst = q3_renderer::tr_backend::dst_blend_factor(bits).map(gl_factor);
+                assert_eq!(src_blend_factor(bits), gl_src, "src bits {bits:#x}");
+                assert_eq!(dst_blend_factor(bits), gl_dst, "dst bits {bits:#x}");
+                let expect = if bits == 0 {
+                    None
+                } else {
+                    match (gl_src, gl_dst) {
+                        (Some(s), Some(d)) => {
+                            let c = BlendComponent { src_factor: s, dst_factor: d, operation: BlendOperation::Add };
+                            Some(BlendState { color: c, alpha: c })
+                        }
+                        _ => None,
+                    }
+                };
+                assert_eq!(blend_state(bits), expect, "bits {bits:#x}");
+                assert_eq!(validate_blend_bits(bits).is_ok(), bits == 0 || (gl_src.is_some() && gl_dst.is_some()));
+            }
+        }
+    }
+
+    #[test]
+    fn blend_state_examples() {
+        assert_eq!(blend_state(GLS_DEPTHMASK_TRUE), None);
+        let add = blend_state(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE).unwrap();
+        assert_eq!((add.color.src_factor, add.color.dst_factor), (BlendFactor::One, BlendFactor::One));
+        assert_eq!(add.alpha, add.color);
+        let sat = blend_state(GLS_SRCBLEND_ALPHA_SATURATE | GLS_DSTBLEND_ONE).unwrap();
+        assert_eq!(sat.color.src_factor, BlendFactor::SrcAlphaSaturated);
+        let filter = blend_state(GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO).unwrap();
+        assert_eq!((filter.color.src_factor, filter.color.dst_factor), (BlendFactor::Dst, BlendFactor::Zero));
+        assert!(validate_blend_bits(GLS_SRCBLEND_ONE).is_err());
+        assert!(validate_blend_bits(GLS_DSTBLEND_ONE).is_err());
+        assert_eq!(blend_state(GLS_SRCBLEND_ONE), None);
+    }
+
+    #[test]
+    fn depth_state_mapping() {
+        let f = wgpu::TextureFormat::Depth24PlusStencil8;
+        let d = depth_stencil(GLS_DEPTHMASK_TRUE, None, f);
+        assert_eq!((d.depth_compare, d.depth_write_enabled), (Some(CompareFunction::LessEqual), Some(true)));
+        assert!(!d.bias.is_enabled());
+        let d = depth_stencil(0, None, f);
+        assert_eq!((d.depth_compare, d.depth_write_enabled), (Some(CompareFunction::LessEqual), Some(false)));
+        let d = depth_stencil(GLS_DEPTHFUNC_EQUAL, None, f);
+        assert_eq!((d.depth_compare, d.depth_write_enabled), (Some(CompareFunction::Equal), Some(false)));
+        let d = depth_stencil(GLS_DEPTHFUNC_EQUAL | GLS_DEPTHMASK_TRUE, None, f);
+        assert_eq!((d.depth_compare, d.depth_write_enabled), (Some(CompareFunction::Equal), Some(true)));
+        let d = depth_stencil(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_TRUE, None, f);
+        assert_eq!((d.depth_compare, d.depth_write_enabled), (Some(CompareFunction::Always), Some(false)));
+        let d = depth_stencil(GLS_DEPTHMASK_TRUE, Some(PolygonOffset::default()), wgpu::TextureFormat::Depth32Float);
+        assert_eq!(d.bias, DepthBiasState { constant: -2, slope_scale: -1.0, clamp: 0.0 });
+        assert_eq!(d.format, wgpu::TextureFormat::Depth32Float);
+        assert_eq!(d.stencil, wgpu::StencilState::default());
+    }
+
+    #[test]
+    fn cull_mapping() {
+        assert_eq!(cull_mode(CullType::FrontSided, false), Some(Face::Front));
+        assert_eq!(cull_mode(CullType::FrontSided, true), Some(Face::Back));
+        assert_eq!(cull_mode(CullType::BackSided, false), Some(Face::Back));
+        assert_eq!(cull_mode(CullType::BackSided, true), Some(Face::Front));
+        assert_eq!(cull_mode(CullType::TwoSided, false), None);
+        assert_eq!(cull_mode(CullType::TwoSided, true), None);
+    }
+
+    #[test]
+    fn tex_env_and_alpha_test() {
+        assert_eq!(TexEnv::from_gl(0), Some(TexEnv::None));
+        assert_eq!(TexEnv::from_gl(qgl::GL_MODULATE), Some(TexEnv::Modulate));
+        assert_eq!(TexEnv::from_gl(qgl::GL_ADD), Some(TexEnv::Add));
+        assert_eq!(TexEnv::from_gl(qgl::GL_DECAL), Some(TexEnv::Decal));
+        assert_eq!(TexEnv::from_gl(qgl::GL_REPLACE), Some(TexEnv::Replace));
+        assert_eq!(TexEnv::from_gl(qgl::GL_CLAMP), None);
+        let vals: Vec<u32> = [TexEnv::None, TexEnv::Modulate, TexEnv::Add, TexEnv::Decal, TexEnv::Replace].iter().map(|e| e.shader_value()).collect();
+        assert_eq!(vals, [0, 1, 2, 3, 4]);
+
+        assert_eq!(AlphaTest::from_state_bits(GLS_DEPTHMASK_TRUE), AlphaTest::None);
+        assert_eq!(AlphaTest::from_state_bits(GLS_ATEST_GT_0), AlphaTest::Gt0);
+        assert_eq!(AlphaTest::from_state_bits(GLS_ATEST_LT_80 | GLS_DEPTHMASK_TRUE), AlphaTest::Lt80);
+        assert_eq!(AlphaTest::from_state_bits(GLS_ATEST_GE_80), AlphaTest::Ge80);
+        assert_eq!(AlphaTest::from_state_bits(GLS_ATEST_GT_0 | GLS_ATEST_GE_80), AlphaTest::None);
+        assert_eq!(AlphaTest::Ge80.shader_value(), 3);
+    }
+
+    #[test]
+    fn layouts() {
+        assert_eq!(std::mem::size_of::<StageVertex>(), 32);
+        assert_eq!(StageVertex::LAYOUT.array_stride, 32);
+        let offs: Vec<u64> = StageVertex::LAYOUT.attributes.iter().map(|a| a.offset).collect();
+        assert_eq!(offs, [0, 12, 20, 28]);
+        assert_eq!(StageVertex::LAYOUT.attributes[3].format, wgpu::VertexFormat::Unorm8x4);
+        assert_eq!(DRAW_UNIFORMS_SIZE, 144);
+        assert_eq!(draw_uniforms_stride(&wgpu::Limits::default()), 256);
+    }
+
+    #[test]
+    fn key_masks_bits_and_folds_mirror() {
+        let t = TargetFormats { color: wgpu::TextureFormat::Rgba16Float, sample_count: 4, depth: Some(wgpu::TextureFormat::Depth24PlusStencil8) };
+        let a = PipelineKey::new(GLS_DEPTHMASK_TRUE | 0x0400_0000, CullType::FrontSided, true, false, TexEnv::None, false, t);
+        let b = PipelineKey::new(GLS_DEPTHMASK_TRUE, CullType::BackSided, false, false, TexEnv::None, false, t);
+        assert_eq!(a.state_bits, GLS_DEPTHMASK_TRUE);
+        assert_eq!(a, b);
+    }
+
+    /// `R_SetupProjection`'s matrix (column-major, GL clip depth).
+    fn q3_projection(znear: f32, zfar: f32) -> [f32; 16] {
+        let depth = zfar - znear;
+        let mut m = [0.0f32; 16];
+        m[0] = 1.0;
+        m[5] = 1.0;
+        m[10] = -(zfar + znear) / depth;
+        m[11] = -1.0;
+        m[14] = -2.0 * zfar * znear / depth;
+        m
+    }
+
+    fn mul(m: &[f32; 16], v: [f32; 4]) -> [f32; 4] {
+        let mut r = [0.0; 4];
+        for (row, out) in r.iter_mut().enumerate() {
+            *out = (0..4).map(|c| m[c * 4 + row] * v[c]).sum();
+        }
+        r
+    }
+
+    #[test]
+    fn projection_remap() {
+        let p = gl_projection_to_wgpu(&q3_projection(4.0, 2048.0));
+        let near = mul(&p, [0.0, 0.0, -4.0, 1.0]);
+        let far = mul(&p, [0.0, 0.0, -2048.0, 1.0]);
+        assert!((near[2] / near[3]).abs() < 1e-6);
+        assert!((far[2] / far[3] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn portal_plane_into_eye_space() {
+        let flip = q3_renderer::tr_backend::S_FLIP_MATRIX;
+        let plane = [0.3, -0.5, 0.8, 12.0];
+        let pe = portal_plane_to_eye(plane);
+        for p in [[1.0f32, 2.0, 3.0], [-7.0, 0.5, 4.0], [0.0, 0.0, 0.0]] {
+            let q3 = plane[0] as f32 * p[0] + plane[1] as f32 * p[1] + plane[2] as f32 * p[2] + plane[3] as f32;
+            let e = mul(&flip, [p[0], p[1], p[2], 1.0]);
+            let eye: f32 = (0..4).map(|i| pe[i] * e[i]).sum();
+            assert!((q3 - eye).abs() < 1e-4, "{q3} vs {eye}");
+        }
+    }
+
+    #[test]
+    fn samplers() {
+        assert_eq!(TextureMode::from_name("gl_linear_mipmap_nearest"), Some(TextureMode::LinearMipmapNearest));
+        assert_eq!(TextureMode::from_name("GL_NEAREST"), Some(TextureMode::Nearest));
+        assert_eq!(TextureMode::from_name("bogus"), None);
+
+        let d = SamplerKey::for_image(qgl::GL_REPEAT, true, TextureMode::default(), 8).descriptor();
+        assert_eq!(d.address_mode_u, wgpu::AddressMode::Repeat);
+        assert_eq!((d.min_filter, d.mag_filter, d.mipmap_filter), (wgpu::FilterMode::Linear, wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear));
+        assert_eq!(d.anisotropy_clamp, 8);
+
+        let d = SamplerKey::for_image(qgl::GL_CLAMP, false, TextureMode::default(), 8).descriptor();
+        assert_eq!(d.address_mode_v, wgpu::AddressMode::ClampToEdge);
+        assert_eq!(d.mipmap_filter, wgpu::MipmapFilterMode::Nearest);
+        assert_eq!(d.lod_max_clamp, 0.0);
+        assert_eq!(d.anisotropy_clamp, 1);
+
+        let d = SamplerKey::for_image(qgl::GL_REPEAT, true, TextureMode::NearestMipmapLinear, 16).descriptor();
+        assert_eq!((d.min_filter, d.mag_filter, d.mipmap_filter), (wgpu::FilterMode::Nearest, wgpu::FilterMode::Nearest, wgpu::MipmapFilterMode::Linear));
+        assert_eq!(d.anisotropy_clamp, 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // Headless GPU tests
+    // -----------------------------------------------------------------------
+
+    const W: u32 = 8;
+    const H: u32 = 8;
+    const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+    const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+    const CLEAR: [f32; 4] = [0.25, 0.25, 0.25, 1.0];
+    const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+    struct Gpu {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    }
+
+    fn gpu() -> Option<Gpu> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        let features = adapter.features() & wgpu::Features::POLYGON_MODE_LINE;
+        let desc = wgpu::DeviceDescriptor { label: Some("q3 pipelines test"), required_features: features, ..Default::default() };
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
+        device.on_uncaptured_error(std::sync::Arc::new(|e| panic!("wgpu uncaptured error: {e}")));
+        Some(Gpu { device, queue })
+    }
+
+    /// One draw of a test case.
+    struct Draw {
+        state_bits: u32,
+        cull: CullType,
+        mirror: bool,
+        polygon_offset: bool,
+        tex_env: TexEnv,
+        clip_plane: Option<[f32; 4]>,
+        t0: [u8; 4],
+        t1: [u8; 4],
+        color: [u8; 4],
+        z: f32,
+        ccw: bool,
+        depth_range: (f32, f32),
+    }
+
+    fn draw(state_bits: u32, t0: [u8; 4]) -> Draw {
+        Draw {
+            state_bits,
+            cull: CullType::TwoSided,
+            mirror: false,
+            polygon_offset: false,
+            tex_env: TexEnv::None,
+            clip_plane: None,
+            t0,
+            t1: [255; 4],
+            color: [255; 4],
+            z: 0.5,
+            ccw: true,
+            depth_range: (0.0, 1.0),
+        }
+    }
+
+    /// A full-viewport quad, counter-clockwise in NDC (GL front) or not.
+    fn quad(z: f32, color: [u8; 4], ccw: bool) -> Vec<StageVertex> {
+        let v = |x: f32, y: f32| StageVertex { position: [x, y, z], tc0: [0.5, 0.5], tc1: [0.5, 0.5], color };
+        let (a, b, c, d) = (v(-1.0, -1.0), v(1.0, -1.0), v(1.0, 1.0), v(-1.0, 1.0));
+        if ccw { vec![a, b, c, a, c, d] } else { vec![a, c, b, a, d, c] }
+    }
+
+    fn texture(g: &Gpu, rgba: [u8; 4]) -> wgpu::TextureView {
+        let size = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+        let t = g.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        g.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+            size,
+        );
+        t.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    fn f16_to_f32(h: u16) -> f32 {
+        let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let exp = ((h >> 10) & 0x1f) as i32;
+        let man = (h & 0x3ff) as f32;
+        sign * match exp {
+            0 => man * 2f32.powi(-24),
+            31 => f32::INFINITY,
+            _ => (1.0 + man / 1024.0) * 2f32.powi(exp - 15),
+        }
+    }
+
+    /// Renders `draws` in one pass and reads back the resolved target.
+    fn render(g: &Gpu, cache: &mut PipelineCache, samplers: &mut SamplerCache, sample_count: u32, draws: &[Draw]) -> Vec<[f32; 4]> {
+        let dev = &g.device;
+        let scope = dev.push_error_scope(wgpu::ErrorFilter::Validation);
+        let targets = TargetFormats { color: COLOR, sample_count, depth: Some(DEPTH) };
+        let extent = wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 };
+        let target = |format, samples, usage| {
+            dev.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: extent,
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let resolved = target(COLOR, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let resolved_view = resolved.create_view(&Default::default());
+        let msaa = (sample_count > 1).then(|| target(COLOR, sample_count, wgpu::TextureUsages::RENDER_ATTACHMENT));
+        let msaa_view = msaa.as_ref().map(|t| t.create_view(&Default::default()));
+        let depth = target(DEPTH, sample_count, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let depth_view = depth.create_view(&Default::default());
+
+        let stride = draw_uniforms_stride(&dev.limits());
+        let ubuf = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: stride * draws.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let view_bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: cache.view_bind_group_layout(),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &ubuf, offset: 0, size: NonZeroU64::new(DRAW_UNIFORMS_SIZE) }),
+            }],
+        });
+        let sampler = samplers.get(dev, SamplerKey::for_image(qgl::GL_CLAMP, false, TextureMode::default(), 1)).clone();
+
+        let mut prepared = Vec::new();
+        for (i, d) in draws.iter().enumerate() {
+            let u = DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: d.clip_plane.unwrap_or([0.0; 4]) };
+            g.queue.write_buffer(&ubuf, i as u64 * stride, bytemuck::bytes_of(&u));
+            let verts = quad(d.z, d.color, d.ccw);
+            let vbuf = dev.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: (verts.len() * std::mem::size_of::<StageVertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            g.queue.write_buffer(&vbuf, 0, bytemuck::cast_slice(&verts));
+            let (v0, v1) = (texture(g, d.t0), texture(g, d.t1));
+            let tex_bg = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: cache.texture_bind_group_layout(),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&v0) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&v1) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&sampler) },
+                ],
+            });
+            let key = PipelineKey::new(d.state_bits, d.cull, d.mirror, d.polygon_offset, d.tex_env, d.clip_plane.is_some(), targets);
+            let pipeline = cache.get(dev, key).clone();
+            prepared.push((pipeline, vbuf, tex_bg, verts.len() as u32, (i as u64 * stride) as u32, d.depth_range));
+        }
+
+        let mut enc = dev.create_command_encoder(&Default::default());
+        {
+            let (view, resolve) = match &msaa_view {
+                Some(m) => (m, Some(&resolved_view)),
+                None => (&resolved_view, None),
+            };
+            let clear = wgpu::Color { r: CLEAR[0] as f64, g: CLEAR[1] as f64, b: CLEAR[2] as f64, a: CLEAR[3] as f64 };
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: resolve,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Store }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            for (pipeline, vbuf, tex_bg, count, offset, (zmin, zmax)) in &prepared {
+                // RF_DEPTHHACK is a viewport depth range, not pipeline state
+                pass.set_viewport(0.0, 0.0, W as f32, H as f32, *zmin, *zmax);
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &view_bg, &[*offset]);
+                pass.set_bind_group(1, tex_bg, &[]);
+                pass.set_vertex_buffer(0, vbuf.slice(..));
+                pass.draw(0..*count, 0..1);
+            }
+        }
+        let row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * H) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &resolved, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(H) } },
+            extent,
+        );
+        g.queue.submit([enc.finish()]);
+        readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("map readback"));
+        dev.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let data = readback.get_mapped_range(..).expect("mapped range");
+        let mut out = Vec::with_capacity((W * H) as usize);
+        for y in 0..H {
+            for x in 0..W {
+                let o = (y * row + x * 8) as usize;
+                let c: [f32; 4] = std::array::from_fn(|i| f16_to_f32(u16::from_le_bytes([data[o + i * 2], data[o + i * 2 + 1]])));
+                out.push(c);
+            }
+        }
+        drop(data);
+        readback.unmap();
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            panic!("wgpu validation error: {e}");
+        }
+        out
+    }
+
+    fn px(img: &[[f32; 4]], x: u32, y: u32) -> [f32; 4] {
+        img[(y * W + x) as usize]
+    }
+
+    #[track_caller]
+    fn assert_rgb(got: [f32; 4], want: [f32; 3], what: &str) {
+        for i in 0..3 {
+            assert!((got[i] - want[i]).abs() < 0.01, "{what}: got {got:?}, want {want:?}");
+        }
+    }
+
+    const B: f32 = 128.0 / 255.0;
+    const Q: f32 = 64.0 / 255.0;
+
+    #[test]
+    fn gpu_draws() {
+        let Some(g) = gpu() else { return };
+        let mut cache = PipelineCache::new(&g.device, PolygonOffset::default());
+        let mut samplers = SamplerCache::new();
+        let bg = [CLEAR[0], CLEAR[1], CLEAR[2]];
+
+        for samples in [1, 4] {
+            let mut run = |draws: &[Draw]| render(&g, &mut cache, &mut samplers, samples, draws);
+            let center = |img: Vec<[f32; 4]>| px(&img, W / 2, H / 2);
+            let tag = |s: &str| format!("{s} x{samples}");
+
+            // opaque: t0 * vertex colour
+            let mut d = draw(GLS_DEPTHMASK_TRUE, [255, 128, 0, 255]);
+            d.color = [128, 128, 128, 255];
+            assert_rgb(center(run(&[d])), [B, B * B, 0.0], &tag("opaque"));
+
+            // additive
+            let d = draw(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE, [128, 64, 0, 255]);
+            assert_rgb(center(run(&[d])), [0.25 + B, 0.25 + Q, 0.25], &tag("additive"));
+
+            // alpha blend
+            let d = draw(GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, [255, 255, 0, 128]);
+            let v = 0.25 * (1.0 - B) + B;
+            assert_rgb(center(run(&[d])), [v, v, 0.25 * (1.0 - B)], &tag("blend"));
+
+            // filter (lightmap pass)
+            let d = draw(GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO, [128, 255, 0, 255]);
+            assert_rgb(center(run(&[d])), [0.25 * B, 0.25, 0.0], &tag("filter"));
+
+            // multitexture
+            let mut d = draw(GLS_DEPTHMASK_TRUE, [255, 128, 64, 255]);
+            d.tex_env = TexEnv::Modulate;
+            d.t1 = [128, 128, 255, 255];
+            assert_rgb(center(run(&[d])), [B, B * B, Q], &tag("mt modulate"));
+            let mut d = draw(GLS_DEPTHMASK_TRUE, [128, 64, 0, 255]);
+            d.tex_env = TexEnv::Add;
+            d.t1 = [64, 64, 64, 255];
+            assert_rgb(center(run(&[d])), [B + Q, Q + Q, Q], &tag("mt add"));
+            let mut d = draw(GLS_DEPTHMASK_TRUE, [200, 200, 200, 255]);
+            d.tex_env = TexEnv::Add;
+            d.t1 = [200, 200, 200, 255];
+            assert_rgb(center(run(&[d])), [1.0, 1.0, 1.0], &tag("mt add clamps"));
+            let mut d = draw(GLS_DEPTHMASK_TRUE, [255, 0, 0, 255]);
+            d.tex_env = TexEnv::Decal;
+            d.t1 = [0, 0, 255, 128];
+            assert_rgb(center(run(&[d])), [1.0 - B, 0.0, B], &tag("mt decal"));
+            let mut d = draw(GLS_DEPTHMASK_TRUE, [255, 0, 0, 255]);
+            d.tex_env = TexEnv::Replace;
+            d.t1 = [0, 255, 0, 255];
+            assert_rgb(center(run(&[d])), [0.0, 1.0, 0.0], &tag("mt replace"));
+
+            // alpha test
+            let red = |bits, a| draw(GLS_DEPTHMASK_TRUE | bits, [255, 0, 0, a]);
+            assert_rgb(center(run(&[red(GLS_ATEST_GT_0, 0)])), bg, &tag("atest gt0 discard"));
+            assert_rgb(center(run(&[red(GLS_ATEST_GT_0, 1)])), [1.0, 0.0, 0.0], &tag("atest gt0 keep"));
+            assert_rgb(center(run(&[red(GLS_ATEST_GE_80, 64)])), bg, &tag("atest ge80 discard"));
+            assert_rgb(center(run(&[red(GLS_ATEST_GE_80, 128)])), [1.0, 0.0, 0.0], &tag("atest ge80 keep"));
+            assert_rgb(center(run(&[red(GLS_ATEST_LT_80, 200)])), bg, &tag("atest lt80 discard"));
+            assert_rgb(center(run(&[red(GLS_ATEST_LT_80, 64)])), [1.0, 0.0, 0.0], &tag("atest lt80 keep"));
+            // a discarded fragment writes no depth either
+            let mut behind = draw(GLS_DEPTHMASK_TRUE, [0, 255, 0, 255]);
+            behind.z = 0.7;
+            assert_rgb(center(run(&[red(GLS_ATEST_GE_80, 64), behind])), [0.0, 1.0, 0.0], &tag("atest no depth"));
+
+            // portal clip plane: keep eye x >= 0 (right half)
+            let mut d = draw(GLS_DEPTHMASK_TRUE, [255, 0, 0, 255]);
+            d.clip_plane = Some([1.0, 0.0, 0.0, 0.0]);
+            let img = run(&[d]);
+            assert_rgb(px(&img, 1, H / 2), bg, &tag("clip plane left"));
+            assert_rgb(px(&img, W - 2, H / 2), [1.0, 0.0, 0.0], &tag("clip plane right"));
+
+            // polygon offset pulls a coplanar decal one depth unit behind in front
+            let base = draw(GLS_DEPTHMASK_TRUE, [255, 0, 0, 255]);
+            let decal = |offset| {
+                let mut d = draw(GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, [0, 0, 255, 255]);
+                d.z = 0.5 + 2f32.powi(-24);
+                d.polygon_offset = offset;
+                d
+            };
+            assert_rgb(center(run(&[draw(GLS_DEPTHMASK_TRUE, [255, 0, 0, 255]), decal(false)])), [1.0, 0.0, 0.0], &tag("no offset"));
+            assert_rgb(center(run(&[base, decal(true)])), [0.0, 0.0, 1.0], &tag("polygon offset"));
+
+            // depth-range hack: the weapon at z 0.9 lands at 0.27 and occludes z 0.5
+            let mut weapon = draw(GLS_DEPTHMASK_TRUE, [255, 0, 0, 255]);
+            weapon.z = 0.9;
+            weapon.depth_range = (0.0, 0.3);
+            let world = draw(GLS_DEPTHMASK_TRUE, [0, 255, 0, 255]);
+            assert_rgb(center(run(&[weapon, world])), [1.0, 0.0, 0.0], &tag("depth hack"));
+
+            // GLS_DEPTHFUNC_EQUAL and GLS_DEPTHTEST_DISABLE
+            let mut eq = draw(GLS_DEPTHFUNC_EQUAL, [0, 255, 0, 255]);
+            eq.z = 0.5;
+            assert_rgb(center(run(&[draw(GLS_DEPTHMASK_TRUE, [255, 0, 0, 255]), eq])), [0.0, 1.0, 0.0], &tag("depth equal"));
+            let mut far = draw(GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_TRUE, [0, 0, 255, 255]);
+            far.z = 0.9;
+            let mut after = draw(GLS_DEPTHMASK_TRUE, [0, 255, 0, 255]);
+            after.z = 0.95;
+            assert_rgb(center(run(&[far, after])), [0.0, 1.0, 0.0], &tag("depthtest disable writes no depth"));
+
+            // culling: Q3 front faces are clockwise on screen
+            for (cull, mirror, ccw, visible) in [
+                (CullType::FrontSided, false, false, true),
+                (CullType::FrontSided, false, true, false),
+                (CullType::FrontSided, true, true, true),
+                (CullType::BackSided, false, true, true),
+                (CullType::BackSided, false, false, false),
+                (CullType::TwoSided, true, false, true),
+            ] {
+                let mut d = draw(GLS_DEPTHMASK_TRUE, [255, 0, 0, 255]);
+                (d.cull, d.mirror, d.ccw) = (cull, mirror, ccw);
+                let want = if visible { [1.0, 0.0, 0.0] } else { bg };
+                assert_rgb(center(run(&[d])), want, &tag(&format!("cull {cull:?} mirror {mirror} ccw {ccw}")));
+            }
+
+            // r_showtris line mode: must build and draw without validation errors
+            let d = draw(GLS_POLYMODE_LINE | GLS_DEPTHMASK_TRUE, [255, 255, 255, 255]);
+            run(&[d]);
+        }
+        assert!(cache.len() > 20, "{} pipelines", cache.len());
+        assert_eq!(samplers.len(), 1);
+
+        // a changed polygon offset flushes the cache
+        cache.set_polygon_offset(PolygonOffset { factor: -2.0, units: -4.0 });
+        assert!(cache.is_empty());
+    }
+}
