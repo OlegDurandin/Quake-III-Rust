@@ -363,6 +363,7 @@ impl WgpuTessSink {
                 if stage == 0 {
                     self.shadow_caster(tr, frame, base, indices, t0, state_bits);
                     self.dlight_caster(tr, frame, base, indices, t0, state_bits);
+                    self.reflector(tr, frame, base, indices, state_bits);
                 }
                 if wants_static_pass(tr, &self.lit, stage, env) {
                     self.static_pass(tr, frame, t0, t1, true, cull, polygon_offset);
@@ -385,6 +386,7 @@ impl WgpuTessSink {
                 if stage == 0 {
                     self.shadow_caster(tr, frame, base, indices, t0, state_bits);
                     self.dlight_caster(tr, frame, base, indices, t0, state_bits);
+                    self.reflector(tr, frame, base, indices, state_bits);
                 }
                 if self.lit.specular && model_diffuse_stage(tr, stage) {
                     self.model_specular(tr, frame, t0, cull, polygon_offset);
@@ -807,6 +809,7 @@ impl WgpuTessSink {
         let indices = batch_indices(tr, frame);
         frame.draw(k, t0, Some(t1), indices, base);
         self.shadow_caster(tr, frame, base, indices, t0, GLS_DEFAULT);
+        self.reflector(tr, frame, base, indices, GLS_DEFAULT);
         if wants_static_pass(tr, &self.lit, 0, GL_MODULATE) {
             self.static_pass(tr, frame, t0, t1, false, cull, false);
         }

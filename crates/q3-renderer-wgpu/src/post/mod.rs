@@ -12,9 +12,9 @@
 //! size. Then, per frame:
 //!
 //! 1. [`PostChain::apply_view`] after the world view is drawn and before
-//!    the 2D: SSAO, then bloom, in place on the view's rectangle of the
-//!    scene texture (as the GL version does, so the HUD neither glows nor
-//!    darkens).
+//!    the 2D: screen-space reflections ([`ssr`], `r_ssr`, ours), SSAO,
+//!    then bloom, in place on the view's rectangle of the scene texture
+//!    (as the GL version does, so the HUD neither glows nor darkens).
 //! 2. [`PostChain::apply_taa`] after that, for the frame's main world view
 //!    alone (`r_taa`, see [`taa`]): the view, drawn with a sub-pixel
 //!    jitter, blended with its reprojected history, in place. Last among
@@ -72,6 +72,7 @@ mod fxaa;
 mod present;
 mod sharpen;
 mod ssao;
+pub mod ssr;
 pub mod taa;
 #[cfg(test)]
 mod tests;
@@ -106,6 +107,15 @@ pub struct SsaoSettings {
     pub show: bool,
 }
 
+/// `r_ssr`: screen-space reflections ([`ssr`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SsrSettings {
+    /// Replace the view with the reflections (`r_ssr 2`, for tuning):
+    /// their colour times their weight, dark red where a reflective pixel
+    /// found nothing.
+    pub show: bool,
+}
+
 /// The post effects of a frame (the cvars).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostSettings {
@@ -122,6 +132,9 @@ pub struct PostSettings {
     pub bloom: Option<(f32, f32)>,
     /// `r_ssao`.
     pub ssao: Option<SsaoSettings>,
+    /// `r_ssr`: the back end records the reflective surfaces and passes
+    /// their mask ([`PostChain::ssr_mask`]) to [`PostChain::apply_view`].
+    pub ssr: Option<SsrSettings>,
     /// `r_taa`: the back end jitters the main world view and calls
     /// [`PostChain::apply_taa`] on it.
     pub taa: bool,
@@ -148,6 +161,7 @@ impl Default for PostSettings {
             tonemap: false,
             bloom: None,
             ssao: None,
+            ssr: None,
             taa: false,
             fxaa: false,
             sharpen: 0.0,
@@ -163,12 +177,13 @@ pub struct PostChain {
     present: present::PresentPass,
     bloom: bloom::BloomPass,
     ssao: ssao::SsaoPass,
+    ssr: ssr::SsrPass,
     taa: taa::TaaPass,
     fxaa: fxaa::FxaaPass,
     sharpen: sharpen::SharpenPass,
     /// Bilinear, edge-clamped.
     sampler: wgpu::Sampler,
-    /// The scene size the SSAO targets are made for.
+    /// The scene size the SSAO and SSR targets are made for.
     size: (u32, u32),
     /// The present chain's two ping-pong targets, the size of the output
     /// (`inter_size`).
@@ -196,6 +211,7 @@ impl PostChain {
             present: present::PresentPass::new(device, output_format),
             bloom: bloom::BloomPass::new(device),
             ssao: ssao::SsaoPass::new(device),
+            ssr: ssr::SsrPass::new(device),
             taa: taa::TaaPass::new(device),
             fxaa: fxaa::FxaaPass::new(device, output_format),
             sharpen: sharpen::SharpenPass::new(device, output_format),
@@ -217,6 +233,16 @@ impl PostChain {
         }
         self.size = (width, height);
         self.ssao.resize(device, width, height);
+        self.ssr.resize(device, width, height);
+    }
+
+    /// The reflectance mask of the screen-space reflections for a scene of
+    /// `width` x `height` ([`crate::reflect`]): an `R8Unorm` view the back
+    /// end draws the view's reflective surfaces into before
+    /// [`PostChain::apply_view`].
+    pub fn ssr_mask(&mut self, device: &wgpu::Device, width: u32, height: u32) -> &wgpu::TextureView {
+        self.resize(device, width, height);
+        self.ssr.mask().expect("sized by resize")
     }
 
     /// (Re)creates the present chain's intermediates for an output of
@@ -232,15 +258,17 @@ impl PostChain {
         }));
     }
 
-    /// SSAO, then bloom, on the 3D view at `viewport` (`[x, y, w, h]`, top
-    /// left origin) of `scene`, in place: call it once the world view is
-    /// drawn and before the 2D.
+    /// Screen-space reflections, SSAO, then bloom, on the 3D view at
+    /// `viewport` (`[x, y, w, h]`, top left origin) of `scene`, in place:
+    /// call it once the world view is drawn and before the 2D.
     ///
     /// `scene` is a [`SCENE_FORMAT`] view of the frame, usable as a texture
     /// and a render attachment. `depth` is the frame's depth (`Depth32Float`,
     /// or `Depth24PlusStencil8` viewed with `TextureAspect::DepthOnly`),
     /// usable as a texture. `projection` is the view's projection as drawn
-    /// (see the module docs); a non-perspective one skips SSAO.
+    /// (see the module docs); a non-perspective one skips SSAO and the
+    /// reflections. `reflections`: [`PostChain::ssr_mask`] holds the
+    /// view's reflective surfaces (else there are none to trace).
     #[allow(clippy::too_many_arguments)]
     pub fn apply_view(
         &mut self,
@@ -250,10 +278,20 @@ impl PostChain {
         depth: &wgpu::TextureView,
         viewport: [u32; 4],
         projection: &[f32; 16],
+        reflections: bool,
         s: &PostSettings,
     ) {
         let size = scene.texture().size();
         let Some(vp) = clip_viewport(viewport, (size.width, size.height)) else { return };
+        if let Some(r) = s.ssr
+            && reflections
+            && let Some(proj) = DepthReconstruction::from_projection(projection)
+        {
+            if self.size != (size.width, size.height) {
+                self.resize(device, size.width, size.height);
+            }
+            self.ssr.apply(device, encoder, &self.sampler, scene, depth, vp, &proj, &r);
+        }
         if let Some(ao) = s.ssao
             && let Some(proj) = DepthReconstruction::from_projection(projection)
         {

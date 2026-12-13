@@ -26,6 +26,8 @@
 //!   bump and specular, drawn by `shaders/lit.wgsl`.
 //! - [`shadowmap`]: the sun shadows cast by models (our extension, off by
 //!   default), drawn by `shaders/shadow.wgsl`.
+//! - [`reflect`]: the reflective surfaces of a view, the mask of the
+//!   screen-space reflections (our extension, off by default).
 //! - [`targets`]: the offscreen scene targets.
 //! - [`post`]: post-processing and the present pass.
 //!
@@ -40,6 +42,7 @@ pub mod lighting;
 pub mod normalmap;
 pub mod pipelines;
 pub mod post;
+pub mod reflect;
 pub mod shadowmap;
 pub mod shadows;
 pub mod sky;

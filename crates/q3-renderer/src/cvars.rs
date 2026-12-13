@@ -95,6 +95,9 @@ pub struct RendererCvars {
     /// Our extension: the most the `r_hdr` shoulder may rise above SDR
     /// white, as a multiple of it (the display's headroom caps it too).
     pub r_hdr_peak: CvarRef,
+    /// Our extension, read only by the wgpu renderer: screen-space
+    /// reflections on the shiny surfaces (0/1, 2 shows them alone).
+    pub r_ssr: CvarRef,
     pub r_ignore_gl_errors: CvarRef,
     pub r_logfile: CvarRef,
     pub r_stencilbits: CvarRef,
@@ -192,6 +195,7 @@ impl RendererCvars {
             r_taa: cv.get("r_taa", "0", ARCHIVE),
             r_hdr: cv.get("r_hdr", "1", ARCHIVE | LATCH),
             r_hdr_peak: cv.get("r_hdrPeak", "4", ARCHIVE),
+            r_ssr: cv.get("r_ssr", "0", ARCHIVE),
             r_picmip: cv.get("r_picmip", "1", al),
             r_round_images_down: cv.get("r_roundImagesDown", "1", al),
             r_color_mip_levels: cv.get("r_colorMipLevels", "0", LATCH),

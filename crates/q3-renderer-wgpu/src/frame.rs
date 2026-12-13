@@ -21,6 +21,7 @@ use q3_renderer::ImageIndex;
 
 use crate::pipelines::{DrawUniforms, PipelineKey, SamplerKey, StageVertex, TargetFormats, TextureMode};
 use crate::dlightshadow::DlightRecording;
+use crate::reflect::ReflectDraw;
 use crate::shadowmap::ShadowRecording;
 
 /// The identity matrix, column-major.
@@ -83,7 +84,9 @@ pub enum Op {
     /// is in GL window coordinates; `projection` is the view's GL
     /// projection (`viewParms.projectionMatrix`). `taa`: it is the
     /// frame's main view under `r_taa`, drawn jittered.
-    EndWorldView { viewport: [i32; 4], projection: [f32; 16], taa: bool },
+    /// `reflect`: the view's [`Frame::reflect`] draws, `(first, count)`
+    /// (`r_ssr`, [`crate::reflect`]).
+    EndWorldView { viewport: [i32; 4], projection: [f32; 16], taa: bool, reflect: (u32, u32) },
     /// Our extension (`r_sunShadows`): before the view that follows, its
     /// sun shadow map is drawn from the casters of
     /// [`ShadowRecording::views`]`[i]` ([`crate::shadowmap`]).
@@ -123,6 +126,13 @@ pub struct Frame {
     pub shadow: ShadowRecording,
     /// Their dlight shadows (our extension).
     pub dlight: DlightRecording,
+    /// `r_ssr` is on: record the reflective surfaces (our extension).
+    pub ssr: bool,
+    /// The reflective surfaces of the recorded views ([`crate::reflect`]).
+    pub reflect: Vec<ReflectDraw>,
+    /// The first of [`Frame::reflect`] not yet given to an
+    /// [`Op::EndWorldView`].
+    pub reflect_start: u32,
 }
 
 impl Frame {
@@ -144,6 +154,9 @@ impl Frame {
             batch_indices: None,
             shadow: ShadowRecording::default(),
             dlight: DlightRecording::default(),
+            ssr: false,
+            reflect: Vec::new(),
+            reflect_start: 0,
         }
     }
 
@@ -164,6 +177,8 @@ impl Frame {
         self.batch_indices = None;
         self.shadow.clear();
         self.dlight.clear();
+        self.reflect.clear();
+        self.reflect_start = 0;
     }
 
     /// `glLoadMatrixf` / the projection / `glClipPlane`: the uniforms of

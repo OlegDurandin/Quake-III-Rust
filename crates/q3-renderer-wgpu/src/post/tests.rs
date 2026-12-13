@@ -255,7 +255,7 @@ fn apply_view(g: &Gpu, w: u32, h: u32, rgb: &[[f32; 3]], depth: &[f32], vp: [u32
     let (_depth_tex, depth) = g.depth(w, h, depth);
     let mut chain = PostChain::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
     chain.resize(&g.device, w, h);
-    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, vp, proj, s));
+    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, vp, proj, false, s));
     g.read_f16(&scene_tex)
 }
 
@@ -362,6 +362,74 @@ fn ssao_darkens_an_inner_corner() {
     assert!(side > 0.49, "side {side}");
     // darkest at the crease
     assert!(column(56) > crease && column(72) > crease);
+}
+
+/// A floor 32 units below the eye up to a red wall 200 ahead, the floor
+/// dark and reflective (`mask`); the scene's RGB after the reflections.
+fn reflect_floor(g: &Gpu, w: u32, h: u32, mask: bool, s: &PostSettings) -> (Vec<[f32; 3]>, Vec<bool>) {
+    let proj = gl_to_wgpu_projection(&gl_projection(0.0));
+    let floor = |[_, dy]: [f32; 2]| dy < 0.0 && 32.0 / -dy < 200.0;
+    let d = depths(w, h, &proj, |[dx, dy]| {
+        let t = if floor([dx, dy]) { 32.0 / -dy } else { 200.0 };
+        [t * dx, t * dy, -t]
+    });
+    let r = DepthReconstruction::from_projection(&proj).unwrap();
+    let is_floor: Vec<bool> = (0..w * h)
+        .map(|i| {
+            let ndc = [((i % w) as f32 + 0.5) / w as f32 * 2.0 - 1.0, 1.0 - ((i / w) as f32 + 0.5) / h as f32 * 2.0];
+            floor([ndc[0] / r.scale[0], ndc[1] / r.scale[1]])
+        })
+        .collect();
+    let rgb: Vec<[f32; 3]> = is_floor.iter().map(|&f| if f { [0.1; 3] } else { [1.0, 0.0, 0.0] }).collect();
+    let (scene_tex, scene) = g.scene(w, h, &rgb);
+    let (_depth_tex, depth) = g.depth(w, h, &d);
+    let mut chain = PostChain::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
+    let m = chain.ssr_mask(&g.device, w, h).texture().clone();
+    let level = (crate::reflect::ENV_REFLECT * 255.0) as u8;
+    let bytes: Vec<u8> = is_floor.iter().map(|&f| if f { level } else { 0 }).collect();
+    g.queue.write_texture(
+        m.as_image_copy(),
+        &bytes,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
+        m.size(),
+    );
+    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, mask, s));
+    (g.read_f16(&scene_tex), is_floor)
+}
+
+#[test]
+fn ssr_reflects_the_wall_in_the_floor() {
+    let Some(g) = gpu() else { return };
+    // 256 wide: rows are multiples of 256 bytes for the mask's copy
+    let (w, h) = (256u32, 96u32);
+    let s = PostSettings { ssr: Some(SsrSettings { show: false }), ..Default::default() };
+    let (out, is_floor) = reflect_floor(&g, w, h, true, &s);
+    let mut red = 0;
+    for (i, c) in out.iter().enumerate() {
+        if !is_floor[i] {
+            // the wall is no reflector
+            assert!((c[0] - 1.0).abs() < 2e-3 && c[1].abs() < 2e-3, "{} {}: {c:?}", i as u32 % w, i as u32 / w);
+            continue;
+        }
+        // the floor only ever mixes in the wall: never brighter than red,
+        // grey channels never above the floor's
+        assert!(c[1] <= 0.1 + 2e-3 && c[2] <= 0.1 + 2e-3 && c[0] <= 1.0 + 2e-3, "{c:?}");
+        if c[0] > c[1] + 0.05 {
+            red += 1;
+        }
+    }
+    // the floor in front of the wall shows it
+    let floor = is_floor.iter().filter(|&&f| f).count();
+    assert!(red > floor / 4, "{red} of {floor}");
+    // the column's floor row nearest the wall reflects most
+    let x = w / 2;
+    let rows: Vec<u32> = (0..h).filter(|&y| is_floor[(y * w + x) as usize]).collect();
+    let (top, bottom) = (out[(rows[0] * w + x) as usize], out[(rows[rows.len() - 1] * w + x) as usize]);
+    assert!(top[0] > bottom[0], "{top:?} {bottom:?}");
+    // with no reflectors recorded, nothing changes
+    let (out, _) = reflect_floor(&g, w, h, false, &s);
+    let grey = f32_of(f16(0.1));
+    assert!(out.iter().zip(&is_floor).all(|(c, &f)| *c == if f { [grey; 3] } else { [1.0, 0.0, 0.0] }));
 }
 
 #[test]
@@ -520,6 +588,7 @@ fn all_passes_together_validate() {
         tonemap: true,
         bloom: Some((0.5, 0.5)),
         ssao: Some(SsaoSettings { radius: 12.0, intensity: 1.5, show: false }),
+        ssr: Some(SsrSettings { show: false }),
         taa: true,
         fxaa: true,
         sharpen: 0.5,
@@ -533,11 +602,11 @@ fn all_passes_together_validate() {
         let mut chain = PostChain::new(&g.device, format);
         chain.resize(&g.device, w, h);
         g.run(|e| {
-            chain.apply_view(&g.device, e, &scene, &depth, [4, 4, 80, 56], &proj, &s);
+            chain.apply_view(&g.device, e, &scene, &depth, [4, 4, 80, 56], &proj, false, &s);
             chain.present(&g.device, e, &scene, &out_view, &s);
             // a second view in the same encoder, and the shown occlusion
             let shown = PostSettings { ssao: Some(SsaoSettings { show: true, ..s.ssao.unwrap() }), ..s };
-            chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, &shown);
+            chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, false, &shown);
             chain.present(&g.device, e, &scene, &out_view, &PostSettings { fxaa: false, ..s });
             chain.present(&g.device, e, &scene, &out_view, &PostSettings { sharpen: 0.0, ..s });
         });
@@ -587,7 +656,7 @@ fn bench_passes_at_1600x1200() {
             for _ in 0..n {
                 if view {
                     e.copy_texture_to_texture(pristine.as_image_copy(), scene_tex.as_image_copy(), scene_tex.size());
-                    chain.apply_view(&g.device, &mut e, &scene, &depth, [0, 0, w, h], &proj, &s);
+                    chain.apply_view(&g.device, &mut e, &scene, &depth, [0, 0, w, h], &proj, true, &s);
                 } else {
                     chain.present(&g.device, &mut e, &scene, &out_view, &s);
                 }

@@ -65,7 +65,8 @@ use crate::pipelines::{
     DRAW_UNIFORMS_SIZE, DrawUniforms, PipelineCache, PipelineKey, PolygonOffset, SamplerCache, SamplerKey, StageVertex, TargetFormats, TexEnv,
     TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
 };
-use crate::post::{PostChain, PostSettings, SCENE_FORMAT, SsaoSettings, TaaView, taa};
+use crate::post::{PostChain, PostSettings, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, taa};
+use crate::reflect::{MaskDraw, ReflectMask};
 use crate::shadowmap::ShadowTarget;
 use crate::targets::{self, MsaaPost, READBACK_FORMAT, SceneTargets};
 use crate::textures::Textures;
@@ -156,6 +157,8 @@ struct Gfx {
     /// The dlights' cube shadow maps (`r_dlightShadows`), made on first
     /// use.
     dlight_shadow: Option<ShadowTarget>,
+    /// The reflectance mask's pipelines (`r_ssr`), made on first use.
+    reflect_mask: Option<ReflectMask>,
 }
 
 /// A `screenshot` waiting for the end of the frame.
@@ -299,6 +302,7 @@ impl WgpuBackend {
             flare_test: None,
             shadow: None,
             dlight_shadow: None,
+            reflect_mask: None,
         });
         self.frame_start = true;
         self.depth_clear = true;
@@ -316,8 +320,9 @@ impl WgpuBackend {
         if let Some(p) = &mut self.pipelines {
             p.set_polygon_offset(PolygonOffset { factor: cv.r_offset_factor.value(), units: cv.r_offset_units.value() });
         }
-        drop(f);
         self.post = post_cvars(cv);
+        f.ssr = self.post.ssr.is_some();
+        drop(f);
     }
 
     // -----------------------------------------------------------------------
@@ -693,7 +698,10 @@ impl WgpuBackend {
         if tr.tess.num_indexes != 0 {
             tr.rb_end_surface()?;
         }
-        self.frame.borrow_mut().ops.push(Op::EndWorldView { viewport, projection, taa });
+        let mut f = self.frame.borrow_mut();
+        let reflect = (f.reflect_start, f.reflect.len() as u32 - f.reflect_start);
+        f.reflect_start = f.reflect.len() as u32;
+        f.ops.push(Op::EndWorldView { viewport, projection, taa, reflect });
         Ok(())
     }
 
@@ -836,20 +844,38 @@ impl WgpuBackend {
                     pass = None;
                     self.depth_clear = true;
                 }
-                Op::EndWorldView { viewport, projection, taa } => {
+                Op::EndWorldView { viewport, projection, taa, reflect } => {
                     pass = None;
                     let taa_view = if *taa { self.taa_view.take() } else { None };
-                    // post-processing of the world view (SSAO, bloom, TAA)
+                    // post-processing of the world view (SSR, SSAO, bloom,
+                    // TAA)
                     if let Some(vp) = wgpu_rect(viewport[0], viewport[1], viewport[2], viewport[3], tw, th) {
                         let projection = gl_projection_to_wgpu(projection);
                         let s = &gfx.scene;
-                        let msaa = gfx.msaa_post.as_ref().filter(|_| settings.ssao.is_some() || settings.bloom.is_some() || taa_view.is_some());
+                        let reflectors = &frame.reflect[reflect.0 as usize..(reflect.0 + reflect.1) as usize];
+                        let ssr = settings.ssr.is_some() && !reflectors.is_empty();
+                        let needs_depth = settings.ssao.is_some() || taa_view.is_some() || ssr;
+                        let msaa = gfx.msaa_post.as_ref().filter(|_| needs_depth || settings.bloom.is_some());
                         if let Some(m) = msaa
-                            && (settings.ssao.is_some() || taa_view.is_some())
+                            && needs_depth
                         {
                             m.resolve_depth(device, encoder, s, vp);
                         }
-                        gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, &settings);
+                        if ssr {
+                            // the view's reflective surfaces into the mask
+                            let draws: Vec<MaskDraw> = reflectors
+                                .iter()
+                                .filter_map(|d| {
+                                    let v = frame.viewports[d.viewport as usize];
+                                    let rect = wgpu_rect(v.x, v.y, v.width, v.height, tw, th)?;
+                                    Some(MaskDraw { draw: *d, rect, depth: (v.min_depth, v.max_depth) })
+                                })
+                                .collect();
+                            let mask = gfx.post_surface.ssr_mask(device, tw, th);
+                            let rm = gfx.reflect_mask.get_or_insert_with(|| ReflectMask::new(device, pipelines));
+                            rm.encode(device, encoder, mask, &s.depth_sample_view, &draws, &gfx.uniform_group, gfx.uniform_stride, &gfx.vertices.buffer, &gfx.indices.buffer);
+                        }
+                        gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, ssr, &settings);
                         if let Some(v) = &taa_view {
                             gfx.post_surface.apply_taa(device, encoder, &s.color_view, &s.depth_sample_view, vp, v);
                         }
@@ -1093,6 +1119,7 @@ fn post_cvars(cv: &RendererCvars) -> PostSettings {
     PostSettings {
         bloom: (cv.r_bloom.integer() != 0).then(|| (cv.r_bloom_threshold.value().max(0.0), cv.r_bloom_intensity.value().max(0.0))),
         ssao: (ssao != 0).then(|| SsaoSettings { radius: cv.r_ssao_radius.value().max(1.0), intensity: cv.r_ssao_intensity.value().max(0.0), show: ssao == 2 }),
+        ssr: (cv.r_ssr.integer() != 0).then(|| SsrSettings { show: cv.r_ssr.integer() == 2 }),
         taa: cv.r_taa.integer() != 0,
         fxaa: cv.r_fxaa.integer() != 0,
         sharpen: cv.r_sharpen.value().clamp(0.0, 1.0),
@@ -1230,7 +1257,10 @@ impl Backend for WgpuBackend {
         self.begin_execute(tr);
         let mut result = Ok(());
         for cmd in cmds {
-            if !matches!(cmd, RenderCommand::DrawSurfs { .. }) {
+            // before anything else lands on the world view: 2D, or another
+            // view (the HUD's 3D models clear the depth); a world view
+            // after it is its main view after a portal's, which waits
+            if !matches!(cmd, RenderCommand::DrawSurfs { refdef, .. } if refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0) {
                 result = self.rb_post_view(tr);
                 if result.is_err() {
                     break;

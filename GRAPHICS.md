@@ -136,7 +136,7 @@ All of these take effect at once, except the latched
 | `0` | nothing: the retail picture | ~800 |
 | `1` | 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~700 |
 | `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`), `r_dlightShadows` | ~490 |
-| `3` | level 2 with `r_ext_multisample 4`, `r_fxaa` and `r_sharpen 0.5` | ~290 |
+| `3` | level 2 with `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5` and `r_ssr` | ~290 |
 
 A level is applied once, when `r_quality` changes (the last level applied
 is kept in `r_qualityApplied`). After that each of its cvars can be
@@ -337,6 +337,35 @@ Models and brush entities receive no dlight shadow (models keep retail's
 per-vertex lighting). Cost: `demo four` (q3dm6) at `r_mode 4`, runs
 alternated, 750 to 774 fps off, 726 to 742 fps on (about 3%).
 
+### Screen-space reflections (wgpu)
+
+`r_ssr 1` (archived, default `0`, wgpu only) makes the shiny surfaces
+reflect what is on screen: chrome trim, polished metal walls, metal
+floors and grates show the walls, lights, players and rockets around
+them. Quake III has no material data, so the shiny surfaces are the
+ones its artists gave a fake reflection:
+
+- shaders with a `tcGen environment` stage (chrome, `*_shiny`, metal
+  supports and doors) reflect 25% head-on;
+- `surfaceparm metalsteps` (metal floors and grates) 15%.
+
+Both reflect more at grazing angles, up to twice that (Fresnel, held
+down because the surfaces are rough). The reflection is traced through
+the depth buffer of the 3D view and blurred a little; it is blended in
+before SSAO and bloom, so it is lit and glows like the rest.
+
+Limits, as with any screen-space reflection: only what is on screen can
+be reflected. Reflections fade out towards the screen's edges, and
+where a ray finds nothing (it leaves the screen, turns back towards the
+camera or reaches the sky) the shader's own fake reflection is all
+that remains. Surfaces behind something in the view show nothing behind
+it. Your gun is neither reflected nor a reflector. Mirrors and portals
+are not traced. `r_ssr 2` shows the reflections alone: their colour
+where a ray hit, dark red where a shiny pixel found nothing. Cost:
+`demo four` (q3dm6) at `r_mode 4` with level 2 of `r_quality`, runs
+alternated, 217 to 223 fps off, 200 to 206 fps on (about 0.4 ms a
+frame, 8%); `r_quality 3` turns it on.
+
 ## Fixes
 
 - **Multisampling on macOS.** The macOS window (NSOpenGL) did not ask
@@ -351,6 +380,15 @@ alternated, 750 to 774 fps off, 726 to 742 fps on (about 3%).
   With `r_gamma 1.8` a shot came out almost white. The shot is now taken
   at the end of the frame, before the gamma pass, and gets the
   correction once, so it matches the screen.
+- **Post-processing under the HUD's 3D models.** SSAO, bloom and TAA
+  run once the world view is drawn, but used to wait for the next
+  command that was not another view. The status bar's 3D heads and
+  icons are views of their own, drawn right after the world, so the
+  post-processing came after them and read their depth instead of the
+  world's. In GL that spoiled only the rectangles of those icons; the
+  wgpu renderer clears the whole depth buffer for each view, so SSAO
+  and TAA's reprojection saw no world at all whenever the HUD was on. A
+  view without the world now runs the pending post-processing first.
 
 ## Map compiler
 

@@ -1026,7 +1026,10 @@ impl TrRenderer {
         let cmds = std::mem::take(&mut self.back_end_data.commands.cmds);
         let mut result = Ok(());
         for cmd in &cmds {
-            if !matches!(cmd, RenderCommand::DrawSurfs { .. }) {
+            // before anything else lands on the world view: 2D, or another
+            // view (the HUD's 3D models clear the depth); a world view
+            // after it is its main view after a portal's, which waits
+            if !matches!(cmd, RenderCommand::DrawSurfs { refdef, .. } if refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0) {
                 result = self.rb_post_view();
                 if result.is_err() {
                     break;
