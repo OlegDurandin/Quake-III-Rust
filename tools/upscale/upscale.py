@@ -13,6 +13,12 @@ own name and format into a pk3 that sorts after the retail ones, so the
 game loads it in their place. HUD, menu, font and icon art is left out:
 the upscaler blurs flat 2D art.
 
+--ui makes a pack of that 2D art instead (menu/, gfx/, icons/, sprites/,
+levelshots/; e.g. zz_hires_ui.pk3): through realesrgan-x4plus-anime,
+which keeps flat colours and hard edges, except the level shots, which
+are pictures of the maps and go through realesrgan-x4plus. None of it
+tiles: it is padded by repeating the edge pixels.
+
 World textures tile: each one is padded with its opposite edges before
 the upscale and cropped after, so the network sees the wrap and leaves
 no seam. Model skins are padded by repeating the edge pixels.
@@ -33,18 +39,25 @@ import zipfile
 import zlib
 
 DIRS = ("textures/", "models/", "env/")
+UI_DIRS = ("menu/", "gfx/", "icons/", "sprites/", "levelshots/")
 MODEL = "realesrgan-x4plus"
+UI_MODEL = "realesrgan-x4plus-anime"
+
+
+def model_for(low, ui):
+    """The upscaler's model for the image `low` (lower case name)."""
+    return UI_MODEL if ui and not low.startswith("levelshots/") else MODEL
 PAD = 16
 
 
-def collect(paks, only):
+def collect(paks, only, dirs):
     """name (lower case) -> (pak path, member name), later paks winning."""
     files = {}
     for p in paks:
         with zipfile.ZipFile(p) as z:
             for n in z.namelist():
                 low = n.lower()
-                if low.startswith(DIRS) and low.endswith((".tga", ".jpg")) and (not only or only in low):
+                if low.startswith(dirs) and low.endswith((".tga", ".jpg")) and (not only or only in low):
                     files[low] = (p, n)
     return files
 
@@ -167,7 +180,7 @@ def sips(*args):
 
 def prepare(job):
     """Source -> padded PNG for the upscaler; returns the crop data."""
-    key, src, work = job
+    key, src, work, model, wrap = job
     png = os.path.join(work, "png", key + ".png")
     sips("-s", "format", "png", src, "--out", png)
     w, h, ch, rows = png_read(png)
@@ -177,9 +190,8 @@ def prepare(job):
     elif ch == 1:
         rows = [bytearray(v for g in r for v in (g, g, g)) for r in rows]
         ch = 3
-    wrap = not os.path.basename(src).split("__")[0] == "models"
     pw, ph, prow, p = pad(w, h, ch, rows, wrap)
-    png_write(os.path.join(work, "pad", key + ".png"), pw, ph, ch, prow)
+    png_write(os.path.join(work, "pad", model, key + ".png"), pw, ph, ch, prow)
     return key, w, h, p
 
 
@@ -212,6 +224,7 @@ def main():
     ap.add_argument("--only", default="", help="only names containing this")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--keep", help="keep the work directory here")
+    ap.add_argument("--ui", action="store_true", help="the 2D art (menus, HUD, icons, sprites, level shots) instead")
     a = ap.parse_args()
 
     if a.pak:
@@ -220,12 +233,12 @@ def main():
         paks = sorted(os.path.join(a.base, f) for f in os.listdir(a.base) if f.lower().startswith("pak") and f.lower().endswith(".pk3"))
     else:
         ap.error("give --base or --pak")
-    files = collect(paks, a.only.lower())
+    files = collect(paks, a.only.lower(), UI_DIRS if a.ui else DIRS)
     print(f"{len(files)} images")
     if not files:
         return
     work = a.keep or tempfile.mkdtemp(prefix="q3upscale-")
-    for d in ("src", "png", "pad", "up", "crop", "pk3"):
+    for d in ("src", "png", "pad", "up", "crop", "pk3", os.path.join("pad", MODEL), os.path.join("pad", UI_MODEL)):
         os.makedirs(os.path.join(work, d), exist_ok=True)
 
     names, jobs = {}, []
@@ -235,7 +248,9 @@ def main():
         with zipfile.ZipFile(pak) as z:
             open(src, "wb").write(z.read(member))
         names[key] = member
-        jobs.append((key, src, work))
+        # world textures and skies tile; model skins and 2D art don't
+        wrap = not a.ui and not low.startswith("models/")
+        jobs.append((key, src, work, model_for(low, a.ui), wrap))
 
     crops = {}
     with concurrent.futures.ProcessPoolExecutor(a.jobs) as ex:
@@ -246,8 +261,11 @@ def main():
 
     print("upscaling", flush=True)
     models = os.path.join(os.path.dirname(os.path.abspath(a.bin)), "models")
-    subprocess.run([a.bin, "-i", os.path.join(work, "pad"), "-o", os.path.join(work, "up"), "-n", MODEL, "-s", "4",
-                    "-m", models, "-f", "png"], check=True, stdout=subprocess.DEVNULL)
+    for model in (MODEL, UI_MODEL):
+        src = os.path.join(work, "pad", model)
+        if os.listdir(src):
+            subprocess.run([a.bin, "-i", src, "-o", os.path.join(work, "up"), "-n", model, "-s", "4",
+                            "-m", models, "-f", "png"], check=True, stdout=subprocess.DEVNULL)
 
     fjobs = []
     for key, (w, h, p) in crops.items():
