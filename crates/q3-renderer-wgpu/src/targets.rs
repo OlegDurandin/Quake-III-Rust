@@ -21,11 +21,17 @@ pub const READBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm
 
 /// The largest sample count up to `requested` (`r_ext_multisample`) that
 /// the scene's colour and depth formats both support; 1 for 0 or 1.
+/// Counts other than WebGPU's guaranteed 4 are the adapter's own and are
+/// valid only with `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`, which the
+/// device requests where the adapter has it (else `r_ext_multisample 2`
+/// made every scene texture and pipeline invalid).
 pub fn sample_count(adapter: &wgpu::Adapter, requested: i32) -> u32 {
+    let specific = adapter.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
     let color = adapter.get_texture_format_features(SCENE_FORMAT).flags;
     let depth = adapter.get_texture_format_features(DEPTH_FORMAT).flags;
     [16, 8, 4, 2]
         .into_iter()
+        .filter(|&n| specific || n == 4)
         .find(|&n| n <= requested.max(1) as u32 && color.sample_count_supported(n) && depth.sample_count_supported(n))
         .unwrap_or(1)
 }
@@ -329,6 +335,29 @@ mod tests {
         queue.submit([encoder.finish()]);
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         assert!(pollster::block_on(scope.pop()).is_none());
+    }
+
+    /// Every `r_ext_multisample` gets a sample count the device accepts
+    /// (2 and 8 were the adapter's own and failed validation without
+    /// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`); skipped without an
+    /// adapter.
+    #[test]
+    fn every_multisample_setting_validates() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
+        // the device as Gpu::new asks for it
+        let features = adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let desc = wgpu::DeviceDescriptor { required_features: features, ..Default::default() };
+        let Ok((device, _queue)) = pollster::block_on(adapter.request_device(&desc)) else { return };
+        for requested in [0, 2, 4, 8, 16] {
+            let samples = sample_count(&adapter, requested);
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let _t = SceneTargets::new(&device, 64, 48, samples);
+            if samples > 1 {
+                let _post = MsaaPost::new(&device, samples);
+            }
+            assert!(pollster::block_on(scope.pop()).is_none(), "r_ext_multisample {requested}: {samples} samples");
+        }
     }
 
     #[test]

@@ -55,8 +55,10 @@ impl Gpu {
         .map_err(|e| e.to_string())?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("q3"),
-            // r_showtris draws lines where the device can
-            required_features: adapter.features() & wgpu::Features::POLYGON_MODE_LINE,
+            // r_showtris draws lines where the device can; the sample
+            // counts beyond WebGPU's 1 and 4 (r_ext_multisample 2, 8) need
+            // the adapter's own format features (targets::sample_count)
+            required_features: adapter.features() & (wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
             required_limits: adapter.limits(),
             ..Default::default()
         }))

@@ -167,6 +167,8 @@ GPU, so effects that only add GPU work cost little:
 | the "best picture" settings above without the lighting | 389 |
 | the lighting settings alone (median of three) | 727 |
 | the "best picture" settings above (median of three) | 365 |
+| everything: the "best picture" settings with `r_taa 1`, `r_sunShadows 1` and `cg_shadows 0` (median of three; 363 without those three in the same series) | 291 |
+| the TAA alternative above (`r_taa 1`, `r_sharpen 0.4`, no multisampling or FXAA) with `r_sunShadows 1` and `cg_shadows 0` (median of three) | 490 |
 | GL, `r_fbo 1` (for comparison) | 755 |
 | GL, `r_fbo 1`, `r_bloom 1` | 753 |
 | GL, `r_fbo 1` and the same "best picture" settings | 441 |
