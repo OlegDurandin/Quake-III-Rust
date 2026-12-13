@@ -21,7 +21,9 @@
 //!    load op) and after each world view, where post-processing hooks in
 //!    ([`PostChain::apply_view`] at [`Op::EndWorldView`]; under
 //!    multisampling with [`MsaaPost`]'s depth resolve before it and colour
-//!    restore after it). Pipelines come
+//!    restore after it; then [`PostChain::apply_taa`] on the frame's main
+//!    world view under `r_taa`, which [`WgpuBackend::rb_draw_surfs`]
+//!    draws with a sub-pixel jitter). Pipelines come
 //!    from the [`PipelineCache`], texture bind groups from a cache keyed by
 //!    the two (image, sampler) pairs.
 //! 3. At `SwapBuffers`, [`WgpuBackend::present_frame`]: the present pass
@@ -63,7 +65,8 @@ use crate::pipelines::{
     DRAW_UNIFORMS_SIZE, DrawUniforms, PipelineCache, PipelineKey, PolygonOffset, SamplerCache, SamplerKey, StageVertex, TargetFormats, TexEnv,
     TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
 };
-use crate::post::{PostChain, PostSettings, SCENE_FORMAT, SsaoSettings};
+use crate::post::{PostChain, PostSettings, SCENE_FORMAT, SsaoSettings, TaaView, taa};
+use crate::shadowmap::ShadowTarget;
 use crate::targets::{self, MsaaPost, READBACK_FORMAT, SceneTargets};
 use crate::textures::Textures;
 
@@ -148,6 +151,8 @@ struct Gfx {
     msaa_post: Option<MsaaPost>,
     /// The depth test of the flares, made on first use.
     flare_test: Option<FlareTest>,
+    /// The sun shadow map (`r_sunShadows`), made on first use.
+    shadow: Option<ShadowTarget>,
 }
 
 /// A `screenshot` waiting for the end of the frame.
@@ -182,7 +187,15 @@ pub struct WgpuBackend {
     depth_clear: bool,
     /// A world view drawn and not post-processed yet (`pending_post` of
     /// the GL back end: done before the next command that isn't a view).
-    pending_post: Option<([i32; 4], [f32; 16])>,
+    pending_post: Option<([i32; 4], [f32; 16], bool)>,
+    /// `r_taa` (our extension): the frames swapped, the jitter's clock.
+    taa_frame: u64,
+    /// The frame's main world view has been drawn (only it is jittered).
+    taa_main_drawn: bool,
+    /// The NDC jitter of the view being drawn (the main world view).
+    view_jitter: Option<[f32; 2]>,
+    /// The main world view's unjittered camera, for [`PostChain::apply_taa`].
+    taa_view: Option<TaaView>,
     /// The frame's `screenshot`s (several may be queued in one frame).
     screenshots: Vec<PendingShot>,
     /// No surface texture until then (the window is occluded).
@@ -206,6 +219,10 @@ impl WgpuBackend {
             frame_start: true,
             depth_clear: true,
             pending_post: None,
+            taa_frame: 0,
+            taa_main_drawn: false,
+            view_jitter: None,
+            taa_view: None,
             screenshots: Vec::new(),
             surface_retry: None,
         }
@@ -272,6 +289,7 @@ impl WgpuBackend {
             post_readback,
             msaa_post: (samples > 1).then(|| MsaaPost::new(device, samples)),
             flare_test: None,
+            shadow: None,
         });
         self.frame_start = true;
         self.depth_clear = true;
@@ -371,6 +389,18 @@ impl WgpuBackend {
         f.clip_plane = clip;
     }
 
+    /// The projection the view is drawn with: `viewParms.projectionMatrix`
+    /// with wgpu's clip z, jittered for the main world view under `r_taa`
+    /// unless `unjittered` (the depth-hacked weapon, which takes no TAA
+    /// history and would otherwise shake).
+    fn view_projection(&self, vp: &ViewParms, unjittered: bool) -> [f32; 16] {
+        let p = gl_projection_to_wgpu(&vp.projection_matrix);
+        match self.view_jitter {
+            Some(j) if !unjittered => taa::jitter_projection(&p, j),
+            _ => p,
+        }
+    }
+
     /// `RB_BeginDrawingView`: any mirrored or portaled views have already
     /// been drawn, so prepare to actually render the visible surfaces for
     /// this view: its viewport, a depth clear, the projection, and the
@@ -388,8 +418,10 @@ impl WgpuBackend {
             f.set_viewport(Viewport { x: rect[0], y: rect[1], width: rect[2], height: rect[3], min_depth: 0.0, max_depth: 1.0 });
             // clip to the plane of the portal
             let clip_plane = if vp.is_portal { portal_plane_to_eye(portal_clip_plane(&vp)) } else { [0.0; 4] };
-            f.set_uniforms(DrawUniforms { modelview: vp.world.model_matrix, projection: gl_projection_to_wgpu(&vp.projection_matrix), clip_plane });
+            f.set_uniforms(DrawUniforms { modelview: vp.world.model_matrix, projection: self.view_projection(&vp, false), clip_plane });
             f.clip_plane = vp.is_portal;
+            // our extension: the view's sun shadow map (r_sunShadows)
+            crate::shadowmap::begin_view(tr, &mut f);
         }
 
         if tr.cvars.r_fastsky.integer() != 0 && tr.back_end.refdef.rdflags & RDF_NOWORLDMODEL == 0 {
@@ -521,6 +553,10 @@ impl WgpuBackend {
                 // change depthrange if needed
                 if old_depth_range != depth_range {
                     f.set_depth_range(0.0, if depth_range { 0.3 } else { 1.0 });
+                    if self.view_jitter.is_some() {
+                        let u = DrawUniforms { projection: self.view_projection(&tr.back_end.view_parms, depth_range), ..f.uniforms_value() };
+                        f.set_uniforms(u);
+                    }
                     old_depth_range = depth_range;
                 }
                 old_entity_num = entity_num;
@@ -547,6 +583,8 @@ impl WgpuBackend {
             f.set_modelview(tr.back_end.view_parms.world.model_matrix);
             if depth_range {
                 f.set_depth_range(0.0, 1.0);
+                let u = DrawUniforms { projection: self.view_projection(&tr.back_end.view_parms, false), ..f.uniforms_value() };
+                f.set_uniforms(u);
             }
         }
 
@@ -614,10 +652,24 @@ impl WgpuBackend {
         tr.back_end.refdef = *refdef;
         tr.back_end.view_parms = *view_parms;
 
-        self.rb_render_draw_surf_list(tr, first, num)?;
-        if refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0 {
-            let v = view_parms;
-            self.pending_post = Some(([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height], v.projection_matrix));
+        // r_taa: the frame's first world view that isn't a portal or
+        // mirror is the main one, drawn jittered (2D, RDF_NOWORLDMODEL
+        // views and sub-views get no TAA)
+        let world = refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0;
+        let v = view_parms;
+        let main = self.post.taa && world && !v.is_portal && !self.taa_main_drawn;
+        if main {
+            self.taa_main_drawn = true;
+            let px = taa::jitter(self.taa_frame);
+            self.view_jitter = Some(taa::jitter_ndc(px, v.viewport_width.max(1) as u32, v.viewport_height.max(1) as u32));
+            let projection = gl_projection_to_wgpu(&v.projection_matrix);
+            self.taa_view = Some(TaaView::new(&projection, &v.world.model_matrix, v.ori.origin.0, self.taa_frame));
+        }
+        let r = self.rb_render_draw_surf_list(tr, first, num);
+        self.view_jitter = None;
+        r?;
+        if world {
+            self.pending_post = Some(([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height], v.projection_matrix, main));
         }
         Ok(())
     }
@@ -626,11 +678,11 @@ impl WgpuBackend {
     /// before anything else lands on them (`rb_post_view` of the GL back
     /// end): records [`Op::EndWorldView`].
     fn rb_post_view(&mut self, tr: &mut TrRenderer) -> Q3Result<()> {
-        let Some((viewport, projection)) = self.pending_post.take() else { return Ok(()) };
+        let Some((viewport, projection, taa)) = self.pending_post.take() else { return Ok(()) };
         if tr.tess.num_indexes != 0 {
             tr.rb_end_surface()?;
         }
-        self.frame.borrow_mut().ops.push(Op::EndWorldView { viewport, projection });
+        self.frame.borrow_mut().ops.push(Op::EndWorldView { viewport, projection, taa });
         Ok(())
     }
 
@@ -654,6 +706,8 @@ impl WgpuBackend {
         // drawn.
         self.present_frame(tr, com);
         tr.back_end.projection_2d = false;
+        self.taa_frame += 1;
+        self.taa_main_drawn = false;
         Ok(())
     }
 
@@ -704,28 +758,7 @@ impl WgpuBackend {
                 continue;
             };
             let pipeline = pipelines.get(device, d.key).clone();
-            let group_key = (d.tex0, d.tex1);
-            let group = match gfx.texture_groups.get(&group_key) {
-                Some(g) => g.clone(),
-                None => {
-                    let view = |t: TexBinding| self.textures.view(t.image).unwrap_or(&gfx.white);
-                    let t1 = d.tex1.unwrap_or(d.tex0);
-                    let s0 = self.samplers.get(device, d.tex0.sampler).clone();
-                    let s1 = self.samplers.get(device, t1.sampler).clone();
-                    let g = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("q3 stage textures"),
-                        layout: pipelines.texture_bind_group_layout(),
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view(d.tex0)) },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&s0) },
-                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(view(t1)) },
-                            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&s1) },
-                        ],
-                    });
-                    gfx.texture_groups.insert(group_key, g.clone());
-                    g
-                }
-            };
+            let group = texture_group(device, pipelines, &self.textures, &mut self.samplers, &mut gfx.texture_groups, &gfx.white, d.tex0, d.tex1);
             resolved.push(Some((pipeline, group)));
         }
 
@@ -736,25 +769,51 @@ impl WgpuBackend {
         let mut cur_uniform = None;
         let mut cur_group = None;
         let mut visible = true;
+        // the sun shadows: the current view's map has casters; group 2 is
+        // bound in the current pass
+        let mut shadow_casters = false;
+        let mut shadow_bound = false;
         for (op, res) in frame.ops.iter().zip(&resolved) {
             match op {
+                Op::ShadowMap(i) => {
+                    pass = None;
+                    let Some(view) = frame.shadow.views.get(*i as usize) else { continue };
+                    shadow_casters = !view.casters.is_empty() || view.debug;
+                    if !shadow_casters {
+                        continue;
+                    }
+                    let draws: Vec<_> = view
+                        .casters
+                        .iter()
+                        .map(|c| {
+                            let p = pipelines.caster(device, c.atest).clone();
+                            (*c, p, texture_group(device, pipelines, &self.textures, &mut self.samplers, &mut gfx.texture_groups, &gfx.white, c.tex, None))
+                        })
+                        .collect();
+                    let target = gfx.shadow.get_or_insert_with(|| ShadowTarget::new(device, pipelines));
+                    target.encode(encoder, &draws, &gfx.uniform_group, gfx.uniform_stride, &gfx.vertices.buffer, &gfx.indices.buffer);
+                }
                 Op::BeginView => {
                     pass = None;
                     self.depth_clear = true;
                 }
-                Op::EndWorldView { viewport, projection } => {
+                Op::EndWorldView { viewport, projection, taa } => {
                     pass = None;
-                    // post-processing of the world view (SSAO, bloom)
+                    let taa_view = if *taa { self.taa_view.take() } else { None };
+                    // post-processing of the world view (SSAO, bloom, TAA)
                     if let Some(vp) = wgpu_rect(viewport[0], viewport[1], viewport[2], viewport[3], tw, th) {
                         let projection = gl_projection_to_wgpu(projection);
                         let s = &gfx.scene;
-                        let msaa = gfx.msaa_post.as_ref().filter(|_| settings.ssao.is_some() || settings.bloom.is_some());
+                        let msaa = gfx.msaa_post.as_ref().filter(|_| settings.ssao.is_some() || settings.bloom.is_some() || taa_view.is_some());
                         if let Some(m) = msaa
-                            && settings.ssao.is_some()
+                            && (settings.ssao.is_some() || taa_view.is_some())
                         {
                             m.resolve_depth(device, encoder, s, vp);
                         }
                         gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, &settings);
+                        if let Some(v) = &taa_view {
+                            gfx.post_surface.apply_taa(device, encoder, &s.color_view, &s.depth_sample_view, vp, v);
+                        }
                         if let Some(m) = msaa {
                             m.restore_color(device, encoder, s, vp);
                         }
@@ -792,6 +851,7 @@ impl WgpuBackend {
                             self.depth_clear = false;
                             p.set_vertex_buffer(0, gfx.vertices.buffer.slice(..));
                             p.set_index_buffer(gfx.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+                            shadow_bound = false;
                             cur_pipeline = None;
                             cur_viewport = None;
                             cur_uniform = None;
@@ -813,6 +873,15 @@ impl WgpuBackend {
                     }
                     if !visible {
                         continue;
+                    }
+                    if d.key.lit.pass.is_shadow() {
+                        // a sun shadow receiver: nothing to do without a
+                        // caster; else the shadow map in group 2
+                        let Some(shadow) = gfx.shadow.as_ref().filter(|_| shadow_casters) else { continue };
+                        if !shadow_bound {
+                            shadow_bound = true;
+                            p.set_bind_group(2, shadow.group(), &[]);
+                        }
                     }
                     if cur_pipeline != Some(d.key) {
                         cur_pipeline = Some(d.key);
@@ -966,19 +1035,55 @@ impl WgpuBackend {
 /// occlusion), `r_ssao_radius`, `r_ssao_intensity` and `r_bloom`,
 /// `r_bloom_threshold`, `r_bloom_intensity` as the GL back end reads them
 /// (`rb_post_view`; the bloom threshold still in displayed units), and the
-/// wgpu-only `r_fxaa`, `r_sharpen` (0..1), `r_saturation`, `r_contrast`.
+/// wgpu-only `r_taa`, `r_fxaa`, `r_sharpen` (0..1), `r_saturation`,
+/// `r_contrast`.
 /// The present ramp is left neutral.
 fn post_cvars(cv: &RendererCvars) -> PostSettings {
     let ssao = cv.r_ssao.integer();
     PostSettings {
         bloom: (cv.r_bloom.integer() != 0).then(|| (cv.r_bloom_threshold.value().max(0.0), cv.r_bloom_intensity.value().max(0.0))),
         ssao: (ssao != 0).then(|| SsaoSettings { radius: cv.r_ssao_radius.value().max(1.0), intensity: cv.r_ssao_intensity.value().max(0.0), show: ssao == 2 }),
+        taa: cv.r_taa.integer() != 0,
         fxaa: cv.r_fxaa.integer() != 0,
         sharpen: cv.r_sharpen.value().clamp(0.0, 1.0),
         saturation: cv.r_saturation.value().clamp(0.0, 4.0),
         contrast: cv.r_contrast.value().clamp(0.0, 4.0),
         ..PostSettings::default()
     }
+}
+
+/// Group 1 of a draw: textures `tex0` and `tex1` (`None`: `tex0` again)
+/// with their samplers, from `groups` or made and kept there.
+#[allow(clippy::too_many_arguments)]
+fn texture_group(
+    device: &wgpu::Device,
+    pipelines: &PipelineCache,
+    textures: &Textures,
+    samplers: &mut SamplerCache,
+    groups: &mut HashMap<(TexBinding, Option<TexBinding>), wgpu::BindGroup>,
+    white: &wgpu::TextureView,
+    tex0: TexBinding,
+    tex1: Option<TexBinding>,
+) -> wgpu::BindGroup {
+    if let Some(g) = groups.get(&(tex0, tex1)) {
+        return g.clone();
+    }
+    let view = |t: TexBinding| textures.view(t.image).unwrap_or(white);
+    let t1 = tex1.unwrap_or(tex0);
+    let s0 = samplers.get(device, tex0.sampler).clone();
+    let s1 = samplers.get(device, t1.sampler).clone();
+    let g = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("q3 stage textures"),
+        layout: pipelines.texture_bind_group_layout(),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view(tex0)) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&s0) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(view(t1)) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&s1) },
+        ],
+    });
+    groups.insert((tex0, tex1), g.clone());
+    g
 }
 
 /// Group 0 over the uniform buffer `buffer`.
@@ -1146,9 +1251,12 @@ impl Backend for WgpuBackend {
         self.textures.clear();
         self.frame.borrow_mut().clear();
         self.pending_post = None;
+        self.taa_view = None;
         self.screenshots.clear();
         if let Some(gfx) = &mut self.gfx {
             gfx.texture_groups.clear();
+            // a map change: no history carries over
+            gfx.post_surface.reset_taa();
         }
         if destroy_window {
             self.gfx = None;

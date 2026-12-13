@@ -530,6 +530,20 @@ pub struct SkyParms {
     pub innerbox: [Option<ImageIndex>; 6],
 }
 
+/// A sky shader's `q3map_sun <r> <g> <b> <intensity> <degrees> <elevation>`
+/// (our addition: the C renderer keeps only the last one parsed, in
+/// `tr.sunLight` / `tr.sunDirection`; the wgpu renderer's sun shadows
+/// want the one of the map's sky). Same math as q3map's `ParseShaderFile`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Sun {
+    /// The colour normalized to length 1, times the intensity: q3map's
+    /// `sunLight`, in lightmap byte units before the overbright shift.
+    pub light: Vec3,
+    /// Unit vector towards the sun: `(cos a cos b, sin a cos b, sin b)`
+    /// for `a` degrees around from +x and elevation `b`.
+    pub direction: Vec3,
+}
+
 /// `fogParms_t`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FogParms {
@@ -579,6 +593,8 @@ pub struct Shader {
     pub entity_mergable: bool,
     pub is_sky: bool,
     pub sky: SkyParms,
+    /// `q3map_sun` of this shader (our addition; see [`Sun`]).
+    pub sun: Option<Sun>,
     pub fog_parms: FogParms,
     /// Distance to fog out at.
     pub portal_range: f32,

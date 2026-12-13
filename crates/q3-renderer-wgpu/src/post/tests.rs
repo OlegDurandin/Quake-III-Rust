@@ -520,6 +520,7 @@ fn all_passes_together_validate() {
         tonemap: true,
         bloom: Some((0.5, 0.5)),
         ssao: Some(SsaoSettings { radius: 12.0, intensity: 1.5, show: false }),
+        taa: true,
         fxaa: true,
         sharpen: 0.5,
         saturation: 1.2,
@@ -599,5 +600,118 @@ fn bench_passes_at_1600x1200() {
         frames(2);
         let [record, submit, wait] = frames(FRAMES);
         println!("{name}: per frame {record:.3} ms recording, {submit:.3} ms finish + submit, {wait:.3} ms waiting for the GPU");
+    }
+}
+
+/// Runs `frames` frames of TAA on a `w` x `h` view: frame `i` shows
+/// `rgb(i)` at `depth(i)` from camera `view(i)`. The scene of the last.
+fn taa_frames(
+    g: &Gpu,
+    w: u32,
+    h: u32,
+    frames: u64,
+    rgb: impl Fn(u64) -> Vec<[f32; 3]>,
+    depth: impl Fn(u64) -> Vec<f32>,
+    view: impl Fn(u64) -> TaaView,
+) -> Vec<[f32; 3]> {
+    let mut chain = PostChain::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
+    chain.resize(&g.device, w, h);
+    let mut out = Vec::new();
+    for i in 0..frames {
+        let (scene_tex, scene) = g.scene(w, h, &rgb(i));
+        let (_depth_tex, d) = g.depth(w, h, &depth(i));
+        g.run(|e| chain.apply_taa(&g.device, e, &scene, &d, [0, 0, w, h], &view(i)));
+        out = g.read_f16(&scene_tex);
+    }
+    out
+}
+
+/// A hard slanted edge drawn with 16 jittered frames converges to the
+/// 4x4 supersampled box average of the same edge, far closer than the
+/// aliased frame is.
+#[test]
+fn taa_converges_to_the_supersampled_edge() {
+    let Some(g) = gpu() else { return };
+    let (w, h) = (48u32, 32u32);
+    // white below the line y = 0.37 x + 9.3 (pixel units, y down)
+    let edge = |x: f32, y: f32| if y > 0.37 * x + 9.3 { 1.0 } else { 0.0 };
+    // a pixel's centre sees the content moved by the jitter
+    let frame = |i: u64| -> Vec<[f32; 3]> {
+        let [jx, jy] = taa::jitter(i);
+        (0..w * h).map(|k| [edge((k % w) as f32 + 0.5 - jx, (k / w) as f32 + 0.5 - jy); 3]).collect()
+    };
+    let reference: Vec<f32> = (0..w * h)
+        .map(|k| {
+            let (x, y) = ((k % w) as f32, (k / w) as f32);
+            (0..16).map(|s| edge(x + (s % 4) as f32 / 4.0 + 0.125, y + (s / 4) as f32 / 4.0 + 0.125)).sum::<f32>() / 16.0
+        })
+        .collect();
+    let edge_px: Vec<usize> = (0..reference.len()).filter(|&k| reference[k] > 0.0 && reference[k] < 1.0).collect();
+    assert!(edge_px.len() > 40);
+    let err = |img: &[[f32; 3]]| edge_px.iter().map(|&k| (img[k][0] - reference[k]).abs()).sum::<f32>() / edge_px.len() as f32;
+    let aliased: Vec<[f32; 3]> = (0..w * h).map(|k| [edge((k % w) as f32 + 0.5, (k / w) as f32 + 0.5); 3]).collect();
+    let out = taa_frames(&g, w, h, JITTER, frame, |_| vec![0.5; (w * h) as usize], |i| taa::tests::view_at([0.0; 3], i));
+    let (e_taa, e_aliased) = (err(&out), err(&aliased));
+    println!("edge error: taa {e_taa:.4}, aliased {e_aliased:.4}");
+    assert!(e_taa < 0.08, "{e_taa}");
+    assert!(e_taa < e_aliased / 3.0, "{e_taa} vs {e_aliased}");
+    // over the whole view too, and nothing far from the edge changes
+    let all = out.iter().zip(&reference).map(|(c, r)| (c[0] - r).abs()).sum::<f32>() / reference.len() as f32;
+    assert!(all < 0.02, "{all}");
+    for (k, c) in out.iter().enumerate() {
+        if reference[k] == 0.0 || reference[k] == 1.0 {
+            let (x, y) = ((k as u32 % w) as f32 + 0.5, (k as u32 / w) as f32 + 0.5);
+            if (y - (0.37 * x + 9.3)).abs() > 2.5 {
+                assert!((c[0] - reference[k]).abs() < 1e-3, "{k}: {c:?}");
+            }
+        }
+    }
+}
+
+const JITTER: u64 = taa::JITTER_SAMPLES as u64;
+
+/// A flat image stays flat (and HDR values survive the highlight squeeze).
+#[test]
+fn taa_leaves_a_flat_image_alone() {
+    let Some(g) = gpu() else { return };
+    let (w, h) = (16u32, 16u32);
+    for c in [[0.4, 0.5, 0.6], [3.0, 1.5, 0.25]] {
+        let out = taa_frames(&g, w, h, 20, |_| vec![c; (w * h) as usize], |_| vec![0.5; (w * h) as usize], |i| taa::tests::view_at([0.0; 3], i));
+        for v in out {
+            for k in 0..3 {
+                assert!((v[k] - c[k]).abs() <= 2e-3 * c[k].max(1.0), "{v:?} vs {c:?}");
+            }
+        }
+    }
+}
+
+/// The weapon (depth below 0.3) takes no history; a camera cut and a
+/// frame without the view reset it: the current frame alone comes out.
+#[test]
+fn taa_rejects_the_weapon_and_resets_on_cuts() {
+    let Some(g) = gpu() else { return };
+    let (w, h) = (16u32, 16u32);
+    let n = (w * h) as usize;
+    let colour = |i: u64| if i < 6 { [0.2, 0.2, 0.2] } else { [0.9, 0.6, 0.3] };
+    let flat = |i: u64| vec![colour(i); n];
+    let near = |_| vec![0.5; n];
+    let only = |out: Vec<[f32; 3]>, c: [f32; 3]| out.iter().all(|v| (0..3).all(|k| (v[k] - c[k]).abs() < 2e-3));
+    // a cut: the camera jumps at frame 6
+    let jump = |i: u64| taa::tests::view_at([if i < 6 { 0.0 } else { 500.0 }, 0.0, 0.0], i);
+    assert!(only(taa_frames(&g, w, h, 7, flat, near, jump), colour(6)));
+    // a gap in the frame counter at frame 6
+    let gap = |i: u64| taa::tests::view_at([0.0; 3], if i < 6 { i } else { i + 5 });
+    assert!(only(taa_frames(&g, w, h, 7, flat, near, gap), colour(6)));
+    // without a cut the old colour lingers (clamped to the new
+    // neighbourhood, which is flat: it is the new one); a two-tone frame
+    // with the weapon in the left half keeps the weapon exact
+    let still = |i: u64| taa::tests::view_at([0.0; 3], i);
+    let tones = |i: u64| (0..n).map(|k| if (k as u32 % w) < 8 { colour(i) } else { [0.5; 3] }).collect::<Vec<_>>();
+    let weapon = |i: u64| (0..n).map(|k| if (k as u32 % w) < 8 && i >= 3 { 0.2 } else { 0.5 }).collect::<Vec<_>>();
+    let out = taa_frames(&g, w, h, 7, tones, weapon, still);
+    for (k, v) in out.iter().enumerate() {
+        if (k as u32 % w) < 8 {
+            assert!((0..3).all(|c| (v[c] - colour(6)[c]).abs() < 2e-3), "{k}: {v:?}");
+        }
     }
 }

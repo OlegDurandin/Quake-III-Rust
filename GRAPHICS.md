@@ -77,14 +77,35 @@ Settings it reads:
   `r_fbo` itself is not needed. `r_supersample 2` works without it: the
   scene is drawn at twice the window's size and the present pass averages
   each 2x2 block. `r_ssao` and `r_bloom` work with multisampling.
-- four of its own, archived, which the GL renderer ignores for now:
+- five of its own, archived, which the GL renderer ignores for now:
 
 | Cvar | Default | Effect |
 |---|---|---|
+| `r_taa` | `0` | `1`: temporal antialiasing of the 3D view (see below). Smooths geometry edges about as well as `r_ext_multisample 4`, and also the edges inside textures, alpha-tested grates and shimmering highlights, for almost no cost; the picture is a little softer, and things that move on their own can leave a faint trail. |
 | `r_fxaa` | `0` | `1`: FXAA on the presented frame. Smooths the edges multisampling misses (alpha-tested grates and foliage, edges inside textures) for almost no cost, at the price of a little softness. |
 | `r_sharpen` | `0` | Contrast-adaptive sharpening (in the manner of AMD's CAS), `0` (off) to `1`. Brings back texture detail that FXAA, supersampling or `r_picmip 1` soften. |
 | `r_saturation` | `1` | Colour saturation of the presented frame: `1` is unchanged, `0` grey, above 1 more vivid. |
 | `r_contrast` | `1` | Contrast about mid grey: `1` is unchanged. |
+
+**Temporal antialiasing (`r_taa 1`).** Each frame the main 3D view is
+drawn shifted by a different fraction of a pixel (a 16-frame Halton
+pattern), and blended with the frames before it, so a still picture
+converges to one sampled 16 times per pixel. The earlier frames are
+moved to where the camera now sees them, from the depth buffer and the
+two cameras; the game has no motion vectors, so players, rockets and
+other things that move on their own are reprojected as if they stood
+still, and what would smear is pulled back to the colours around each
+pixel (a clamp in YCoCg). On turns and strafes this keeps edges smooth
+without visible trails, but textures lose some sharpness while the view
+moves; a moving model can leave a faint, short trail. The history is
+dropped on a teleport or another jump of the camera, a change of map or
+resolution, `vid_restart`, and after any frame without a 3D view
+(menus). Only the main view is blended: the HUD, the 3D heads of the
+status bar, the menus and the inside of mirrors and portals are not;
+the weapon is drawn without the shift and takes no history (as without
+TAA). With `r_taa 1`, FXAA has little left to do; `r_sharpen` (about
+0.4) is recommended to win back the softness. It works with and without
+`r_ext_multisample`, and with `r_supersample 2` (not needed).
 
 All of these take effect at once, except the latched
 `r_ext_multisample`, anisotropy cvars, `r_supersample` and `r_picmip`
@@ -113,6 +134,15 @@ seta r_specularScale 0.25
 
 The last six are the [modern lighting](#modern-lighting-wgpu) below.
 
+An alternative for the antialiasing: `r_taa 1` and `r_sharpen 0.4` in
+place of `r_ext_multisample 4`, `r_fxaa 1` and `r_sharpen 0.5`. In still
+screenshots of q3dm17 and q3tourney2 geometry edges look about the same
+as with multisampling and FXAA, and the edges inside textures and the
+specular shimmer are steadier; it is much cheaper (multisampling makes
+the post effects dearer, see below), but the picture is softer in motion
+and models moving across the view may leave a faint trail. Using both
+(`r_ext_multisample 4` with `r_taa 1`) works but costs the most.
+
 Cost on an Apple M2 Pro, `timedemo 1` of `demo four` at `r_mode 4`
 (1600x1200) with `com_maxfps 0` and `r_swapInterval 0`, the median of
 five runs. At these rates the game is limited by the CPU more than by the
@@ -128,9 +158,11 @@ GPU, so effects that only add GPU work cost little:
 | `r_sharpen 0.5` | 809 |
 | `r_saturation 1.1`, `r_contrast 1.05` | 809 |
 | `r_ext_texture_filter_anisotropic 1`, `r_ext_max_anisotropy 16` | 818 |
+| `r_taa 1` (median of three; 807 without it in the same series) | 785 |
 | `r_ext_multisample 4` | 760 |
 | `r_ext_multisample 4`, `r_ssao 1` | 505 |
 | `r_ext_multisample 4`, `r_bloom 1` | 629 |
+| `r_ext_multisample 4`, `r_taa 1` (median of three; 776 without TAA) | 471 |
 | `r_supersample 2` (3200x2400) | 783 |
 | the "best picture" settings above without the lighting | 389 |
 | the lighting settings alone (median of three) | 727 |
@@ -189,6 +221,39 @@ metal, so 0.25 is the better value. Generated bumps are a guess as well:
 painted detail, signs and lettering get relief they should not have. If
 that bothers you, leave `r_normalMapping` and `r_deluxeLight` off;
 `r_dlightMode 1` and `r_specular 1` still work without them.
+
+### Sun shadows from models (wgpu)
+
+Retail bakes the world's sun shadows into the lightmaps; players, items
+and other moving models cast none. `r_sunShadows 1` (archived, default
+`0`, wgpu only) makes MD3 models cast a sun shadow onto the world and onto
+other models (and themselves).
+
+- **The sun** is the `q3map_sun` of the map's sky shader, the same
+  direction and colour q3map baked the map with. Maps without one (q3dm16,
+  q3dm18 and some custom maps) get no sun shadows.
+- **Shadow map**: one 2048² depth map along the sun, fitted to the first
+  1500 units of the view and snapped to whole texels, so shadows don't
+  shimmer when you move. Filtered with a 3x3 tent of bilinear
+  comparisons (soft edges about 4 texels, roughly 7 units, wide).
+- **How dark**: a shadow takes away only the sun's part of the light.
+  That part is estimated per pixel from the lightmap and the sun's
+  intensity, so a model's shadow ends as dark as the baked shadows
+  nearby. Where the baked light shows the world already shades the sun,
+  or where a ray from the surface towards the sun doesn't reach the sky
+  (indoors, under roofs; traced through the BSP once per vertex and
+  cached), nothing more is darkened. At most 85% of the light is removed.
+- `r_sunShadows 2` shows where and how much a shadow would darken: every
+  surface in range is drawn fully shadowed.
+
+Limits: only models drawn in the view cast, so a player just off screen
+casts no shadow into it, and your own body casts none in first person
+(use `cg_thirdPerson 1` to see it). Doors, platforms, sprites and
+vertex-lit world surfaces neither cast nor receive. Shadows stop at 1500
+units, fading out at the map's edge. `cg_shadows` blobs or stencil
+shadows still draw on top; `cg_shadows 0` is recommended with it. Cost:
+`demo four` (q3dm6) at `r_mode 4`, median of three, 778 fps off, 740 fps
+on (about 5%).
 
 ## Fixes
 

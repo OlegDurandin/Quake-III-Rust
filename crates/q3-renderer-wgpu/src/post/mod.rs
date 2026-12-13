@@ -2,8 +2,8 @@
 //!
 //! Not in Quake III 1.32: ports of the GL renderer's extensions in
 //! `q3-platform` (`scene.rs` `r_fbo`, `bloom.rs` `r_bloom`, `ssao.rs`
-//! `r_ssao`) plus FXAA, contrast-adaptive sharpening and colour grading,
-//! written against plain wgpu.
+//! `r_ssao`) plus temporal antialiasing, FXAA, contrast-adaptive
+//! sharpening and colour grading, written against plain wgpu.
 //!
 //! # Frame
 //!
@@ -15,7 +15,13 @@
 //!    the 2D: SSAO, then bloom, in place on the view's rectangle of the
 //!    scene texture (as the GL version does, so the HUD neither glows nor
 //!    darkens).
-//! 2. [`PostChain::present`] at the end: the scene into the output
+//! 2. [`PostChain::apply_taa`] after that, for the frame's main world view
+//!    alone (`r_taa`, see [`taa`]): the view, drawn with a sub-pixel
+//!    jitter, blended with its reprojected history, in place. Last among
+//!    the view passes, so it also smooths the SSAO pattern and bloom's
+//!    flicker on aliased highlights; before the 2D, so the HUD is never
+//!    blended.
+//! 3. [`PostChain::present`] at the end: the scene into the output
 //!    (swapchain) texture, through
 //!    - **present**: overbright `2^bits`, gamma `pow(c, 1/gamma)`, the
 //!      `r_tonemap` shoulder above [`TONEMAP_KNEE`] (else the clamp), then
@@ -23,7 +29,7 @@
 //!      the linear, unbounded scene into display-referred 0..1 values;
 //!      grading is per pixel, so it rides along instead of costing a pass
 //!      (a 3D LUT would go here too).
-//!    - **FXAA**: its thresholds are perceptual and assume gamma-space
+//!    - **FXAA**: (redundant after TAA) its thresholds are perceptual and assume gamma-space
 //!      0..1 input; on the HDR scene, overbright highlights would swamp
 //!      the edge detection and blends would be wrong after the shoulder.
 //!    - **sharpen** (CAS): last, so FXAA sees the edges unsharpened (a
@@ -66,12 +72,14 @@ mod fxaa;
 mod present;
 mod sharpen;
 mod ssao;
+pub mod taa;
 #[cfg(test)]
 mod tests;
 
 pub use bloom::{LEVELS, gaussian_taps, level_sizes};
 pub use present::{TONEMAP_KNEE, present_curve};
 pub use ssao::{DepthReconstruction, SAMPLES, gl_to_wgpu_projection, kernel};
+pub use taa::TaaView;
 
 use wgpu::util::DeviceExt;
 
@@ -108,6 +116,9 @@ pub struct PostSettings {
     pub bloom: Option<(f32, f32)>,
     /// `r_ssao`.
     pub ssao: Option<SsaoSettings>,
+    /// `r_taa`: the back end jitters the main world view and calls
+    /// [`PostChain::apply_taa`] on it.
+    pub taa: bool,
     /// FXAA on the presented image.
     pub fxaa: bool,
     /// Contrast-adaptive sharpening, 0 (off) to 1.
@@ -127,6 +138,7 @@ impl Default for PostSettings {
             tonemap: false,
             bloom: None,
             ssao: None,
+            taa: false,
             fxaa: false,
             sharpen: 0.0,
             saturation: 1.0,
@@ -140,6 +152,7 @@ pub struct PostChain {
     present: present::PresentPass,
     bloom: bloom::BloomPass,
     ssao: ssao::SsaoPass,
+    taa: taa::TaaPass,
     fxaa: fxaa::FxaaPass,
     sharpen: sharpen::SharpenPass,
     /// Bilinear, edge-clamped.
@@ -170,6 +183,7 @@ impl PostChain {
             present: present::PresentPass::new(device, output_format),
             bloom: bloom::BloomPass::new(device),
             ssao: ssao::SsaoPass::new(device),
+            taa: taa::TaaPass::new(device),
             fxaa: fxaa::FxaaPass::new(device, output_format),
             sharpen: sharpen::SharpenPass::new(device, output_format),
             sampler,
@@ -237,6 +251,32 @@ impl PostChain {
         if let Some((threshold, intensity)) = s.bloom {
             self.bloom.apply(device, encoder, &self.sampler, scene, (size.width, size.height), vp, threshold, intensity);
         }
+    }
+
+    /// Temporal antialiasing of the main world view at `viewport` of
+    /// `scene` (as for [`PostChain::apply_view`], and after it): blends it
+    /// with the history of earlier frames and keeps the result as the next
+    /// history. `view` is its unjittered camera. The history is reset by a
+    /// new scene size, a gap in [`TaaView::frame`], a moved viewport or a
+    /// camera cut (see [`taa`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_taa(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        viewport: [u32; 4],
+        view: &TaaView,
+    ) {
+        let size = scene.texture().size();
+        let Some(vp) = clip_viewport(viewport, (size.width, size.height)) else { return };
+        self.taa.apply(device, encoder, &self.sampler, scene, depth, vp, view);
+    }
+
+    /// Forgets the TAA history (a map change).
+    pub fn reset_taa(&mut self) {
+        self.taa.reset();
     }
 
     /// The frame into `target` (an [`PostChain::new`] `output_format`

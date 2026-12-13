@@ -28,6 +28,12 @@
 //!   multitexture iterator), with a light-grid direction per vertex.
 //! - `r_specular` adds [`WgpuTessSink::model_specular`] right after each
 //!   opaque `rgbGen lightingDiffuse` stage of an entity.
+//! - `r_sunShadows` ([`crate::shadowmap`]) records the first stage of each
+//!   opaque entity batch as a shadow caster
+//!   (`WgpuTessSink::shadow_caster`), and adds a receiver pass right
+//!   after each opaque lightmap stage
+//!   (`WgpuTessSink::shadow_receive_world`) and each model diffuse stage
+//!   (`WgpuTessSink::shadow_receive_model`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -62,12 +68,12 @@ pub struct WgpuTessSink {
     dlight_tex_coords: Vec<[f32; 2]>,
     dlight_colors: Vec<[u8; 4]>,
     dlight_clip_bits: Vec<u8>,
-    dlight_hit_indexes: Vec<u32>,
+    pub(crate) dlight_hit_indexes: Vec<u32>,
     /// The lighting settings of the batch (our extension).
     lit: LightingSettings,
     /// Lit pass scratch: its vertexes and the light grid per vertex.
-    lit_vertices: Vec<LitVertex>,
-    grid: Vec<([f32; 3], f32)>,
+    pub(crate) lit_vertices: Vec<LitVertex>,
+    pub(crate) grid: Vec<([f32; 3], f32)>,
 }
 
 /// Where a stage's vertex attributes come from.
@@ -214,7 +220,7 @@ fn tess_fog_color(tr: &TrRenderer) -> [u8; 4] {
 /// Appends lit vertexes (our extension) as pairs of [`StageVertex`]
 /// slots from an even slot; returns their base vertex in 64-byte units
 /// (see the lit passes in [`crate::pipelines`]).
-fn push_lit_vertices(frame: &mut Frame, verts: &[LitVertex]) -> i32 {
+pub(crate) fn push_lit_vertices(frame: &mut Frame, verts: &[LitVertex]) -> i32 {
     if frame.vertices.len() % 2 == 1 {
         frame.vertices.push(StageVertex::default());
     }
@@ -224,7 +230,7 @@ fn push_lit_vertices(frame: &mut Frame, verts: &[LitVertex]) -> i32 {
 }
 
 /// A normal as `Snorm8x4`.
-fn snorm_normal(n: [f32; 4]) -> [i8; 4] {
+pub(crate) fn snorm_normal(n: [f32; 4]) -> [i8; 4] {
     let s = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
     [s(n[0]), s(n[1]), s(n[2]), 0]
 }
@@ -267,8 +273,32 @@ fn lit_key(lit: &LightingSettings, pass: LitPass, normal_map: bool) -> LitKey {
 }
 
 /// True for stage state without blending.
-fn opaque_stage(state_bits: u32) -> bool {
+pub(crate) fn opaque_stage(state_bits: u32) -> bool {
     state_bits & (GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS) == 0
+}
+
+/// Whether stage `stage` (just drawn, its lightmap in bundle `bundle`) is
+/// an opaque lightmap stage of an opaque shader: the sun shadow's world
+/// receivers (our extension, [`crate::shadowmap`]).
+fn wants_shadow_receive(tr: &TrRenderer, stage: usize, bundle: usize) -> bool {
+    let sh = &tr.tr.shaders[tr.tess.shader];
+    let st = &sh.stages[stage];
+    tr.cvars.r_lightmap.integer() == 0
+        && sh.sort <= sort::SS_OPAQUE
+        && opaque_stage(st.state_bits)
+        && st.bundle[bundle].is_lightmap
+        && st.bundle[bundle].image[0].is_some()
+}
+
+/// Whether the stage just drawn is an opaque `rgbGen lightingDiffuse`
+/// stage of an entity (the model specular and the sun shadow's model
+/// receivers).
+fn model_diffuse_stage(tr: &TrRenderer, stage: usize) -> bool {
+    let st = &tr.tr.shaders[tr.tess.shader].stages[stage];
+    st.rgb_gen == ColorGen::LightingDiffuse
+        && opaque_stage(st.state_bits)
+        && tr.tr.shaders[tr.tess.shader].sort <= sort::SS_OPAQUE
+        && matches!(tr.back_end.current_entity, EntityRef::Scene(_))
 }
 
 /// Whether stage `stage` (just drawn) gets the static pass: an opaque
@@ -329,8 +359,14 @@ impl WgpuTessSink {
                 let t1 = bind_animated_image(tr, frame, stage, 1);
                 let k = key(tr, frame, state_bits, cull, polygon_offset, tex_env);
                 frame.draw(k, t0, Some(t1), indices, base);
+                if stage == 0 {
+                    self.shadow_caster(tr, frame, base, indices, t0, state_bits);
+                }
                 if wants_static_pass(tr, &self.lit, stage, env) {
                     self.static_pass(tr, frame, t0, t1, true, cull, polygon_offset);
+                }
+                if frame.shadow.current.is_some() && env == GL_MODULATE && wants_shadow_receive(tr, stage, 1) {
+                    self.shadow_receive_world(tr, frame, t1, &|tr, i| tr.tess.svars.texcoords[1][i], cull, polygon_offset);
                 }
             } else {
                 let cv = &tr.cvars;
@@ -344,14 +380,18 @@ impl WgpuTessSink {
                 };
                 let k = key(tr, frame, state_bits, cull, polygon_offset, TexEnv::None);
                 frame.draw(k, t0, None, indices, base);
-                let st = &tr.tr.shaders[tr.tess.shader].stages[stage];
-                if self.lit.specular
-                    && st.rgb_gen == ColorGen::LightingDiffuse
-                    && opaque_stage(state_bits)
-                    && tr.tr.shaders[tr.tess.shader].sort <= sort::SS_OPAQUE
-                    && matches!(tr.back_end.current_entity, EntityRef::Scene(_))
-                {
+                if stage == 0 {
+                    self.shadow_caster(tr, frame, base, indices, t0, state_bits);
+                }
+                if self.lit.specular && model_diffuse_stage(tr, stage) {
                     self.model_specular(tr, frame, t0, cull, polygon_offset);
+                }
+                if frame.shadow.current.is_some() {
+                    if model_diffuse_stage(tr, stage) {
+                        self.shadow_receive_model(tr, frame, cull, polygon_offset);
+                    } else if wants_shadow_receive(tr, stage, 0) {
+                        self.shadow_receive_world(tr, frame, t0, &|tr, i| tr.tess.svars.texcoords[0][i], cull, polygon_offset);
+                    }
                 }
             }
             // allow skipping out to show just lightmaps during development
@@ -739,6 +779,10 @@ impl WgpuTessSink {
         let base = push_stage_vertices(tr, frame, Source::TessTexCoordsSvarsColors);
         let indices = batch_indices(tr, frame);
         frame.draw(k, t0, None, indices, base);
+        self.shadow_caster(tr, frame, base, indices, t0, state_bits);
+        if frame.shadow.current.is_some() && !tr.tr.shaders[tr.tess.shader].stages.is_empty() && model_diffuse_stage(tr, 0) {
+            self.shadow_receive_model(tr, frame, cull, false);
+        }
         self.dlights_and_fog(tr, frame, false, false)
     }
 
@@ -752,8 +796,12 @@ impl WgpuTessSink {
         let base = push_stage_vertices(tr, frame, Source::TessTexCoordsWhite);
         let indices = batch_indices(tr, frame);
         frame.draw(k, t0, Some(t1), indices, base);
+        self.shadow_caster(tr, frame, base, indices, t0, GLS_DEFAULT);
         if wants_static_pass(tr, &self.lit, 0, GL_MODULATE) {
             self.static_pass(tr, frame, t0, t1, false, cull, false);
+        }
+        if frame.shadow.current.is_some() && wants_shadow_receive(tr, 0, 1) {
+            self.shadow_receive_world(tr, frame, t1, &|tr, i| tr.tess.tex_coords[i][1], cull, false);
         }
         self.dlights_and_fog(tr, frame, false, false)
     }

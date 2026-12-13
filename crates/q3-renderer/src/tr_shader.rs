@@ -1059,6 +1059,9 @@ impl TrRenderer {
                 let (a, b) = (a as f64, b as f64);
                 self.tr.sun_direction =
                     Vec3([(a.cos() * b.cos()) as f32, (a.sin() * b.cos()) as f32, b.sin() as f32]);
+                // our addition: kept on the shader too (the wgpu renderer's
+                // sun shadows); tr.sunLight / tr.sunDirection are unchanged
+                w.sh.sun = Some(Sun { light: self.tr.sun_light, direction: self.tr.sun_direction });
                 p.skip_rest_of_line();
             } else if eq_nocase(token, "deformVertexes") {
                 parse_deform(p, &mut w.sh);
@@ -2066,6 +2069,22 @@ textures/test/fog
     surfaceparm fog
     fogparms ( 0.5 0.25 0 ) 512
 }
+textures/test/sunsky
+{
+    qer_editorimage textures/test/a.tga
+    surfaceparm noimpact
+    surfaceparm nolightmap
+    q3map_globaltexture
+    q3map_lightsubdivide 256
+    q3map_surfacelight 400
+    surfaceparm sky
+    q3map_sun	1 1 0.5 85 220 40
+    skyparms - 512 -
+    {
+        map textures/test/a.tga
+        tcMod scroll 0.05 0.06
+    }
+}
 ";
         // a broken file is ignored without hurting the others
         let broken = b"textures/broken/x\n{\n  {\n map foo.tga\n }\n";
@@ -2131,6 +2150,24 @@ textures/test/fog
         let n = r.tr.shaders.len();
         assert_eq!(r.re_register_shader(&mut com, "textures/test/bad").unwrap(), 0);
         assert_eq!(r.tr.shaders.len(), n);
+
+        // q3map_sun, as in retail's toxicskytim_dm8 (q3dm7): the normalized
+        // colour times the intensity, and the direction towards the sun
+        assert_eq!(r.tr.shaders[r.r_find_shader_by_name("textures/test/blend")].sun, None);
+        let h = r.r_find_shader(&mut com, "textures/test/sunsky", LIGHTMAP_NONE, true).unwrap();
+        let sky = &r.tr.shaders[h];
+        assert!(sky.is_sky);
+        let sun = sky.sun.expect("q3map_sun");
+        let n = 85.0 / 1.5f32;
+        assert!((sun.light - Vec3::new(n, n, 0.5 * n)).length() < 1e-3, "{:?}", sun.light);
+        let (a, b) = (220f32.to_radians(), 40f32.to_radians());
+        assert!((sun.direction - Vec3::new(a.cos() * b.cos(), a.sin() * b.cos(), b.sin())).length() < 1e-5, "{:?}", sun.direction);
+        assert!((sun.direction.length() - 1.0).abs() < 1e-5);
+        // the global of the C renderer is still set
+        assert_eq!(r.tr.sun_direction, sun.direction);
+        // the rest of the shader parsed as before
+        assert_eq!(sky.sky.cloud_height, 512.0);
+        assert_eq!(sky.stages.len(), 1);
 
         let h = r.r_find_shader(&mut com, "textures/test/fog", LIGHTMAP_NONE, true).unwrap();
         let sh = &r.tr.shaders[h];
@@ -2247,6 +2284,15 @@ textures/test/fog
         assert!(sky.is_sky);
         assert_eq!(sky.optimal_stage_iterator, StageIterator::Sky);
         assert_eq!(sky.sort, sort::SS_ENVIRONMENT);
+        // its q3map_sun ("1 1 0.5 100 30 60")
+        let sun = sky.sun.expect("toxicsky has a q3map_sun");
+        assert!((sun.light.length() - 100.0).abs() < 1e-3);
+        assert!((sun.direction[2] - 60f32.to_radians().sin()).abs() < 1e-5);
+        // the sky of q3dm7, and a shader without a sun
+        let h = r.r_find_shader(&mut com, "textures/skies/toxicskytim_dm8", LIGHTMAP_NONE, true).unwrap();
+        assert!((r.tr.shaders[h].sun.expect("toxicskytim_dm8").direction[2] - 40f32.to_radians().sin()).abs() < 1e-5);
+        let h = r.r_find_shader(&mut com, "textures/sfx/flame1", LIGHTMAP_NONE, true).unwrap();
+        assert_eq!(r.tr.shaders[h].sun, None);
 
         // decoded textures: a .tga and a .jpg
         let img = r.r_load_image(&mut com, "gfx/2d/bigchars.tga").unwrap().unwrap();

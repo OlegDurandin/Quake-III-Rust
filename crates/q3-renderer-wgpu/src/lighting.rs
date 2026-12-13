@@ -37,6 +37,9 @@
 //!   (`rgbGen lightingDiffuse`) stages (from the entity's light direction
 //!   and directed light); the gloss comes from the texture's luminance,
 //!   the strength from **`r_specularScale`** (default 0.25).
+//! - **`r_sunShadows 1`**: models cast sun shadows onto the world and onto
+//!   models, from a shadow map along the sky's `q3map_sun`; see
+//!   [`crate::shadowmap`].
 //!
 //! The cvars are registered by [`register`] at each [`Backend::init`]
 //! (`vid_restart` applies the latched ones) and read through a
@@ -60,6 +63,7 @@ pub struct LightingCvars {
     pub r_deluxe_light: CvarRef,
     pub r_specular: CvarRef,
     pub r_specular_scale: CvarRef,
+    pub r_sun_shadows: CvarRef,
 }
 
 thread_local! {
@@ -77,6 +81,7 @@ pub fn register(cvars: &mut Cvars) {
         r_deluxe_light: cvars.get("r_deluxeLight", "0", ARCHIVE),
         r_specular: cvars.get("r_specular", "0", ARCHIVE),
         r_specular_scale: cvars.get("r_specularScale", "0.25", ARCHIVE),
+        r_sun_shadows: cvars.get("r_sunShadows", "0", ARCHIVE),
     };
     CVARS.with(|v| *v.borrow_mut() = Some(c));
 }
@@ -96,6 +101,9 @@ pub struct LightingSettings {
     pub specular: bool,
     /// `r_specularScale`, 0..4.
     pub specular_scale: f32,
+    /// `r_sunShadows` ([`crate::shadowmap`]): 0 off, 1 on, 2 shows where
+    /// a shadow would darken and by how much.
+    pub sun_shadows: i32,
 }
 
 impl LightingSettings {
@@ -119,6 +127,7 @@ pub fn settings() -> LightingSettings {
             deluxe: normal_mapping && c.r_deluxe_light.integer() != 0,
             specular: c.r_specular.integer() != 0,
             specular_scale: c.r_specular_scale.value().clamp(0.0, 4.0),
+            sun_shadows: c.r_sun_shadows.integer().clamp(0, 2),
         }
     })
 }

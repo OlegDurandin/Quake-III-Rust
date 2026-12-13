@@ -85,6 +85,9 @@ pub struct RendererCvars {
     pub r_sharpen: CvarRef,
     pub r_saturation: CvarRef,
     pub r_contrast: CvarRef,
+    /// Our extension, read only by the wgpu renderer: temporal
+    /// antialiasing of the main world view (0/1).
+    pub r_taa: CvarRef,
     pub r_ignore_gl_errors: CvarRef,
     pub r_logfile: CvarRef,
     pub r_stencilbits: CvarRef,
@@ -179,6 +182,7 @@ impl RendererCvars {
             r_sharpen: cv.get("r_sharpen", "0", ARCHIVE),
             r_saturation: cv.get("r_saturation", "1", ARCHIVE),
             r_contrast: cv.get("r_contrast", "1", ARCHIVE),
+            r_taa: cv.get("r_taa", "0", ARCHIVE),
             r_picmip: cv.get("r_picmip", "1", al),
             r_round_images_down: cv.get("r_roundImagesDown", "1", al),
             r_color_mip_levels: cv.get("r_colorMipLevels", "0", LATCH),

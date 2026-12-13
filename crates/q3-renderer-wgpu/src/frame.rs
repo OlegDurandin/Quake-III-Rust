@@ -20,6 +20,7 @@
 use q3_renderer::ImageIndex;
 
 use crate::pipelines::{DrawUniforms, PipelineKey, SamplerKey, StageVertex, TargetFormats, TextureMode};
+use crate::shadowmap::ShadowRecording;
 
 /// The identity matrix, column-major.
 pub const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
@@ -79,8 +80,13 @@ pub enum Op {
     /// finished, before anything else lands on it: where post-processing
     /// runs (the hook of `r_bloom`/`r_ssao` in the GL back end). `viewport`
     /// is in GL window coordinates; `projection` is the view's GL
-    /// projection (`viewParms.projectionMatrix`).
-    EndWorldView { viewport: [i32; 4], projection: [f32; 16] },
+    /// projection (`viewParms.projectionMatrix`). `taa`: it is the
+    /// frame's main view under `r_taa`, drawn jittered.
+    EndWorldView { viewport: [i32; 4], projection: [f32; 16], taa: bool },
+    /// Our extension (`r_sunShadows`): before the view that follows, its
+    /// sun shadow map is drawn from the casters of
+    /// [`ShadowRecording::views`]`[i]` ([`crate::shadowmap`]).
+    ShadowMap(u32),
 }
 
 /// A frame's recording. See the module docs.
@@ -108,6 +114,8 @@ pub struct Frame {
     /// The indexes of the batch in the sink: `(first, count)` in
     /// `indices`, shared by the stages of a batch.
     pub batch_indices: Option<(u32, u32)>,
+    /// The sun shadows of the recorded views (our extension).
+    pub shadow: ShadowRecording,
 }
 
 impl Frame {
@@ -127,6 +135,7 @@ impl Frame {
             viewport_slot: None,
             clip_plane: false,
             batch_indices: None,
+            shadow: ShadowRecording::default(),
         }
     }
 
@@ -145,6 +154,7 @@ impl Frame {
         self.uniform_slot = None;
         self.viewport_slot = None;
         self.batch_indices = None;
+        self.shadow.clear();
     }
 
     /// `glLoadMatrixf` / the projection / `glClipPlane`: the uniforms of
@@ -199,6 +209,13 @@ impl Frame {
             self.viewports.push(self.viewport_value);
             self.viewports.len() as u32 - 1
         })
+    }
+
+    /// Appends a uniform slot outside the view state (the sun shadow
+    /// map's casters); returns it.
+    pub fn push_uniform(&mut self, u: DrawUniforms) -> u32 {
+        self.uniforms.push(u);
+        self.uniforms.len() as u32 - 1
     }
 
     /// Appends `verts`; returns their base vertex.

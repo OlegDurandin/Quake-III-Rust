@@ -58,6 +58,16 @@
 //!   of [`StageVertex`] slots starting at an even slot, so the buffer
 //!   bound once per pass serves both strides (`base_vertex` counts in
 //!   64-byte vertexes). The bind group layouts are the stage's.
+//! - **Sun shadows** (our extension, [`crate::shadowmap`]): the casters
+//!   are depth-only pipelines of `shaders/shadow.wgsl` into the
+//!   `Depth32Float` shadow map ([`PipelineCache::caster`], keyed by the
+//!   alpha test; a fragment stage only for alpha-tested stages), drawn
+//!   two-sided with a slope-scaled depth bias. The receivers are
+//!   [`LitPass::ShadowWorld`] / [`LitPass::ShadowModel`] keys: the lit
+//!   vertex layout, `shadow.wgsl`'s `vs_receive` / `fs_receive`, and a
+//!   third bind group (group 2: the shadow map and its comparison sampler,
+//!   [`PipelineCache::shadow_bind_group_layout`]); they multiply the
+//!   colour (`dst * src`).
 //! - **Clamping**: the fragment shader clamps to [0, 1] as each GL texture
 //!   stage does, but blending into an `Rgba16Float` target is not clamped
 //!   (an 8-bit GL framebuffer is), so additive stages can exceed 1; the
@@ -91,6 +101,9 @@ pub const STAGE_WGSL: &str = include_str!("shaders/stage.wgsl");
 
 /// WGSL source of the lit passes (our extension).
 pub const LIT_WGSL: &str = include_str!("shaders/lit.wgsl");
+
+/// WGSL source of the sun shadows' casters and receivers (our extension).
+pub const SHADOW_WGSL: &str = include_str!("shaders/shadow.wgsl");
 
 /// The `GLS_*` bits that select pipeline state; [`PipelineKey::new`]
 /// masks the rest away.
@@ -180,6 +193,11 @@ pub enum LitPass {
     Static,
     /// After a model's `rgbGen lightingDiffuse` stage: the specular, added.
     ModelSpecular,
+    /// `r_sunShadows`: after a lightmapped stage, `dst * shadow`
+    /// (shadow.wgsl, `MODE` 1).
+    ShadowWorld,
+    /// `r_sunShadows`: after a model's diffuse stage (`MODE` 2).
+    ShadowModel,
 }
 
 impl LitPass {
@@ -190,7 +208,14 @@ impl LitPass {
             LitPass::Dlight => 1,
             LitPass::Static => 2,
             LitPass::ModelSpecular => 3,
+            LitPass::ShadowWorld => 1,
+            LitPass::ShadowModel => 2,
         }
+    }
+
+    /// A sun shadow receiver (group 2 bound: the shadow map).
+    pub fn is_shadow(self) -> bool {
+        matches!(self, LitPass::ShadowWorld | LitPass::ShadowModel)
     }
 }
 
@@ -567,12 +592,17 @@ impl PipelineKey {
 pub struct PipelineCache {
     module: wgpu::ShaderModule,
     lit_module: wgpu::ShaderModule,
+    shadow_module: wgpu::ShaderModule,
     view_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
+    /// Group 2 of the sun shadow receivers, and their layout.
+    shadow_layout: wgpu::BindGroupLayout,
+    receive_layout: wgpu::PipelineLayout,
     polygon_offset: PolygonOffset,
     line_mode: bool,
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
+    casters: HashMap<AlphaTest, wgpu::RenderPipeline>,
 }
 
 impl PipelineCache {
@@ -582,6 +612,8 @@ impl PipelineCache {
             source: wgpu::ShaderSource::Wgsl(STAGE_WGSL.into()),
         });
         let lit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit"), source: wgpu::ShaderSource::Wgsl(LIT_WGSL.into()) });
+        let shadow_module =
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 sun shadow"), source: wgpu::ShaderSource::Wgsl(SHADOW_WGSL.into()) });
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("q3 draw uniforms"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -620,8 +652,89 @@ impl PipelineCache {
             bind_group_layouts: &[Some(&view_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("q3 sun shadow map"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+        let receive_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("q3 sun shadow receiver"),
+            bind_group_layouts: &[Some(&view_layout), Some(&texture_layout), Some(&shadow_layout)],
+            immediate_size: 0,
+        });
         let line_mode = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
-        PipelineCache { module, lit_module, view_layout, texture_layout, pipeline_layout, polygon_offset, line_mode, pipelines: HashMap::new() }
+        PipelineCache {
+            module,
+            lit_module,
+            shadow_module,
+            view_layout,
+            texture_layout,
+            pipeline_layout,
+            shadow_layout,
+            receive_layout,
+            polygon_offset,
+            line_mode,
+            pipelines: HashMap::new(),
+            casters: HashMap::new(),
+        }
+    }
+
+    /// Group 2 layout of the sun shadow receivers: the shadow map
+    /// (`texture_depth_2d`) and a comparison sampler.
+    pub fn shadow_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.shadow_layout
+    }
+
+    /// The depth-only pipeline drawing a sun shadow caster under alpha
+    /// test `atest` into the shadow map (see the module docs).
+    pub fn caster(&mut self, device: &wgpu::Device, atest: AlphaTest) -> &wgpu::RenderPipeline {
+        let (module, layout) = (&self.shadow_module, &self.pipeline_layout);
+        self.casters.entry(atest).or_insert_with(|| {
+            let constants = [("ATEST", atest.shader_value() as f64)];
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("q3 sun shadow caster"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs_caster"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(StageVertex::LAYOUT)],
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: None, front_face: wgpu::FrontFace::Ccw, ..Default::default() },
+                depth_stencil: Some(DepthStencilState {
+                    format: crate::shadowmap::SHADOW_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: crate::shadowmap::caster_depth_bias(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: (atest != AlphaTest::None).then(|| wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs_caster"),
+                    compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+                    targets: &[],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        })
     }
 
     /// Group 0 layout: [`DrawUniforms`] with a dynamic offset.
@@ -685,15 +798,26 @@ impl PipelineCache {
             ("SPECULAR_SCALE", l.specular_scale as f64 / 1000.0),
             ("CLIP_PLANE", flag(key.clip_plane)),
         ];
+        let shadow_constants = [("MODE", l.pass.shader_value() as f64), ("CLIP_PLANE", flag(key.clip_plane))];
         let lit = l.pass != LitPass::None;
-        let (module, constants, layout): (_, &[(&str, f64)], _) =
-            if lit { (&self.lit_module, &lit_constants, LitVertex::LAYOUT) } else { (&self.module, &stage_constants, StageVertex::LAYOUT) };
-        // the static pass: rgb = src + dst * src.a, alpha kept
+        let (module, constants, layout): (_, &[(&str, f64)], _) = if l.pass.is_shadow() {
+            (&self.shadow_module, &shadow_constants, LitVertex::LAYOUT)
+        } else if lit {
+            (&self.lit_module, &lit_constants, LitVertex::LAYOUT)
+        } else {
+            (&self.module, &stage_constants, StageVertex::LAYOUT)
+        };
+        let (pipeline_layout, vs, fs) = if l.pass.is_shadow() { (&self.receive_layout, "vs_receive", "fs_receive") } else { (&self.pipeline_layout, "vs_main", "fs_main") };
+        let keep_alpha = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
         let blend = if l.pass == LitPass::Static {
+            // the static pass: rgb = src + dst * src.a, alpha kept
             Some(BlendState {
                 color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::SrcAlpha, operation: BlendOperation::Add },
-                alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+                alpha: keep_alpha,
             })
+        } else if l.pass.is_shadow() {
+            // the sun shadow: rgb = dst * src, alpha kept
+            Some(BlendState { color: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::Src, operation: BlendOperation::Add }, alpha: keep_alpha })
         } else {
             blend_state(key.state_bits)
         };
@@ -703,10 +827,10 @@ impl PipelineCache {
         let label = format!("q3 stage {:#010x} {:?} {:?} {:?} {:?}", key.state_bits, key.tex_env, key.cull, key.stencil, key.lit);
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&label),
-            layout: Some(&self.pipeline_layout),
+            layout: Some(pipeline_layout),
             vertex: wgpu::VertexState {
                 module,
-                entry_point: Some("vs_main"),
+                entry_point: Some(vs),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(layout)],
             },
@@ -723,7 +847,7 @@ impl PipelineCache {
             multisample: wgpu::MultisampleState { count: key.sample_count, mask: !0, alpha_to_coverage_enabled: false },
             fragment: Some(wgpu::FragmentState {
                 module,
-                entry_point: Some("fs_main"),
+                entry_point: Some(fs),
                 compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
                 targets: &[Some(wgpu::ColorTargetState {
                     format: key.color_format,
