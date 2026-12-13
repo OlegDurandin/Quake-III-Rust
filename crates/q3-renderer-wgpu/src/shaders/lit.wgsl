@@ -3,7 +3,8 @@
 // the math, pipelines.rs for the keys.
 //
 // Override constants:
-//   PASS            1 = one dynamic light (r_dlightMode 1), added
+//   PASS            1 = one dynamic light (r_dlightMode 1), blended as
+//                       retail's (dst * (1 + src), additive lights + src)
 //                   2 = static: after a lightmap-times-diffuse stage,
 //                       rgb = dst * ratio + specular (blend One, SrcAlpha)
 //                   3 = model specular, added
@@ -85,11 +86,13 @@ fn luminance(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.299, 0.587, 0.114));
 }
 
-// lighting::dlight_falloff
-fn dlight_falloff(d: f32, radius: f32) -> f32 {
-    let x = clamp(d / max(radius, 1e-4), 0.0, 1.0);
-    let f = 1.0 - x * x;
-    return f * f;
+// lighting::dlight_falloff: `along` the distance in the local x-y plane,
+// `height` along local z (ProjectDlightTexture's frame).
+fn dlight_falloff(along: f32, height: f32, radius: f32) -> f32 {
+    let r = max(radius, 1e-4);
+    let across = 1.0 - smoothstep(0.17 * r, 0.55 * r, along);
+    let h = abs(height) / r;
+    return across * clamp(2.0 * (1.0 - h), 0.0, 1.0);
 }
 
 // lighting::deluxe_ratio
@@ -122,6 +125,12 @@ fn geometric_normal(i: VsOut) -> vec3<f32> {
 // cotangent frame of the surface at this fragment (Schüler, "Normal
 // Mapping Without Precomputed Tangents"): from the derivatives of the
 // local position and of `uv`. A flat texel (0, 0, 1) gives `ng` exactly.
+//
+// The frame solved exactly is the one below divided by the determinant
+// dot(ng, cross(dp1, dp2)). Schüler drops it, as the normalisation takes
+// the scale, but its sign matters: it depends on the handedness of the
+// window (GLSL's y goes up, WGSL's dpdy follows the framebuffer's y down)
+// and flips in a mirror's view, which would turn the bumps inside out.
 fn bumped_normal(ng: vec3<f32>, pos: vec3<f32>, uv: vec2<f32>, ts: vec3<f32>) -> vec3<f32> {
     let dp1 = dpdx(pos);
     let dp2 = dpdy(pos);
@@ -132,7 +141,8 @@ fn bumped_normal(ng: vec3<f32>, pos: vec3<f32>, uv: vec2<f32>, ts: vec3<f32>) ->
     let t = dp2perp * duv1.x + dp1perp * duv2.x;
     let b = dp2perp * duv1.y + dp1perp * duv2.y;
     let m = max(dot(t, t), dot(b, b));
-    let inv = inverseSqrt(max(m, 1e-30));
+    let det = dot(ng, cross(dp1, dp2));
+    let inv = select(1.0, -1.0, det < 0.0) * inverseSqrt(max(m, 1e-30));
     let n = normalize(t * (inv * ts.x) + b * (inv * ts.y) + ng * max(ts.z, 0.0));
     let flat = (ts.x == 0.0 && ts.y == 0.0) || m <= 0.0;
     return select(n, ng, flat);
@@ -156,16 +166,21 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         }
         let d = length(i.light);
         let l = i.light / max(d, 1e-4);
-        let atten = dlight_falloff(d, i.light_param);
-        // the geometric term keeps bumps from lighting the far side
-        let n_l = max(dot(nb, l), 0.0) * clamp(dot(ng, l) * 8.0, 0.0, 1.0);
-        // additive dlights (alpha 1) add their colour as retail does
-        let diffuse = select(albedo.rgb, vec3<f32>(1.0), i.color.a > 0.5) * n_l;
+        // retail's footprint: its texture over the local x and y, its
+        // modulate over z
+        let atten = dlight_falloff(length(i.light.xy), i.light.z, i.light_param);
+        // nothing behind the surface (ioq3's r_dlightBacks 0)
+        let front = clamp(1.0 + dot(ng, i.light) * 0.25, 0.0, 1.0);
+        // the bumps relative to the flat surface: 1 without a normal map
+        var shade = 1.0;
+        if (NORMAL_MAP) {
+            shade = deluxe_ratio(0.0, dot(nb, l), dot(ng, l));
+        }
         var spec = 0.0;
         if (SPECULAR) {
             spec = specular(nb, l, v, lum);
         }
-        out = vec4<f32>(i.color.rgb * atten * (diffuse + vec3<f32>(spec)), 0.0);
+        out = vec4<f32>(i.color.rgb * (atten * front) * (shade + spec), 0.0);
     } else if (PASS == 2u) {
         // the static bump and specular over the lightmapped stage
         let m = textureSample(tex0, samp0, i.tc0);

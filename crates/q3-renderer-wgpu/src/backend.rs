@@ -279,22 +279,13 @@ impl WgpuBackend {
 
     /// The settings read at each run of the queue: `r_textureMode`,
     /// anisotropy, `r_offsetFactor` / `r_offsetUnits`, the post-processing
-    /// cvars.
-    ///
-    /// wgpu filters anisotropically only if the minification,
-    /// magnification and mipmap filters are all linear, where GL also
-    /// does it under `GL_LINEAR_MIPMAP_NEAREST`, the default
-    /// `r_textureMode`: with anisotropy on, that mode is drawn as
-    /// `GL_LINEAR_MIPMAP_LINEAR` (else the anisotropy cvars would do
-    /// nothing; the picture then matches GL's in that mode).
+    /// cvars. (How anisotropy combines with `r_textureMode` is in
+    /// [`SamplerKey::descriptor`].)
     fn begin_execute(&mut self, tr: &TrRenderer) {
         let cv = &tr.cvars;
         let mut f = self.frame.borrow_mut();
         f.texture_mode = TextureMode::from_name(&cv.r_texture_mode.string()).unwrap_or_default();
         f.anisotropy = if cv.r_ext_texture_filter_anisotropic.integer() != 0 { cv.r_ext_max_anisotropy.integer().clamp(1, 16) as u16 } else { 1 };
-        if f.anisotropy > 1 && f.texture_mode == TextureMode::LinearMipmapNearest {
-            f.texture_mode = TextureMode::LinearMipmapLinear;
-        }
         if let Some(p) = &mut self.pipelines {
             p.set_polygon_offset(PolygonOffset { factor: cv.r_offset_factor.value(), units: cv.r_offset_units.value() });
         }

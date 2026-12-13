@@ -17,11 +17,11 @@
 //!
 //! - `r_dlightMode 1` replaces `ProjectDlightTexture` with
 //!   [`WgpuTessSink::per_pixel_dlights`]: per affecting dlight, the
-//!   triangles inside its sphere's box are drawn again by the lit
-//!   pipeline, added under `GLS_DEPTHFUNC_EQUAL` as retail's pass is, on
-//!   the same surfaces (`tess_needs_dlights`, not `SURF_NODLIGHT` or sky).
-//!   The albedo is the first non-lightmap texture of the shader
-//!   ([`albedo_stage`]) with that stage's texture coordinates.
+//!   triangles inside its footprint's box are drawn again by the lit
+//!   pipeline, blended and depth-tested as retail's pass is, on the same
+//!   surfaces (`tess_needs_dlights`, not `SURF_NODLIGHT` or sky). The
+//!   normal map and the gloss come from the first non-lightmap texture of
+//!   the shader ([`albedo_stage`]) with that stage's texture coordinates.
 //! - `r_deluxeLight` / `r_specular` add [`WgpuTessSink::static_pass`]
 //!   right after each opaque lightmap-times-diffuse draw (the collapsed
 //!   multitexture stage of `DrawMultitextured`, or the lightmapped
@@ -480,22 +480,23 @@ impl WgpuTessSink {
 
     /// `r_dlightMode 1` (our extension, in place of
     /// `ProjectDlightTexture`): per affecting dlight, the triangles that
-    /// may be inside its sphere drawn again by the lit pipeline, which adds
-    /// the light's colour times [`dlight_falloff`], `N·L` and the albedo
-    /// (not for additive dlights) under `GLS_DEPTHFUNC_EQUAL`.
+    /// may be inside its footprint drawn again by the lit pipeline with the
+    /// light's colour times [`dlight_falloff`] (and the bumps and
+    /// specular), under retail's state: `GLS_SRCBLEND_DST_COLOR |
+    /// GLS_DSTBLEND_ONE`, or `GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE` for
+    /// additive dlights, with `GLS_DEPTHFUNC_EQUAL`. Its colour is retail's
+    /// too, so a light is as bright as retail's.
     ///
     /// World batches take every dlight of the view, not only their
     /// `dlightBits`: the front end marks a world surface with the dlights
     /// of the first BSP leaf it is found in (`R_RecursiveWorldNode`,
     /// `R_AddWorldSurface`; ioq3 alike), so a surface spanning leaves can
-    /// miss a light that reaches it. Retail's projected light rarely shows
-    /// it (it reaches about half the radius across a surface); the full
-    /// sphere here showed hard cut-offs at surface edges. The per-vertex
-    /// box test below culls the triangles instead.
-    ///
-    /// The colour of non-additive dlights is scaled by `tr.identityLight`,
-    /// so that a full light shows the albedo at its displayed brightness
-    /// after the overbright shift, as a full-bright lightmap does.
+    /// miss a light that reaches it, and retail's light then stops at the
+    /// surface's edge. Lighting every surface in reach removes those
+    /// cut-offs (and so can light a little more of a scene than retail;
+    /// with only the `dlightBits` the footprint matches retail's within a
+    /// few percent). The per-vertex box test below, the footprint's
+    /// extent, culls the triangles instead.
     ///
     /// [`dlight_falloff`]: crate::lighting::dlight_falloff
     pub(crate) fn per_pixel_dlights(&mut self, tr: &mut TrRenderer, frame: &mut Frame, polygon_offset: bool) {
@@ -516,7 +517,6 @@ impl WgpuTessSink {
         let lit = self.lit;
         let normal = normal_binding(tr, &lit, albedo);
         let lit_key = lit_key(&lit, LitPass::Dlight, normal.is_some());
-        let scale = tr.tr.identity_light;
         let view = tr.back_end.ori.view_origin;
 
         let mask = if tr.back_end.current_entity == EntityRef::World { -1 } else { tr.tess.dlight_bits };
@@ -526,13 +526,14 @@ impl WgpuTessSink {
             }
             let Some(&dl) = tr.back_end_data.dlights.get(tr.back_end.refdef.first_dlight + l) else { break };
             let (o, r) = (dl.transformed, dl.radius);
+            let extent = [r * lighting::DLIGHT_OUTER, r * lighting::DLIGHT_OUTER, r];
             for i in 0..nv {
                 let p = tr.tess.xyz[i];
                 let mut clip = 0u8;
                 for a in 0..3 {
-                    if p[a] < o[a] - r {
+                    if p[a] < o[a] - extent[a] {
                         clip |= 1 << (2 * a);
-                    } else if p[a] > o[a] + r {
+                    } else if p[a] > o[a] + extent[a] {
                         clip |= 2 << (2 * a);
                     }
                 }
@@ -554,8 +555,9 @@ impl WgpuTessSink {
                 continue;
             }
 
-            let c = |v: f32| (v * if dl.additive { 255.0 } else { 255.0 * scale }).clamp(0.0, 255.0) as u8;
-            let color = [c(dl.color[0]), c(dl.color[1]), c(dl.color[2]), if dl.additive { 255 } else { 0 }];
+            // ProjectDlightTexture's floatColor (its modulate is the falloff)
+            let c = |v: f32| (v * 255.0).clamp(0.0, 255.0) as u8;
+            let color = [c(dl.color[0]), c(dl.color[1]), c(dl.color[2]), 255];
             let t = &*tr.tess;
             self.lit_vertices.clear();
             self.lit_vertices.extend((0..nv).map(|i| {
@@ -573,7 +575,14 @@ impl WgpuTessSink {
             }));
             let base = push_lit_vertices(frame, &self.lit_vertices);
             let indices = frame.push_indices(&self.dlight_hit_indexes);
-            let k = key(tr, frame, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL, cull, polygon_offset, TexEnv::None).with_lit(lit_key);
+            // include GLS_DEPTHFUNC_EQUAL so alpha tested surfaces don't add light
+            // where they aren't rendered
+            let bits = if dl.additive {
+                GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL
+            } else {
+                GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL
+            };
+            let k = key(tr, frame, bits, cull, polygon_offset, TexEnv::None).with_lit(lit_key);
             frame.draw(k, albedo, normal, indices, base);
             let n = self.dlight_hit_indexes.len() as i32;
             tr.back_end.pc.c_total_indexes += n;

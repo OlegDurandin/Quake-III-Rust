@@ -3,17 +3,23 @@
 //! and with all of them off the stage iterators draw exactly what retail
 //! does.
 //!
-//! - **`r_dlightMode 1`**: per-pixel dynamic lights. Instead of
-//!   `ProjectDlightTexture`'s falloff texture blended `GL_DST_COLOR, GL_ONE`
-//!   (light in proportion to what is already on screen), one additive pass
-//!   per affecting dlight (as retail, one per light) computes per fragment
-//!   a spherical falloff ([`dlight_falloff`]), `N·L` with the vertex normal
-//!   (or the normal map), and the light colour times the albedo of the
-//!   shader's first texture ([`crate::stage`] picks it), or without the
-//!   albedo for additive dlights (`RE_AddAdditiveLightToScene`), as retail
-//!   adds those with `GL_ONE, GL_ONE`. Models keep retail's per-vertex
-//!   lighting from `R_SetupEntityLighting`, which already folds the dlights
-//!   in (their surfaces carry no dlight bits, as in retail).
+//! - **`r_dlightMode 1`**: per-pixel dynamic lights. In place of
+//!   `ProjectDlightTexture`'s projected falloff texture, one pass per
+//!   affecting dlight (as retail, one per light) computes per fragment the
+//!   light colour times [`dlight_falloff`], fitted to retail's footprint,
+//!   and blends it as retail does: `GL_DST_COLOR, GL_ONE` (light in
+//!   proportion to what is already on screen), `GL_ONE, GL_ONE` for
+//!   additive dlights (`RE_AddAdditiveLightToScene`), over retail's
+//!   footprint (its texture over the light's local x and y, its height
+//!   modulate over z). So a light shows where, and as brightly as,
+//!   retail's does; what differs is the per-pixel shaping: the falloff is
+//!   smooth and exact per pixel instead of interpolated between vertexes,
+//!   nothing is lit from behind (ioq3's `r_dlightBacks 0`), and with a
+//!   normal map the bumps scale it by [`deluxe_ratio`] (the bumped over
+//!   the flat `N·L`; 1 when flat).
+//!   Models keep retail's per-vertex lighting from `R_SetupEntityLighting`,
+//!   which already folds the dlights in (their surfaces carry no dlight
+//!   bits, as in retail).
 //! - **`r_normalMapping 1`** (latched): normal maps generated at upload
 //!   from the luminance of the colour image ([`crate::normalmap`]), with
 //!   strength **`r_normalMapStrength`** (default 1, latched). On its own it
@@ -121,22 +127,43 @@ pub fn settings() -> LightingSettings {
 // The shader math (mirrors lit.wgsl)
 // ---------------------------------------------------------------------------
 
-/// The per-pixel dlight's falloff at distance `d` from a light of
-/// `radius`: `(1 - (d/r)²)²`, 1 at the light, 0 from the radius on, smooth
-/// at both ends (`dlight_falloff` in lit.wgsl).
+/// Where the per-pixel dlight's footprint starts to fall off, as a
+/// fraction of the radius ([`dlight_falloff`]).
+pub const DLIGHT_INNER: f32 = 0.17;
+/// Where it ends, as a fraction of the radius.
+pub const DLIGHT_OUTER: f32 = 0.55;
+
+/// The per-pixel dlight's falloff at a point `along` from the light in
+/// the local x-y plane and `height` from it along local z, for a light of
+/// `radius` (`dlight_falloff` in lit.wgsl):
+/// `(1 - smoothstep(0.17 r, 0.55 r, along)) · clamp(2 (1 - |height| / r))`.
 ///
-/// Retail's projected texture (`R_CreateDlightImage`: `4000 / d²`, cut
-/// below 75) times `ProjectDlightTexture`'s height modulate reaches about
-/// half the radius across the surface and the whole radius along local z;
-/// the sphere here keeps the radius and the quadratic shape, and its
-/// brightness at half the radius (0.56) is close to retail's there.
-pub fn dlight_falloff(d: f32, radius: f32) -> f32 {
+/// Retail (`ProjectDlightTexture`) maps `tr.dlightImage` over the light's
+/// x and y with texture coordinates `0.5 + d / r`, so the 16×16 texture
+/// (`R_CreateDlightImage`: `4000 / d²` texels, 255 at most, 0 below 75)
+/// spans ±r/2. Bilinearly filtered and averaged over the angle, it is 1 to
+/// 0.2 r, 0.5 at 0.355 r, 0.1 at 0.465 r and 0 from 0.5 r on; over the
+/// plane it integrates to 0.423 r². The smoothstep is its least-squares
+/// fit (area-weighted), integrates to 0.430 r², and stays within 0.06 of
+/// it (the `(1 - (d/r)²)²` sphere used before was 0.64 at 0.45 r and
+/// integrated to 1.05 r², two and a half times the light). Retail's z
+/// term, `ProjectDlightTexture`'s per-vertex modulate, is kept as is: 1 to
+/// r/2, 0 at r. The frame is retail's too, the entity's local axes rather
+/// than the surface's: on a wall the texture's x-y distance includes the
+/// distance from the wall, and the height runs along it (a stripe twice
+/// as tall as it is wide); a footprint in the surface's frame lit walls
+/// about twice as much as retail when the light stood off them (the quad
+/// light beside a wall) and less when it was close (an explosion).
+pub fn dlight_falloff(along: f32, height: f32, radius: f32) -> f32 {
     if radius <= 0.0 {
         return 0.0;
     }
-    let x = (d / radius).clamp(0.0, 1.0);
-    let f = 1.0 - x * x;
-    f * f
+    let smoothstep = |e0: f32, e1: f32, x: f32| {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let across = 1.0 - smoothstep(DLIGHT_INNER * radius, DLIGHT_OUTER * radius, along);
+    across * (2.0 * (1.0 - height.abs() / radius)).clamp(0.0, 1.0)
 }
 
 /// Small bias of [`deluxe_ratio`]'s quotient: where both shadings are 0
@@ -193,20 +220,49 @@ mod tests {
 
     #[test]
     fn dlight_falloff_shape() {
-        assert_eq!(dlight_falloff(0.0, 200.0), 1.0);
-        assert_eq!(dlight_falloff(200.0, 200.0), 0.0);
-        assert_eq!(dlight_falloff(300.0, 200.0), 0.0);
-        assert_eq!(dlight_falloff(10.0, 0.0), 0.0);
-        assert!((dlight_falloff(100.0, 200.0) - 0.5625).abs() < 1e-6);
-        // monotonic, and flat at both ends
+        assert_eq!(dlight_falloff(0.0, 0.0, 200.0), 1.0);
+        assert_eq!(dlight_falloff(30.0, 90.0, 200.0), 1.0);
+        assert_eq!(dlight_falloff(110.0, 0.0, 200.0), 0.0);
+        assert_eq!(dlight_falloff(0.0, 200.0, 200.0), 0.0);
+        assert_eq!(dlight_falloff(10.0, 0.0, 0.0), 0.0);
+        // retail's height modulate: linear from r/2 to r
+        assert!((dlight_falloff(0.0, -150.0, 200.0) - 0.5).abs() < 1e-6);
         let mut last = 1.0;
-        for i in 1..=100 {
-            let f = dlight_falloff(i as f32, 100.0);
+        for i in 1..=120 {
+            let f = dlight_falloff(i as f32, 0.0, 200.0);
             assert!(f <= last);
             last = f;
         }
-        assert!(1.0 - dlight_falloff(1.0, 100.0) < 1e-3);
-        assert!(dlight_falloff(99.0, 100.0) < 1e-3);
+    }
+
+    /// The fit to retail's projected `tr.dlightImage`: the radial profile
+    /// of the bilinearly filtered texture (averaged over the angle) and the
+    /// falloff differ by under 0.06 everywhere and carry the same light
+    /// over the plane within 3%.
+    #[test]
+    fn dlight_falloff_fits_retail() {
+        use q3_renderer::tr_image::{DLIGHT_SIZE, dlight_image_data};
+        let n = DLIGHT_SIZE as i32;
+        let img = dlight_image_data();
+        let texel = |x: i32, y: i32| img[((y.clamp(0, n - 1) * n + x.clamp(0, n - 1)) * 4) as usize] as f32 / 255.0;
+        // GL_LINEAR, clamped, at a point (dx, dy) in units of the radius
+        let retail = |dx: f32, dy: f32| {
+            let (u, v) = ((0.5 + dx) * n as f32 - 0.5, (0.5 + dy) * n as f32 - 0.5);
+            let (i, j) = (u.floor() as i32, v.floor() as i32);
+            let (fu, fv) = (u - i as f32, v - j as f32);
+            texel(i, j) * (1.0 - fu) * (1.0 - fv) + texel(i + 1, j) * fu * (1.0 - fv) + texel(i, j + 1) * (1.0 - fu) * fv + texel(i + 1, j + 1) * fu * fv
+        };
+        let (steps, dx) = (64, 0.005f32);
+        let (mut e_retail, mut e_ours) = (0.0, 0.0);
+        for k in 0..140 {
+            let x = k as f32 * dx;
+            let p: f32 = (0..steps).map(|a| (a as f32 / steps as f32) * std::f32::consts::TAU).map(|t| retail(x * t.cos(), x * t.sin())).sum::<f32>() / steps as f32;
+            let f = dlight_falloff(x, 0.0, 1.0);
+            assert!((p - f).abs() < 0.06, "at {x}: retail {p} ours {f}");
+            e_retail += p * std::f32::consts::TAU * x * dx;
+            e_ours += f * std::f32::consts::TAU * x * dx;
+        }
+        assert!((e_ours / e_retail - 1.0).abs() < 0.03, "light over the plane: retail {e_retail} ours {e_ours}");
     }
 
     #[test]
@@ -309,8 +365,9 @@ mod tests {
         }
 
         /// Draws a lightmapped quad, then (with `normals`) the static pass
-        /// with that normal map; returns the scene's texels.
-        fn draw(normals: Option<&[u8]>) -> Option<Vec<u8>> {
+        /// with that normal map, under `projection` with vertex `i`'s light
+        /// direction `light_dir(i)`; returns the scene's texels.
+        fn draw(normals: Option<&[u8]>, projection: [f32; 16], light_dir: &dyn Fn(usize) -> [f32; 3]) -> Option<Vec<u8>> {
             let (device, queue) = device()?;
             let mut cache = PipelineCache::new(&device, PolygonOffset::default());
             let albedo: Vec<u8> = (0..W * W).flat_map(|i| [(i * 7 % 256) as u8, (i * 13 % 256) as u8, (i * 29 % 256) as u8, 255]).collect();
@@ -344,7 +401,7 @@ mod tests {
                     tc0: uv[i],
                     tc1: uv[i],
                     normal: [0, 0, -127, 0],
-                    light: [0.3, 0.2 * i as f32, -0.9],
+                    light: light_dir(i),
                     light_param: 0.35,
                     color: [0; 4],
                     view: [0.0, 0.0, -10.0],
@@ -361,7 +418,7 @@ mod tests {
                 contents: bytemuck::cast_slice(&[0u32, 1, 2, 0, 2, 3]),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            let u = DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4] };
+            let u = DrawUniforms { modelview: IDENTITY, projection, clip_plane: [0.0; 4] };
             let ubuf = wgpu::util::DeviceExt::create_buffer_init(&device, &wgpu::util::BufferInitDescriptor {
                 label: None,
                 contents: bytemuck::bytes_of(&u),
@@ -449,16 +506,54 @@ mod tests {
             Some(data)
         }
 
+        fn light(i: usize) -> [f32; 3] {
+            [0.3, 0.2 * i as f32, -0.9]
+        }
+
         #[test]
         fn flat_normal_map_changes_nothing() {
-            let Some(plain) = draw(None) else { return };
+            let Some(plain) = draw(None, IDENTITY, &light) else { return };
             let flat: Vec<u8> = (0..W * W).flat_map(|i| [0u8, 0, 127, (i % 128) as u8]).collect();
-            let with_flat = draw(Some(&flat)).unwrap();
+            let with_flat = draw(Some(&flat), IDENTITY, &light).unwrap();
             assert!(plain == with_flat, "a flat normal map changed the image");
             // a bumpy one does change it
             let bumpy: Vec<u8> = (0..W * W).flat_map(|i| if i % 3 == 0 { [60i8 as u8, (-40i8) as u8, 100, 64] } else { [0, 0, 127, 64] }).collect();
-            let with_bumps = draw(Some(&bumpy)).unwrap();
+            let with_bumps = draw(Some(&bumpy), IDENTITY, &light).unwrap();
             assert!(plain != with_bumps);
+        }
+
+        /// The red channel of an `Rgba16Float` readback, summed.
+        fn red_sum(texels: &[u8]) -> f32 {
+            texels
+                .chunks_exact(8)
+                .map(|t| {
+                    let h = u16::from_le_bytes([t[0], t[1]]);
+                    let (e, m) = ((h >> 10) & 0x1f, (h & 0x3ff) as f32);
+                    if e == 0 { m / 1024.0 * 2f32.powi(-14) } else { (1.0 + m / 1024.0) * 2f32.powi(e as i32 - 15) }
+                })
+                .sum()
+        }
+
+        /// The bumps face the same way in a mirrored view: a normal map
+        /// tilted towards +s (the quad's +x) brightens the quad under a
+        /// light from +x, drawn plainly and through a projection that
+        /// mirrors x (as a mirror's view does, `viewParms.isMirror`). The
+        /// tangent frame comes from screen-space derivatives, whose
+        /// handedness the mirror reverses.
+        #[test]
+        fn bumps_do_not_flip_in_mirrors() {
+            let from_x = |_| [0.7f32, 0.0, -0.7];
+            let Some(plain) = draw(None, IDENTITY, &from_x) else { return };
+            let tilted: Vec<u8> = (0..W * W).flat_map(|_| [64u8, 0, 110, 64]).collect();
+            let mut mirror = IDENTITY;
+            mirror[0] = -1.0;
+            let plain = red_sum(&plain);
+            let mirrored_plain = red_sum(&draw(None, mirror, &from_x).unwrap());
+            assert!((plain - mirrored_plain).abs() < 1e-3 * plain);
+            let lit = red_sum(&draw(Some(&tilted), IDENTITY, &from_x).unwrap());
+            let mirrored = red_sum(&draw(Some(&tilted), mirror, &from_x).unwrap());
+            assert!(lit > plain * 1.05, "tilted towards the light: {lit} vs flat {plain}");
+            assert!((lit - mirrored).abs() < 1e-3 * lit, "mirrored {mirrored} vs {lit}");
         }
     }
 }

@@ -1269,7 +1269,7 @@ impl TrRenderer {
 // ===========================================================================
 
 /// `DLIGHT_SIZE`.
-const DLIGHT_SIZE: usize = 16;
+pub const DLIGHT_SIZE: usize = 16;
 /// `DEFAULT_SIZE`.
 const DEFAULT_SIZE: usize = 16;
 /// `FOG_S`.
@@ -1277,8 +1277,9 @@ const FOG_S: usize = 256;
 /// `FOG_T`.
 const FOG_T: usize = 32;
 
-/// The pixels of `*dlight`.
-fn dlight_image_data() -> Vec<u8> {
+/// The pixels of `*dlight` (RGBA, `DLIGHT_SIZE` square; public for the
+/// wgpu renderer's per-pixel dlights, which are fitted to it).
+pub fn dlight_image_data() -> Vec<u8> {
     let mut data = vec![0u8; DLIGHT_SIZE * DLIGHT_SIZE * 4];
     for x in 0..DLIGHT_SIZE {
         for y in 0..DLIGHT_SIZE {

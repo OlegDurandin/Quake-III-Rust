@@ -103,7 +103,15 @@ seta r_bloom 1
 seta r_ssao 1
 seta r_fxaa 1
 seta r_sharpen 0.5
+seta r_dlightMode 1
+seta r_normalMapping 1
+seta r_normalMapStrength 1
+seta r_deluxeLight 1
+seta r_specular 1
+seta r_specularScale 0.25
 ```
+
+The last six are the [modern lighting](#modern-lighting-wgpu) below.
 
 Cost on an Apple M2 Pro, `timedemo 1` of `demo four` at `r_mode 4`
 (1600x1200) with `com_maxfps 0` and `r_swapInterval 0`, the median of
@@ -124,7 +132,9 @@ GPU, so effects that only add GPU work cost little:
 | `r_ext_multisample 4`, `r_ssao 1` | 505 |
 | `r_ext_multisample 4`, `r_bloom 1` | 629 |
 | `r_supersample 2` (3200x2400) | 783 |
-| the "best picture" settings above | 389 |
+| the "best picture" settings above without the lighting | 389 |
+| the lighting settings alone (median of three) | 727 |
+| the "best picture" settings above (median of three) | 365 |
 | GL, `r_fbo 1` (for comparison) | 755 |
 | GL, `r_fbo 1`, `r_bloom 1` | 753 |
 | GL, `r_fbo 1` and the same "best picture" settings | 441 |
@@ -155,7 +165,7 @@ retail's, checked with `tools/parity`). All the cvars are archived.
 
 | Cvar | Default | Effect |
 |---|---|---|
-| `r_dlightMode` | `0` | `1`: per-pixel dynamic lights. Instead of retail's projected falloff texture, which adds light in proportion to what is already on screen (so a rocket barely shows on a dark wall), each dlight is added per pixel: a sphere of the light's radius with a smooth `(1 - (d/r)²)²` falloff, `N·L` with the surface normal (or the normal map), times the texture's colour (additive lights, as in retail, without it). World surfaces take every light that reaches them, which also removes retail's hard cut-offs where a surface spans BSP leaves. Models keep retail's per-vertex lighting. |
+| `r_dlightMode` | `0` | `1`: per-pixel dynamic lights. Each light covers the area retail's does, as brightly, and adds light the same way: in proportion to what is already on screen (additive lights add their colour). Its falloff is computed per pixel instead of projecting retail's 16x16 texture, which is only interpolated between vertexes. That falloff is a smoothstep fitted to the texture: full to 0.17 of the radius, none from 0.55, and the same total light. Nothing is lit from behind, and with `r_normalMapping` the bumps shade it. World surfaces take every light that reaches them, which also removes retail's hard cut-offs where a surface spans BSP leaves. Models keep retail's per-vertex lighting. |
 | `r_normalMapping` | `0` | `1` (after `vid_restart`): normal maps generated at load from the brightness of each world and model texture (Sobel filter, mipmapped). Not for lightmaps, 2D art, fonts, skies, sprites or environment maps. Texture memory roughly doubles. On its own it changes nothing; the cvars below use it. |
 | `r_normalMapStrength` | `1` | Height of the generated bumps (after `vid_restart`). |
 | `r_deluxeLight` | `0` | `1` with `r_normalMapping`: bumps under the static light. Lightmaps have no direction, so one is taken per vertex from the light grid, and the lightmapped colour is scaled by the bumped over the flat shading (0.5 to 1.5): a flat texture looks exactly as before. |
@@ -163,10 +173,22 @@ retail's, checked with `tools/parity`). All the cvars are archived.
 | `r_specularScale` | `0.25` | Strength of the highlights. |
 
 The tangent frame comes from screen-space derivatives in the fragment
-shader, so no per-vertex tangents are stored. Cost (as above, `demo
-four`, two runs each): defaults about 800 fps, `r_dlightMode 1` 780,
-`r_normalMapping 1` 790, with `r_deluxeLight 1` 750, `r_specular 1`
-680 to 750, everything on 715 to 740.
+shader, so no per-vertex tangents are stored. Its orientation follows
+the handedness of the view, so bumps keep their side in mirrors. Cost (as
+above, `demo four`, median of three): defaults 811 fps, the six settings
+of the "best picture" 727.
+
+Recommended: all on, `r_normalMapStrength 1` and `r_specularScale 0.25`
+(the "best picture" above). On q3dm1, q3dm7, q3dm17 and q3tourney2 the
+generated bumps read as relief on stone and metal at strength 1: local
+contrast rises 5 to 17%, brightness falls about 1%. At 2 they look
+embossed and noisy, and the image darkens 2 to 4%. The highlights are
+faint either way, because the gloss is only guessed from the texture's
+brightness. At 0.4 lit stone starts to look wet, for no visible gain on
+metal, so 0.25 is the better value. Generated bumps are a guess as well:
+painted detail, signs and lettering get relief they should not have. If
+that bothers you, leave `r_normalMapping` and `r_deluxeLight` off;
+`r_dlightMode 1` and `r_specular 1` still work without them.
 
 ## Fixes
 

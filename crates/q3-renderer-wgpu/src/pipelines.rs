@@ -797,8 +797,8 @@ pub struct SamplerKey {
     /// `gl_filter_max`.
     pub mipmap: bool,
     pub mode: TextureMode,
-    /// `r_ext_texture_filter_anisotropic`; 1 = off. Forced to 1 unless
-    /// every filter is linear (a wgpu requirement).
+    /// `r_ext_texture_filter_anisotropic`; 1 = off. See
+    /// [`SamplerKey::descriptor`] for the modes it works in.
     pub anisotropy: u16,
 }
 
@@ -810,12 +810,23 @@ impl SamplerKey {
     }
 
     /// The descriptor this key builds.
+    ///
+    /// wgpu filters anisotropically only if the minification,
+    /// magnification and mipmap filters are all linear (else
+    /// `anisotropy_clamp` must be 1), where GL also does it under
+    /// `GL_LINEAR_MIPMAP_NEAREST`, the default `r_textureMode`. With
+    /// anisotropy on, a mipmapped image in that mode is therefore sampled
+    /// as `GL_LINEAR_MIPMAP_LINEAR` (else the anisotropy cvars would do
+    /// nothing by default; the picture then matches GL's in that mode).
+    /// Other modes with a nearest filter get no anisotropy.
     pub fn descriptor(&self) -> wgpu::SamplerDescriptor<'static> {
         let address = if self.clamp { wgpu::AddressMode::ClampToEdge } else { wgpu::AddressMode::Repeat };
         let (mut min, mut mip, mag) = self.mode.filters();
         if !self.mipmap {
             min = mag;
             mip = wgpu::MipmapFilterMode::Nearest;
+        } else if self.anisotropy > 1 && self.mode == TextureMode::LinearMipmapNearest {
+            mip = wgpu::MipmapFilterMode::Linear;
         }
         let lod_max_clamp = if self.mipmap && self.mode.has_mipmaps() { 32.0 } else { 0.0 };
         let all_linear = min == wgpu::FilterMode::Linear
@@ -1097,6 +1108,20 @@ mod tests {
         let d = SamplerKey::for_image(qgl::GL_REPEAT, true, TextureMode::NearestMipmapLinear, 16).descriptor();
         assert_eq!((d.min_filter, d.mag_filter, d.mipmap_filter), (wgpu::FilterMode::Nearest, wgpu::FilterMode::Nearest, wgpu::MipmapFilterMode::Linear));
         assert_eq!(d.anisotropy_clamp, 1);
+
+        // GL_LINEAR_MIPMAP_NEAREST (the default r_textureMode): as is
+        // without anisotropy, trilinear with it (wgpu filters
+        // anisotropically only when every filter is linear)
+        let lmn = TextureMode::LinearMipmapNearest;
+        let d = SamplerKey::for_image(qgl::GL_REPEAT, true, lmn, 1).descriptor();
+        assert_eq!((d.min_filter, d.mag_filter, d.mipmap_filter), (wgpu::FilterMode::Linear, wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Nearest));
+        assert_eq!(d.anisotropy_clamp, 1);
+        let d = SamplerKey::for_image(qgl::GL_REPEAT, true, lmn, 8).descriptor();
+        assert_eq!(d.mipmap_filter, wgpu::MipmapFilterMode::Linear);
+        assert_eq!(d.anisotropy_clamp, 8);
+        // not for an image without mipmaps
+        let d = SamplerKey::for_image(qgl::GL_REPEAT, false, lmn, 8).descriptor();
+        assert_eq!((d.mipmap_filter, d.lod_max_clamp, d.anisotropy_clamp), (wgpu::MipmapFilterMode::Nearest, 0.0, 1));
     }
 
     // -----------------------------------------------------------------------
