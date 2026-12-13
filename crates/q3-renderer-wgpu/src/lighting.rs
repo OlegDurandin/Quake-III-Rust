@@ -40,6 +40,9 @@
 //! - **`r_sunShadows 1`**: models cast sun shadows onto the world and onto
 //!   models, from a shadow map along the sky's `q3map_sun`; see
 //!   [`crate::shadowmap`].
+//! - **`r_dlightShadows 1`** (needs `r_dlightMode 1`): the per-pixel
+//!   dlights of the world stop at walls and models, from cube shadow maps
+//!   of up to four dlights a view; see [`crate::dlightshadow`].
 //!
 //! The cvars are registered by [`register`] at each [`Backend::init`]
 //! (`vid_restart` applies the latched ones) and read through a
@@ -64,6 +67,7 @@ pub struct LightingCvars {
     pub r_specular: CvarRef,
     pub r_specular_scale: CvarRef,
     pub r_sun_shadows: CvarRef,
+    pub r_dlight_shadows: CvarRef,
 }
 
 thread_local! {
@@ -82,6 +86,7 @@ pub fn register(cvars: &mut Cvars) {
         r_specular: cvars.get("r_specular", "0", ARCHIVE),
         r_specular_scale: cvars.get("r_specularScale", "0.25", ARCHIVE),
         r_sun_shadows: cvars.get("r_sunShadows", "0", ARCHIVE),
+        r_dlight_shadows: cvars.get("r_dlightShadows", "0", ARCHIVE),
     };
     CVARS.with(|v| *v.borrow_mut() = Some(c));
 }
@@ -102,8 +107,11 @@ pub struct LightingSettings {
     /// `r_specularScale`, 0..4.
     pub specular_scale: f32,
     /// `r_sunShadows` ([`crate::shadowmap`]): 0 off, 1 on, 2 shows where
-    /// a shadow would darken and by how much.
+    /// a shadow would darken and by how much, 3 tints the cascades.
     pub sun_shadows: i32,
+    /// `r_dlightShadows` with `r_dlightMode 1` ([`crate::dlightshadow`]):
+    /// 0 off, 1 on, 2 shows which dlights are shadowed (fully).
+    pub dlight_shadows: i32,
 }
 
 impl LightingSettings {
@@ -128,6 +136,7 @@ pub fn settings() -> LightingSettings {
             specular: c.r_specular.integer() != 0,
             specular_scale: c.r_specular_scale.value().clamp(0.0, 4.0),
             sun_shadows: c.r_sun_shadows.integer().clamp(0, 3),
+            dlight_shadows: if c.r_dlight_mode.integer() == 1 { c.r_dlight_shadows.integer().clamp(0, 2) } else { 0 },
         }
     })
 }
@@ -364,8 +373,10 @@ mod tests {
             let mut cache = PipelineCache::new(&device, PolygonOffset::default());
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             for pass in [LitPass::Dlight, LitPass::Static, LitPass::ModelSpecular] {
-                for bits in 0..16u32 {
-                    let lit = LitKey { pass, normal_map: bits & 1 != 0, specular: bits & 2 != 0, deluxe: bits & 4 != 0, specular_scale: 250 };
+                for bits in 0..32u32 {
+                    // the dlight pass's shadowed variant too
+                    let dlight_shadow = bits & 16 != 0 && pass == LitPass::Dlight;
+                    let lit = LitKey { pass, normal_map: bits & 1 != 0, specular: bits & 2 != 0, deluxe: bits & 4 != 0, specular_scale: 250, dlight_shadow };
                     let k = PipelineKey::new(q3_renderer::GLS_DEPTHFUNC_EQUAL, CullType::FrontSided, false, false, TexEnv::None, bits & 8 != 0, targets());
                     cache.get(&device, k.with_lit(lit));
                 }
@@ -460,7 +471,7 @@ mod tests {
 
             let stage_key = PipelineKey::new(GLS_DEPTHMASK_TRUE, CullType::TwoSided, false, false, TexEnv::Modulate, false, targets());
             let stage_pipeline = cache.get(&device, stage_key).clone();
-            let lit_key = LitKey { pass: LitPass::Static, normal_map: true, specular: false, deluxe: true, specular_scale: 250 };
+            let lit_key = LitKey { pass: LitPass::Static, normal_map: true, specular: false, deluxe: true, specular_scale: 250, dlight_shadow: false };
             let static_key = PipelineKey::new(q3_renderer::GLS_DEPTHFUNC_EQUAL, CullType::TwoSided, false, false, TexEnv::None, false, targets()).with_lit(lit_key);
             let static_pipeline = cache.get(&device, static_key).clone();
 

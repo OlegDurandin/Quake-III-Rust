@@ -20,6 +20,7 @@
 use q3_renderer::ImageIndex;
 
 use crate::pipelines::{DrawUniforms, PipelineKey, SamplerKey, StageVertex, TargetFormats, TextureMode};
+use crate::dlightshadow::DlightRecording;
 use crate::shadowmap::ShadowRecording;
 
 /// The identity matrix, column-major.
@@ -87,6 +88,10 @@ pub enum Op {
     /// sun shadow map is drawn from the casters of
     /// [`ShadowRecording::views`]`[i]` ([`crate::shadowmap`]).
     ShadowMap(u32),
+    /// Our extension (`r_dlightShadows`): before the view that follows,
+    /// the cube shadow maps of its shadowed dlights are drawn from the
+    /// casters of [`DlightRecording::views`]`[i]` ([`crate::dlightshadow`]).
+    DlightShadowMap(u32),
 }
 
 /// A frame's recording. See the module docs.
@@ -116,6 +121,8 @@ pub struct Frame {
     pub batch_indices: Option<(u32, u32)>,
     /// The sun shadows of the recorded views (our extension).
     pub shadow: ShadowRecording,
+    /// Their dlight shadows (our extension).
+    pub dlight: DlightRecording,
 }
 
 impl Frame {
@@ -136,6 +143,7 @@ impl Frame {
             clip_plane: false,
             batch_indices: None,
             shadow: ShadowRecording::default(),
+            dlight: DlightRecording::default(),
         }
     }
 
@@ -155,6 +163,7 @@ impl Frame {
         self.viewport_slot = None;
         self.batch_indices = None;
         self.shadow.clear();
+        self.dlight.clear();
     }
 
     /// `glLoadMatrixf` / the projection / `glClipPlane`: the uniforms of

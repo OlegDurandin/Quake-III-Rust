@@ -135,7 +135,7 @@ All of these take effect at once, except the latched
 |---|---|---|
 | `0` | nothing: the retail picture | ~800 |
 | `1` | 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~700 |
-| `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`) | ~490 |
+| `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`), `r_dlightShadows` | ~490 |
 | `3` | level 2 with `r_ext_multisample 4`, `r_fxaa` and `r_sharpen 0.5` | ~290 |
 
 A level is applied once, when `r_quality` changes (the last level applied
@@ -307,6 +307,35 @@ shadows still draw on top; `cg_shadows 0` is recommended with it. Cost:
 on (about 5%). The three cascades cost no more than the single map they
 replaced, within run-to-run noise (743 to 766 fps before, 751 to 768
 after, same runs alternated): a cascade without casters is not drawn.
+
+### Dynamic light shadows (wgpu)
+
+Retail's dynamic lights (rockets, plasma, muzzle flashes, explosions)
+ignore walls: a rocket in one corridor lights the other side of the
+wall. `r_dlightShadows 1` (archived, default `0`, wgpu only, needs
+`r_dlightMode 1`) makes the per-pixel lights of the world stop at walls,
+doors and models.
+
+- **Which lights**: up to four per view, those that reach into the view
+  and light the most of it (largest radius for their distance). The
+  others are drawn as before.
+- **Shadow maps**: each of those lights gets a cube of six 512² depth
+  maps, out to the corners of its footprint. A face that nothing casts
+  into is not drawn.
+- **Casters**: what is drawn in the view: world surfaces, brush
+  entities (doors, platforms) and models. A model never casts for a
+  light inside itself, so a rocket keeps its own light and a player the
+  flash of its own gun; your gun in first person casts nothing.
+- **Receivers**: world surfaces. Filtered with the sun's 3x3 tent, so
+  edges are a few texels soft.
+- `r_dlightShadows 2` draws the shadowed lights as fully shadowed (they
+  add nothing), to show which lights have a map.
+
+Limits: only surfaces drawn in the view cast, so a wall just off screen
+casts nothing and some light can still leak in at the screen's edges.
+Models and brush entities receive no dlight shadow (models keep retail's
+per-vertex lighting). Cost: `demo four` (q3dm6) at `r_mode 4`, runs
+alternated, 750 to 774 fps off, 726 to 742 fps on (about 3%).
 
 ## Fixes
 

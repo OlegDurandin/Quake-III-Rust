@@ -269,6 +269,7 @@ fn lit_key(lit: &LightingSettings, pass: LitPass, normal_map: bool) -> LitKey {
         specular: lit.specular,
         deluxe: lit.deluxe && pass == LitPass::Static,
         specular_scale: (lit.specular_scale * 1000.0).round() as u16,
+        dlight_shadow: false,
     }
 }
 
@@ -361,6 +362,7 @@ impl WgpuTessSink {
                 frame.draw(k, t0, Some(t1), indices, base);
                 if stage == 0 {
                     self.shadow_caster(tr, frame, base, indices, t0, state_bits);
+                    self.dlight_caster(tr, frame, base, indices, t0, state_bits);
                 }
                 if wants_static_pass(tr, &self.lit, stage, env) {
                     self.static_pass(tr, frame, t0, t1, true, cull, polygon_offset);
@@ -382,6 +384,7 @@ impl WgpuTessSink {
                 frame.draw(k, t0, None, indices, base);
                 if stage == 0 {
                     self.shadow_caster(tr, frame, base, indices, t0, state_bits);
+                    self.dlight_caster(tr, frame, base, indices, t0, state_bits);
                 }
                 if self.lit.specular && model_diffuse_stage(tr, stage) {
                     self.model_specular(tr, frame, t0, cull, polygon_offset);
@@ -559,7 +562,11 @@ impl WgpuTessSink {
         let lit_key = lit_key(&lit, LitPass::Dlight, normal.is_some());
         let view = tr.back_end.ori.view_origin;
 
-        let mask = if tr.back_end.current_entity == EntityRef::World { -1 } else { tr.tess.dlight_bits };
+        let world = tr.back_end.current_entity == EntityRef::World;
+        let mask = if world { -1 } else { tr.tess.dlight_bits };
+        // r_dlightShadows: the view's shadowed dlights (world surfaces only:
+        // their space is the world's)
+        let shadows = frame.dlight.current.filter(|_| world);
         for l in 0..num_dlights {
             if mask & (1 << l) == 0 {
                 continue; // this surface definitely doesn't have any of this light
@@ -598,6 +605,8 @@ impl WgpuTessSink {
             // ProjectDlightTexture's floatColor (its modulate is the falloff)
             let c = |v: f32| (v * 255.0).clamp(0.0, 255.0) as u8;
             let color = [c(dl.color[0]), c(dl.color[1]), c(dl.color[2]), 255];
+            let slot = shadows.and_then(|v| frame.dlight.views[v].slot(l));
+            let tc1 = [slot.map_or(-1.0, |s| s as f32), 0.0];
             let t = &*tr.tess;
             self.lit_vertices.clear();
             self.lit_vertices.extend((0..nv).map(|i| {
@@ -605,7 +614,7 @@ impl WgpuTessSink {
                 LitVertex {
                     position: [p[0], p[1], p[2]],
                     tc0: tc_bundle.map_or([0.0; 2], |b| t.svars.texcoords[b][i]),
-                    tc1: [0.0; 2],
+                    tc1,
                     normal: snorm_normal(t.normal[i]),
                     light: [o[0] - p[0], o[1] - p[1], o[2] - p[2]],
                     light_param: r,
@@ -622,6 +631,7 @@ impl WgpuTessSink {
             } else {
                 GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL
             };
+            let lit_key = LitKey { dlight_shadow: slot.is_some(), ..lit_key };
             let k = key(tr, frame, bits, cull, polygon_offset, TexEnv::None).with_lit(lit_key);
             frame.draw(k, albedo, normal, indices, base);
             let n = self.dlight_hit_indexes.len() as i32;

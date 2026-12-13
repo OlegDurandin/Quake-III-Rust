@@ -105,6 +105,19 @@ pub const LIT_WGSL: &str = include_str!("shaders/lit.wgsl");
 /// WGSL source of the sun shadows' casters and receivers (our extension).
 pub const SHADOW_WGSL: &str = include_str!("shaders/shadow.wgsl");
 
+/// WGSL of the dlight shadow lookup (our extension), which takes the place
+/// of [`DLIGHT_SHADOW_STUB`] in [`LIT_WGSL`] for the shadowed dlight pass
+/// ([`LitKey::dlight_shadow`]).
+pub const DLIGHT_SHADOW_WGSL: &str = include_str!("shaders/dlight_shadow.wgsl");
+
+/// The stub of `dlight_shadow` in lit.wgsl (no group 2: fully lit).
+pub const DLIGHT_SHADOW_STUB: &str = "fn dlight_shadow(l: vec3<f32>, n: vec3<f32>, slot: f32) -> f32 {\n    return 1.0;\n}\n";
+
+/// [`LIT_WGSL`] with the dlight shadow lookup.
+pub fn lit_shadow_wgsl() -> String {
+    LIT_WGSL.replace(DLIGHT_SHADOW_STUB, DLIGHT_SHADOW_WGSL)
+}
+
 /// The `GLS_*` bits that select pipeline state; [`PipelineKey::new`]
 /// masks the rest away.
 pub const PIPELINE_STATE_BITS: u32 = GLS_SRCBLEND_BITS
@@ -229,6 +242,10 @@ pub struct LitKey {
     pub deluxe: bool,
     /// `r_specularScale` in thousandths.
     pub specular_scale: u16,
+    /// The dlight pass of a shadowed dlight (`r_dlightShadows`): lit.wgsl
+    /// with [`DLIGHT_SHADOW_WGSL`], group 2 the maps
+    /// ([`crate::dlightshadow`]).
+    pub dlight_shadow: bool,
 }
 
 /// Group 0 binding 0 (`DrawUniforms` in stage.wgsl), bound with a dynamic
@@ -592,6 +609,8 @@ impl PipelineKey {
 pub struct PipelineCache {
     module: wgpu::ShaderModule,
     lit_module: wgpu::ShaderModule,
+    /// lit.wgsl with the dlight shadow lookup ([`lit_shadow_wgsl`]).
+    lit_shadow_module: wgpu::ShaderModule,
     shadow_module: wgpu::ShaderModule,
     view_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
@@ -612,6 +631,8 @@ impl PipelineCache {
             source: wgpu::ShaderSource::Wgsl(STAGE_WGSL.into()),
         });
         let lit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit"), source: wgpu::ShaderSource::Wgsl(LIT_WGSL.into()) });
+        let lit_shadow_module =
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit dlight shadow"), source: wgpu::ShaderSource::Wgsl(lit_shadow_wgsl().into()) });
         let shadow_module =
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 sun shadow"), source: wgpu::ShaderSource::Wgsl(SHADOW_WGSL.into()) });
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -677,7 +698,7 @@ impl PipelineCache {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
-                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<crate::shadowmap::ShadowUniforms>() as u64),
+                        min_binding_size: std::num::NonZeroU64::new(crate::shadowmap::SHADOW_UNIFORMS_SIZE),
                     },
                     count: None,
                 },
@@ -692,6 +713,7 @@ impl PipelineCache {
         PipelineCache {
             module,
             lit_module,
+            lit_shadow_module,
             shadow_module,
             view_layout,
             texture_layout,
@@ -814,12 +836,21 @@ impl PipelineCache {
         let lit = l.pass != LitPass::None;
         let (module, constants, layout): (_, &[(&str, f64)], _) = if l.pass.is_shadow() {
             (&self.shadow_module, &shadow_constants, LitVertex::LAYOUT)
+        } else if l.dlight_shadow {
+            (&self.lit_shadow_module, &lit_constants, LitVertex::LAYOUT)
         } else if lit {
             (&self.lit_module, &lit_constants, LitVertex::LAYOUT)
         } else {
             (&self.module, &stage_constants, StageVertex::LAYOUT)
         };
-        let (pipeline_layout, vs, fs) = if l.pass.is_shadow() { (&self.receive_layout, "vs_receive", "fs_receive") } else { (&self.pipeline_layout, "vs_main", "fs_main") };
+        // group 2: the sun's maps, or the dlights' (the same layout)
+        let (pipeline_layout, vs, fs) = if l.pass.is_shadow() {
+            (&self.receive_layout, "vs_receive", "fs_receive")
+        } else if l.dlight_shadow {
+            (&self.receive_layout, "vs_main", "fs_main")
+        } else {
+            (&self.pipeline_layout, "vs_main", "fs_main")
+        };
         let keep_alpha = BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
         let blend = if l.pass == LitPass::Static {
             // the static pass: rgb = src + dst * src.a, alpha kept

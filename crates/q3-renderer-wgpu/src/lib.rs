@@ -33,6 +33,7 @@
 
 pub mod backend;
 pub mod device;
+pub mod dlightshadow;
 pub mod flares;
 pub mod frame;
 pub mod lighting;

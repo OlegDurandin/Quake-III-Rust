@@ -153,6 +153,9 @@ struct Gfx {
     flare_test: Option<FlareTest>,
     /// The sun shadow map (`r_sunShadows`), made on first use.
     shadow: Option<ShadowTarget>,
+    /// The dlights' cube shadow maps (`r_dlightShadows`), made on first
+    /// use.
+    dlight_shadow: Option<ShadowTarget>,
 }
 
 /// A `screenshot` waiting for the end of the frame.
@@ -295,6 +298,7 @@ impl WgpuBackend {
             msaa_post: (samples > 1).then(|| MsaaPost::new(device, samples)),
             flare_test: None,
             shadow: None,
+            dlight_shadow: None,
         });
         self.frame_start = true;
         self.depth_clear = true;
@@ -427,6 +431,8 @@ impl WgpuBackend {
             f.clip_plane = vp.is_portal;
             // our extension: the view's sun shadow map (r_sunShadows)
             crate::shadowmap::begin_view(tr, &mut f);
+            // and of its dlights (r_dlightShadows)
+            crate::dlightshadow::begin_view(tr, &mut f);
         }
 
         if tr.cvars.r_fastsky.integer() != 0 && tr.back_end.refdef.rdflags & RDF_NOWORLDMODEL == 0 {
@@ -777,8 +783,12 @@ impl WgpuBackend {
         // the sun shadows: the current view's map has casters; group 2 is
         // bound in the current pass
         let mut shadow_casters = false;
-        let mut shadow_bound = false;
         let mut shadow_view = 0;
+        // the dlights' maps: the current view's, if it has any
+        let mut dlight_view = None;
+        // what group 2 of the current pass holds: 1 the sun's maps, 2 the
+        // dlights'
+        let mut group2 = 0u8;
         for (op, res) in frame.ops.iter().zip(&resolved) {
             match op {
                 Op::ShadowMap(i) => {
@@ -800,6 +810,27 @@ impl WgpuBackend {
                     let target = gfx.shadow.get_or_insert_with(|| ShadowTarget::new(device, pipelines));
                     target.write(&gpu.queue, shadow_view, view);
                     target.encode(encoder, &draws, &gfx.uniform_group, gfx.uniform_stride, &gfx.vertices.buffer, &gfx.indices.buffer);
+                }
+                Op::DlightShadowMap(i) => {
+                    pass = None;
+                    let i = *i as usize;
+                    dlight_view = None;
+                    let Some(view) = frame.dlight.views.get(i).filter(|_| i < crate::shadowmap::MAX_SHADOW_VIEWS) else { continue };
+                    let draws: Vec<_> = view
+                        .casters
+                        .iter()
+                        .map(|c| {
+                            let p = pipelines.caster(device, c.atest).clone();
+                            (*c, p, texture_group(device, pipelines, &self.textures, &mut self.samplers, &mut gfx.texture_groups, &gfx.white, c.tex, None))
+                        })
+                        .collect();
+                    let target = gfx.dlight_shadow.get_or_insert_with(|| {
+                        let size = crate::dlightshadow::DLIGHT_SHADOW_SIZE;
+                        ShadowTarget::with_layers(device, pipelines, "q3 dlight shadow maps", size, crate::dlightshadow::LAYERS)
+                    });
+                    target.write_bytes(&gpu.queue, i, bytemuck::bytes_of(&view.uniforms()));
+                    target.encode(encoder, &draws, &gfx.uniform_group, gfx.uniform_stride, &gfx.vertices.buffer, &gfx.indices.buffer);
+                    dlight_view = Some(i);
                 }
                 Op::BeginView => {
                     pass = None;
@@ -859,7 +890,7 @@ impl WgpuBackend {
                             self.depth_clear = false;
                             p.set_vertex_buffer(0, gfx.vertices.buffer.slice(..));
                             p.set_index_buffer(gfx.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
-                            shadow_bound = false;
+                            group2 = 0;
                             cur_pipeline = None;
                             cur_viewport = None;
                             cur_uniform = None;
@@ -886,9 +917,16 @@ impl WgpuBackend {
                         // a sun shadow receiver: nothing to do without a
                         // caster; else the shadow map in group 2
                         let Some(shadow) = gfx.shadow.as_ref().filter(|_| shadow_casters) else { continue };
-                        if !shadow_bound {
-                            shadow_bound = true;
+                        if group2 != 1 {
+                            group2 = 1;
                             p.set_bind_group(2, shadow.group(), &[ShadowTarget::offset(shadow_view)]);
+                        }
+                    } else if d.key.lit.dlight_shadow {
+                        // a shadowed dlight: its view's cube maps in group 2
+                        let (Some(shadow), Some(v)) = (gfx.dlight_shadow.as_ref(), dlight_view) else { continue };
+                        if group2 != 2 {
+                            group2 = 2;
+                            p.set_bind_group(2, shadow.group(), &[ShadowTarget::offset(v)]);
                         }
                     }
                     if cur_pipeline != Some(d.key) {

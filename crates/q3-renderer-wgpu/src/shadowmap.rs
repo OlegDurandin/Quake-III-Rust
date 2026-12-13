@@ -560,7 +560,7 @@ pub fn find_sun(tr: &TrRenderer, world: &World) -> Option<Sun> {
 /// Whether entity `e` casts a sun shadow in a view (`portal`: a portal or
 /// mirror view, which draws `RF_THIRD_PERSON` entities); its bounding
 /// sphere if so.
-fn caster_sphere(tr: &TrRenderer, e: EntityRef, portal: bool) -> Option<(Vec3, f32)> {
+pub(crate) fn caster_sphere(tr: &TrRenderer, e: EntityRef, portal: bool) -> Option<(Vec3, f32)> {
     let EntityRef::Scene(_) = e else { return None };
     let ent = tr.entity(e);
     let fx = ent.e.renderfx;
@@ -850,11 +850,12 @@ impl WgpuTessSink {
     }
 }
 
-/// The shadow maps on the GPU: the cascades' depth array and the
+/// Shadow maps on the GPU: a depth array (the sun's cascades, or the
+/// faces of the shadowed dlights' cubes, [`crate::dlightshadow`]) and the
 /// receivers' group 2 (the array, a comparison sampler, `LessEqual`: lit
-/// where the receiver is no deeper than the nearest caster, and the
-/// views' [`ShadowUniforms`], one slot of [`SHADOW_UNIFORM_STRIDE`] per
-/// view, at a dynamic offset).
+/// where the receiver is no deeper than the nearest caster, and each
+/// view's uniforms, [`SHADOW_UNIFORMS_SIZE`] bytes in a slot of
+/// [`SHADOW_UNIFORM_STRIDE`] per view, at a dynamic offset).
 pub struct ShadowTarget {
     _texture: wgpu::Texture,
     layers: Vec<wgpu::TextureView>,
@@ -862,15 +863,24 @@ pub struct ShadowTarget {
     group: wgpu::BindGroup,
 }
 
-/// The distance between two views' [`ShadowUniforms`] (WebGPU's uniform
-/// offset alignment).
+/// The distance between two views' uniforms (WebGPU's uniform offset
+/// alignment).
 pub const SHADOW_UNIFORM_STRIDE: u64 = 256;
+/// The size of a view's uniforms in group 2 ([`ShadowUniforms`], and
+/// [`DlightShadowUniforms`](crate::dlightshadow::DlightShadowUniforms)).
+pub const SHADOW_UNIFORMS_SIZE: u64 = 96;
 
 impl ShadowTarget {
+    /// The sun's cascades.
     pub fn new(device: &wgpu::Device, pipelines: &PipelineCache) -> ShadowTarget {
+        ShadowTarget::with_layers(device, pipelines, "q3 sun shadow maps", SHADOW_MAP_SIZE, CASCADES as u32)
+    }
+
+    /// `layers` maps of `size`² texels, `label` for the debugger.
+    pub fn with_layers(device: &wgpu::Device, pipelines: &PipelineCache, label: &str, size: u32, layers: u32) -> ShadowTarget {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("q3 sun shadow maps"),
-            size: wgpu::Extent3d { width: SHADOW_MAP_SIZE, height: SHADOW_MAP_SIZE, depth_or_array_layers: CASCADES as u32 },
+            label: Some(label),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -879,7 +889,7 @@ impl ShadowTarget {
             view_formats: &[],
         });
         let array = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let layers = (0..CASCADES as u32)
+        let layers = (0..layers)
             .map(|i| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2),
@@ -915,7 +925,7 @@ impl ShadowTarget {
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: &uniforms,
                         offset: 0,
-                        size: std::num::NonZeroU64::new(std::mem::size_of::<ShadowUniforms>() as u64),
+                        size: std::num::NonZeroU64::new(SHADOW_UNIFORMS_SIZE),
                     }),
                 },
             ],
@@ -936,10 +946,15 @@ impl ShadowTarget {
     /// Writes view `index`'s uniforms (it must be below
     /// [`MAX_SHADOW_VIEWS`]); they reach the GPU before the submit.
     pub fn write(&self, queue: &wgpu::Queue, index: usize, view: &ShadowView) {
-        queue.write_buffer(&self.uniforms, index as u64 * SHADOW_UNIFORM_STRIDE, bytemuck::bytes_of(&view.uniforms()));
+        self.write_bytes(queue, index, bytemuck::bytes_of(&view.uniforms()));
     }
 
-    /// Draws a view's shadow maps: each cascade with casters cleared to
+    /// Writes view `index`'s uniforms ([`SHADOW_UNIFORMS_SIZE`] bytes).
+    pub fn write_bytes(&self, queue: &wgpu::Queue, index: usize, bytes: &[u8]) {
+        queue.write_buffer(&self.uniforms, index as u64 * SHADOW_UNIFORM_STRIDE, bytes);
+    }
+
+    /// Draws a view's shadow maps: each layer with casters cleared to
     /// the far end, then its `draws` (each caster with its pipeline and
     /// texture group) from the frame's buffers and uniform slots. The
     /// others are left alone ([`ShadowUniforms::drawn`]).
@@ -959,7 +974,7 @@ impl ShadowTarget {
                 continue;
             }
             let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("q3 sun shadow map"),
+                label: Some("q3 shadow map"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view,
@@ -1082,6 +1097,11 @@ mod tests {
             }
         }
         assert!(moved > 0);
+    }
+
+    #[test]
+    fn uniforms_fill_their_binding() {
+        assert_eq!(std::mem::size_of::<ShadowUniforms>() as u64, SHADOW_UNIFORMS_SIZE);
     }
 
     #[test]

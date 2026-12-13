@@ -15,6 +15,10 @@
 //   SPECULAR_SCALE  r_specularScale
 //   CLIP_PLANE      the portal clip plane, as in stage.wgsl
 //
+// The shadowed dlight pass (r_dlightShadows) is this file with
+// dlight_shadow in place of its stub, and group 2 bound; tc1.x is then the
+// light's slot.
+//
 // Every vector is in the entity's local space (tess.xyz's): the dlight
 // vector, the light direction, the normal and the view origin come from
 // the CPU that way, so no matrix but the projection is needed, and the
@@ -148,6 +152,16 @@ fn bumped_normal(ng: vec3<f32>, pos: vec3<f32>, uv: vec2<f32>, ts: vec3<f32>) ->
     return select(n, ng, flat);
 }
 
+// r_dlightShadows: how much of dynamic light `l` (the vector to it, world
+// space) reaches a point with normal `n` (0..1), from the light's cube
+// shadow map in slot `slot` (-1: none). This stub (fully lit) is replaced
+// by dlight_shadow.wgsl in the shadowed dlight pass's module
+// (pipelines::lit_shadow_wgsl); keep its text as pipelines.rs's
+// DLIGHT_SHADOW_STUB.
+fn dlight_shadow(l: vec3<f32>, n: vec3<f32>, slot: f32) -> f32 {
+    return 1.0;
+}
+
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let ng = geometric_normal(i);
@@ -180,7 +194,8 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         if (SPECULAR) {
             spec = specular(nb, l, v, lum);
         }
-        out = vec4<f32>(i.color.rgb * (atten * front) * (shade + spec), 0.0);
+        let lit = dlight_shadow(i.light, ng, i.tc1.x);
+        out = vec4<f32>(i.color.rgb * (atten * front * lit) * (shade + spec), 0.0);
     } else if (PASS == 2u) {
         // the static bump and specular over the lightmapped stage
         let m = textureSample(tex0, samp0, i.tc0);
