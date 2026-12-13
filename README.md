@@ -47,7 +47,8 @@ them one by one:
 |---|---:|---:|
 | `four` demo, 1280×960 | 506 FPS | **790 FPS** (+56%) |
 | `four` demo, 3024×1964 Retina | 364 FPS | **709 FPS** (+95%) |
-| All 9 demo × resolution scenarios | — | **+14% … +95% FPS** |
+| `four` demo, 1600×1200, retail picture, wgpu renderer | 477 FPS | **793 FPS** (+66%) |
+| All 9 demo × resolution scenarios (OpenGL renderer) | — | **+14% … +95% FPS** |
 | Server frame, q3dm17, 8 bots | 0.752 ms | **0.224 ms** (3.4× less CPU) |
 | Map load to first frame | 1.00 | 0.87–0.91 |
 | Map compile, rq3dm3 (bsp → vis → light -extra → aas) | 286.3 s | **100.9 s** (2.8× faster, identical files) |
@@ -79,7 +80,8 @@ Work in progress. See [PLAN.md](PLAN.md) for the architecture and phase table.
 | ✅ | `q3-server` + `quake3` — dedicated server running native baseq3 or the retail `qagame.qvm`; clients connect and play |
 | ✅ | `q3-botlib` — bot library: AAS navigation and bot AI; retail bots play on the Rust server |
 | ✅ | `q3-client` — client: connection, snapshots, input, console, cgame / ui VM interfaces, RoQ cinematics (headless until the renderer) |
-| ✅ | `q3-renderer` + `q3-platform` — OpenGL renderer and window/input: the game runs in a window |
+| ✅ | `q3-renderer` + `q3-platform` — renderer front end, the OpenGL back end and window/input: the game runs in a window |
+| ✅ | `q3-renderer-wgpu` — the default back end (wgpu on Metal) with modern graphics: HDR, TAA, SSAO, shadows, reflections, volumetric light ([GRAPHICS.md](GRAPHICS.md)) |
 | ✅ | `q3-sound` — sound mixer (spatialized channels, looping sounds, music) with cpal output |
 | ✅ | `q3-game` + `q3-cgame` + `q3-ui` — game logic, client game and menus in Rust (bots included); all three run natively by default (`vm_game`/`vm_cgame`/`vm_ui` 1 or 2 = QVM) |
 | ✅ | `q3-map` — map compiler: `q3map` (BSP, vis, light) and `bspc` (bot AAS), output byte-identical to the C tools |
@@ -160,6 +162,22 @@ Setting any `vm_*` selector to `1` or `2` explicitly selects bytecode.
 All three selectors are archived. Existing values in `q3config.cfg` survive
 an upgrade. To adopt the new defaults in an existing profile, run
 `reset vm_game`, `reset vm_cgame` and `reset vm_ui` in the console and restart.
+
+### Graphics
+
+The game draws through wgpu (Metal) by default; `+set cl_renderer gl`
+selects the OpenGL renderer. `r_quality` sets the picture in one step:
+`0` is the retail look, `1` adds anisotropy, tonemapping, FXAA and
+per-pixel lighting, `2` (the default) adds TAA, SSAO, bloom, sun and
+dynamic light shadows and rounder models, and `3` adds multisampling,
+screen-space reflections and volumetric light. On an M2 Pro, `four` at
+1600×1200 runs at about 790, 750, 220 and 150 FPS at these levels.
+Every setting, the camera effects and the local high-resolution texture
+packs ([tools/upscale](tools/upscale/README.md)) are described in
+[GRAPHICS.md](GRAPHICS.md).
+
+The port as it was before the wgpu renderer, with OpenGL only, is kept
+on the `original-port` branch.
 
 ## License
 
