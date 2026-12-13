@@ -28,6 +28,8 @@
 //!   default), drawn by `shaders/shadow.wgsl`.
 //! - [`reflect`]: the reflective surfaces of a view, the mask of the
 //!   screen-space reflections (our extension, off by default).
+//! - [`volumetric`]: the world's sun map, for the volumetric light (our
+//!   extension, off by default).
 //! - [`targets`]: the offscreen scene targets.
 //! - [`post`]: post-processing and the present pass.
 //!
@@ -49,6 +51,7 @@ pub mod sky;
 pub mod stage;
 pub mod targets;
 pub mod textures;
+pub mod volumetric;
 
 pub use backend::WgpuBackend;
 pub use stage::WgpuTessSink;

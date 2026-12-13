@@ -255,7 +255,7 @@ fn apply_view(g: &Gpu, w: u32, h: u32, rgb: &[[f32; 3]], depth: &[f32], vp: [u32
     let (_depth_tex, depth) = g.depth(w, h, depth);
     let mut chain = PostChain::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
     chain.resize(&g.device, w, h);
-    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, vp, proj, false, s));
+    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, vp, proj, &ViewInputs::default(), s));
     g.read_f16(&scene_tex)
 }
 
@@ -393,7 +393,7 @@ fn reflect_floor(g: &Gpu, w: u32, h: u32, mask: bool, s: &PostSettings) -> (Vec<
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
         m.size(),
     );
-    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, mask, s));
+    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, &ViewInputs { reflections: mask, sun: None }, s));
     (g.read_f16(&scene_tex), is_floor)
 }
 
@@ -430,6 +430,51 @@ fn ssr_reflects_the_wall_in_the_floor() {
     let (out, _) = reflect_floor(&g, w, h, false, &s);
     let grey = f32_of(f16(0.1));
     assert!(out.iter().zip(&is_floor).all(|(c, &f)| *c == if f { [grey; 3] } else { [1.0, 0.0, 0.0] }));
+}
+
+/// A wall 500 units ahead, the sun map shadowing every point left of the
+/// eye (eye x < 0) and lighting the others: the air in front lights up on
+/// the right half alone.
+#[test]
+fn volumetric_light_follows_the_sun_map() {
+    let Some(g) = gpu() else { return };
+    let (w, h) = (128u32, 96u32);
+    let proj = gl_to_wgpu_projection(&gl_projection(0.0));
+    let d = depths(w, h, &proj, |[dx, dy]| [500.0 * dx, 500.0 * dy, -500.0]);
+    let (scene_tex, scene) = g.scene(w, h, &vec![[0.1; 3]; (w * h) as usize]);
+    let (_depth_tex, depth) = g.depth(w, h, &d);
+    // the map: depth 0 (an occluder nearest the sun) on its left half
+    let (sm, smw) = (64u32, 64usize);
+    let map_depths: Vec<f32> = (0..smw * smw).map(|i| if i % smw < smw / 2 { 0.0 } else { 1.0 }).collect();
+    let (_map_tex, map) = g.depth(sm, sm, &map_depths);
+    // eye x / 1000 to the map's x, the map's middle depth everywhere
+    let mut m = [0.0f32; 16];
+    m[0] = 1.0 / 1000.0;
+    m[14] = 0.5;
+    m[15] = 1.0;
+    let sun = volumetric::SunShafts { map: &map, eye_to_light: m, sun_eye: [0.0, 0.0, -1.0], depth_scale: 1e-4, color: [1.0; 3] };
+    let s = PostSettings { volumetric: Some(VolumetricSettings { intensity: 1.0, show: false }), ..Default::default() };
+    let mut chain = PostChain::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
+    chain.resize(&g.device, w, h);
+    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, &ViewInputs { reflections: false, sun: Some(sun) }, &s));
+    let out = g.read_f16(&scene_tex);
+    let at = |x: u32, y: u32| out[(y * w + x) as usize];
+    for y in [10, 48, 85] {
+        // right: 500 units of lit air towards the sun
+        let lit = at(108, y)[0] - 0.1;
+        let r = DepthReconstruction::from_projection(&proj).unwrap();
+        let ndc = [(108.5 / w as f32) * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / h as f32 * 2.0];
+        let dir = [ndc[0] / r.scale[0], ndc[1] / r.scale[1], -1.0];
+        let len = (dir[0] * dir[0] + dir[1] * dir[1] + 1.0).sqrt();
+        let expect = volumetric::phase(1.0 / len, volumetric::ANISOTROPY) * (1.0 - (-volumetric::DENSITY * 500.0 * len).exp());
+        // left: in the occluder's shadow but for its first steps (the eye
+        // is on the shadow's edge)
+        let dark = at(20, y)[0] - 0.1;
+        assert!((-2e-3..0.1 * expect).contains(&dark), "{dark} vs {expect}");
+        assert!(lit > 0.5 * expect && lit < 1.5 * expect, "{lit} vs {expect}");
+        // grey: the sun's colour
+        assert!((at(108, y)[0] - at(108, y)[2]).abs() < 2e-3);
+    }
 }
 
 #[test]
@@ -589,6 +634,7 @@ fn all_passes_together_validate() {
         bloom: Some((0.5, 0.5)),
         ssao: Some(SsaoSettings { radius: 12.0, intensity: 1.5, show: false }),
         ssr: Some(SsrSettings { show: false }),
+        volumetric: Some(VolumetricSettings { intensity: 1.0, show: false }),
         taa: true,
         fxaa: true,
         sharpen: 0.5,
@@ -602,11 +648,11 @@ fn all_passes_together_validate() {
         let mut chain = PostChain::new(&g.device, format);
         chain.resize(&g.device, w, h);
         g.run(|e| {
-            chain.apply_view(&g.device, e, &scene, &depth, [4, 4, 80, 56], &proj, false, &s);
+            chain.apply_view(&g.device, e, &scene, &depth, [4, 4, 80, 56], &proj, &ViewInputs::default(), &s);
             chain.present(&g.device, e, &scene, &out_view, &s);
             // a second view in the same encoder, and the shown occlusion
             let shown = PostSettings { ssao: Some(SsaoSettings { show: true, ..s.ssao.unwrap() }), ..s };
-            chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, false, &shown);
+            chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, &ViewInputs::default(), &shown);
             chain.present(&g.device, e, &scene, &out_view, &PostSettings { fxaa: false, ..s });
             chain.present(&g.device, e, &scene, &out_view, &PostSettings { sharpen: 0.0, ..s });
         });
@@ -656,7 +702,7 @@ fn bench_passes_at_1600x1200() {
             for _ in 0..n {
                 if view {
                     e.copy_texture_to_texture(pristine.as_image_copy(), scene_tex.as_image_copy(), scene_tex.size());
-                    chain.apply_view(&g.device, &mut e, &scene, &depth, [0, 0, w, h], &proj, true, &s);
+                    chain.apply_view(&g.device, &mut e, &scene, &depth, [0, 0, w, h], &proj, &ViewInputs { reflections: true, sun: None }, &s);
                 } else {
                     chain.present(&g.device, &mut e, &scene, &out_view, &s);
                 }

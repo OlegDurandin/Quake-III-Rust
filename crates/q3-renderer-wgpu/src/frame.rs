@@ -22,6 +22,7 @@ use q3_renderer::ImageIndex;
 use crate::pipelines::{DrawUniforms, PipelineKey, SamplerKey, StageVertex, TargetFormats, TextureMode};
 use crate::dlightshadow::DlightRecording;
 use crate::reflect::ReflectDraw;
+use crate::volumetric::SunMapGeometry;
 use crate::shadowmap::ShadowRecording;
 
 /// The identity matrix, column-major.
@@ -86,7 +87,8 @@ pub enum Op {
     /// frame's main view under `r_taa`, drawn jittered.
     /// `reflect`: the view's [`Frame::reflect`] draws, `(first, count)`
     /// (`r_ssr`, [`crate::reflect`]).
-    EndWorldView { viewport: [i32; 4], projection: [f32; 16], taa: bool, reflect: (u32, u32) },
+    /// `view`: the world's modelview (`viewParms.world.modelMatrix`).
+    EndWorldView { viewport: [i32; 4], projection: [f32; 16], view: [f32; 16], taa: bool, reflect: (u32, u32) },
     /// Our extension (`r_sunShadows`): before the view that follows, its
     /// sun shadow map is drawn from the casters of
     /// [`ShadowRecording::views`]`[i]` ([`crate::shadowmap`]).
@@ -133,6 +135,14 @@ pub struct Frame {
     /// The first of [`Frame::reflect`] not yet given to an
     /// [`Op::EndWorldView`].
     pub reflect_start: u32,
+    /// `r_volumetric` is on: views ask for the world's sun map (our
+    /// extension, [`crate::volumetric`]).
+    pub volumetric: bool,
+    /// The map whose sun map is made or asked for; kept across frames.
+    pub sun_map_name: Option<String>,
+    /// A new sun map for the back end to draw (`Some(None)`: the map has
+    /// none), taken at the next submit.
+    pub sun_map_build: Option<Option<Box<SunMapGeometry>>>,
 }
 
 impl Frame {
@@ -157,6 +167,9 @@ impl Frame {
             ssr: false,
             reflect: Vec::new(),
             reflect_start: 0,
+            volumetric: false,
+            sun_map_name: None,
+            sun_map_build: None,
         }
     }
 

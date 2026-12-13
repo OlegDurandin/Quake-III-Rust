@@ -65,7 +65,9 @@ use crate::pipelines::{
     DRAW_UNIFORMS_SIZE, DrawUniforms, PipelineCache, PipelineKey, PolygonOffset, SamplerCache, SamplerKey, StageVertex, TargetFormats, TexEnv,
     TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
 };
-use crate::post::{PostChain, PostSettings, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, taa};
+use crate::post::volumetric::SunShafts;
+use crate::post::{PostChain, PostSettings, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, ViewInputs, VolumetricSettings, taa};
+use crate::volumetric::SunMap;
 use crate::reflect::{MaskDraw, ReflectMask};
 use crate::shadowmap::ShadowTarget;
 use crate::targets::{self, MsaaPost, READBACK_FORMAT, SceneTargets};
@@ -159,6 +161,8 @@ struct Gfx {
     dlight_shadow: Option<ShadowTarget>,
     /// The reflectance mask's pipelines (`r_ssr`), made on first use.
     reflect_mask: Option<ReflectMask>,
+    /// The world's sun map (`r_volumetric`), made once per map.
+    sun_map: Option<SunMap>,
 }
 
 /// A `screenshot` waiting for the end of the frame.
@@ -193,7 +197,7 @@ pub struct WgpuBackend {
     depth_clear: bool,
     /// A world view drawn and not post-processed yet (`pending_post` of
     /// the GL back end: done before the next command that isn't a view).
-    pending_post: Option<([i32; 4], [f32; 16], bool)>,
+    pending_post: Option<([i32; 4], [f32; 16], [f32; 16], bool)>,
     /// `r_taa` (our extension): the frames swapped, the jitter's clock.
     taa_frame: u64,
     /// The frame's main world view has been drawn (only it is jittered).
@@ -303,6 +307,7 @@ impl WgpuBackend {
             shadow: None,
             dlight_shadow: None,
             reflect_mask: None,
+            sun_map: None,
         });
         self.frame_start = true;
         self.depth_clear = true;
@@ -322,6 +327,7 @@ impl WgpuBackend {
         }
         self.post = post_cvars(cv);
         f.ssr = self.post.ssr.is_some();
+        f.volumetric = self.post.volumetric.is_some();
         drop(f);
     }
 
@@ -438,6 +444,8 @@ impl WgpuBackend {
             crate::shadowmap::begin_view(tr, &mut f);
             // and of its dlights (r_dlightShadows)
             crate::dlightshadow::begin_view(tr, &mut f);
+            // and the world's sun map, once per map (r_volumetric)
+            crate::volumetric::begin_view(tr, &mut f);
         }
 
         if tr.cvars.r_fastsky.integer() != 0 && tr.back_end.refdef.rdflags & RDF_NOWORLDMODEL == 0 {
@@ -685,7 +693,7 @@ impl WgpuBackend {
         self.view_jitter = None;
         r?;
         if world {
-            self.pending_post = Some(([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height], v.projection_matrix, main));
+            self.pending_post = Some(([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height], v.projection_matrix, v.world.model_matrix, main));
         }
         Ok(())
     }
@@ -694,14 +702,14 @@ impl WgpuBackend {
     /// before anything else lands on them (`rb_post_view` of the GL back
     /// end): records [`Op::EndWorldView`].
     fn rb_post_view(&mut self, tr: &mut TrRenderer) -> Q3Result<()> {
-        let Some((viewport, projection, taa)) = self.pending_post.take() else { return Ok(()) };
+        let Some((viewport, projection, view, taa)) = self.pending_post.take() else { return Ok(()) };
         if tr.tess.num_indexes != 0 {
             tr.rb_end_surface()?;
         }
         let mut f = self.frame.borrow_mut();
         let reflect = (f.reflect_start, f.reflect.len() as u32 - f.reflect_start);
         f.reflect_start = f.reflect.len() as u32;
-        f.ops.push(Op::EndWorldView { viewport, projection, taa, reflect });
+        f.ops.push(Op::EndWorldView { viewport, projection, view, taa, reflect });
         Ok(())
     }
 
@@ -744,6 +752,18 @@ impl WgpuBackend {
         let mut frame = frame_rc.borrow_mut();
         if frame.is_empty() {
             return;
+        }
+
+        // a new map's sun map (r_volumetric), drawn once
+        if let Some(build) = frame.sun_map_build.take() {
+            gfx.sun_map = build.map(|g| {
+                let groups: Vec<_> = g
+                    .draws
+                    .iter()
+                    .map(|d| texture_group(device, pipelines, &self.textures, &mut self.samplers, &mut gfx.texture_groups, &gfx.white, d.tex, None))
+                    .collect();
+                SunMap::new(device, encoder, pipelines, &g, &groups)
+            });
         }
 
         // the frame's buffers, one write each
@@ -844,7 +864,7 @@ impl WgpuBackend {
                     pass = None;
                     self.depth_clear = true;
                 }
-                Op::EndWorldView { viewport, projection, taa, reflect } => {
+                Op::EndWorldView { viewport, projection, view, taa, reflect } => {
                     pass = None;
                     let taa_view = if *taa { self.taa_view.take() } else { None };
                     // post-processing of the world view (SSR, SSAO, bloom,
@@ -854,7 +874,7 @@ impl WgpuBackend {
                         let s = &gfx.scene;
                         let reflectors = &frame.reflect[reflect.0 as usize..(reflect.0 + reflect.1) as usize];
                         let ssr = settings.ssr.is_some() && !reflectors.is_empty();
-                        let needs_depth = settings.ssao.is_some() || taa_view.is_some() || ssr;
+                        let needs_depth = settings.ssao.is_some() || taa_view.is_some() || ssr || (settings.volumetric.is_some() && gfx.sun_map.is_some());
                         let msaa = gfx.msaa_post.as_ref().filter(|_| needs_depth || settings.bloom.is_some());
                         if let Some(m) = msaa
                             && needs_depth
@@ -875,7 +895,9 @@ impl WgpuBackend {
                             let rm = gfx.reflect_mask.get_or_insert_with(|| ReflectMask::new(device, pipelines));
                             rm.encode(device, encoder, mask, &s.depth_sample_view, &draws, &gfx.uniform_group, gfx.uniform_stride, &gfx.vertices.buffer, &gfx.indices.buffer);
                         }
-                        gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, ssr, &settings);
+                        let sun = gfx.sun_map.as_ref().filter(|_| settings.volumetric.is_some()).map(|m| sun_shafts(m, view));
+                        let inputs = ViewInputs { reflections: ssr, sun };
+                        gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, &inputs, &settings);
                         if let Some(v) = &taa_view {
                             gfx.post_surface.apply_taa(device, encoder, &s.color_view, &s.depth_sample_view, vp, v);
                         }
@@ -1120,6 +1142,8 @@ fn post_cvars(cv: &RendererCvars) -> PostSettings {
         bloom: (cv.r_bloom.integer() != 0).then(|| (cv.r_bloom_threshold.value().max(0.0), cv.r_bloom_intensity.value().max(0.0))),
         ssao: (ssao != 0).then(|| SsaoSettings { radius: cv.r_ssao_radius.value().max(1.0), intensity: cv.r_ssao_intensity.value().max(0.0), show: ssao == 2 }),
         ssr: (cv.r_ssr.integer() != 0).then(|| SsrSettings { show: cv.r_ssr.integer() == 2 }),
+        volumetric: (cv.r_volumetric.integer() != 0)
+            .then(|| VolumetricSettings { intensity: cv.r_volumetric_intensity.value().clamp(0.0, 16.0), show: cv.r_volumetric.integer() == 2 }),
         taa: cv.r_taa.integer() != 0,
         fxaa: cv.r_fxaa.integer() != 0,
         sharpen: cv.r_sharpen.value().clamp(0.0, 1.0),
@@ -1127,6 +1151,31 @@ fn post_cvars(cv: &RendererCvars) -> PostSettings {
         contrast: cv.r_contrast.value().clamp(0.0, 4.0),
         hdr_peak: cv.r_hdr_peak.value().clamp(1.0, 64.0),
         ..PostSettings::default()
+    }
+}
+
+/// What the volumetric light needs of the sun map `m` for a view whose
+/// world modelview is `view` (rigid: GL eye space from the world).
+fn sun_shafts<'a>(m: &'a SunMap, view: &[f32; 16]) -> SunShafts<'a> {
+    // the inverse of the view: the rotation transposed, the origin
+    let r = |row: usize, col: usize| view[col * 4 + row];
+    let t = [view[12], view[13], view[14]];
+    let mut inv = crate::frame::IDENTITY;
+    for row in 0..3 {
+        for col in 0..3 {
+            inv[col * 4 + row] = r(col, row);
+        }
+        inv[12 + row] = -(0..3).map(|k| r(k, row) * t[k]).sum::<f32>();
+    }
+    let w = &m.world_to_clip;
+    let d = m.direction;
+    let sun_eye = std::array::from_fn(|row| (0..3).map(|k| r(row, k) * d[k]).sum::<f32>());
+    SunShafts {
+        map: &m.view,
+        eye_to_light: crate::shadowmap::mat4_mul(w, &inv),
+        sun_eye,
+        depth_scale: (w[2] * w[2] + w[6] * w[6] + w[10] * w[10]).sqrt(),
+        color: [m.light[0] / 255.0, m.light[1] / 255.0, m.light[2] / 255.0],
     }
 }
 

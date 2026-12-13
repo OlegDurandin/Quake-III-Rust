@@ -98,6 +98,11 @@ pub struct RendererCvars {
     /// Our extension, read only by the wgpu renderer: screen-space
     /// reflections on the shiny surfaces (0/1, 2 shows them alone).
     pub r_ssr: CvarRef,
+    /// Our extension, read only by the wgpu renderer: shafts of sunlight
+    /// in the air (0/1, 2 shows them alone).
+    pub r_volumetric: CvarRef,
+    /// Our extension: the strength of `r_volumetric`'s light.
+    pub r_volumetric_intensity: CvarRef,
     pub r_ignore_gl_errors: CvarRef,
     pub r_logfile: CvarRef,
     pub r_stencilbits: CvarRef,
@@ -196,6 +201,8 @@ impl RendererCvars {
             r_hdr: cv.get("r_hdr", "1", ARCHIVE | LATCH),
             r_hdr_peak: cv.get("r_hdrPeak", "4", ARCHIVE),
             r_ssr: cv.get("r_ssr", "0", ARCHIVE),
+            r_volumetric: cv.get("r_volumetric", "0", ARCHIVE),
+            r_volumetric_intensity: cv.get("r_volumetricIntensity", "1", ARCHIVE),
             r_picmip: cv.get("r_picmip", "1", al),
             r_round_images_down: cv.get("r_roundImagesDown", "1", al),
             r_color_mip_levels: cv.get("r_colorMipLevels", "0", LATCH),

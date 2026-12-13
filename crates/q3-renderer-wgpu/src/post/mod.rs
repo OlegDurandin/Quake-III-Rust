@@ -13,7 +13,8 @@
 //!
 //! 1. [`PostChain::apply_view`] after the world view is drawn and before
 //!    the 2D: screen-space reflections ([`ssr`], `r_ssr`, ours), SSAO,
-//!    then bloom, in place on the view's rectangle of the scene texture
+//!    the light in the air ([`volumetric`], `r_volumetric`, ours), then
+//!    bloom, in place on the view's rectangle of the scene texture
 //!    (as the GL version does, so the HUD neither glows nor darkens).
 //! 2. [`PostChain::apply_taa`] after that, for the frame's main world view
 //!    alone (`r_taa`, see [`taa`]): the view, drawn with a sub-pixel
@@ -73,6 +74,7 @@ mod present;
 mod sharpen;
 mod ssao;
 pub mod ssr;
+pub mod volumetric;
 pub mod taa;
 #[cfg(test)]
 mod tests;
@@ -116,6 +118,26 @@ pub struct SsrSettings {
     pub show: bool,
 }
 
+/// `r_volumetric`: the light in the air ([`volumetric`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VolumetricSettings {
+    /// Scales the sun's light in the air (`r_volumetricIntensity`).
+    pub intensity: f32,
+    /// Replace the view with the light in the air (`r_volumetric 2`).
+    pub show: bool,
+}
+
+/// What [`PostChain::apply_view`] gets of a view besides its targets.
+#[derive(Clone, Copy, Default)]
+pub struct ViewInputs<'a> {
+    /// [`PostChain::ssr_mask`] holds the view's reflective surfaces (else
+    /// there are none to trace).
+    pub reflections: bool,
+    /// The map's sun, for the volumetric light (none: the map has no
+    /// sun, or no sun map is made).
+    pub sun: Option<volumetric::SunShafts<'a>>,
+}
+
 /// The post effects of a frame (the cvars).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostSettings {
@@ -135,6 +157,9 @@ pub struct PostSettings {
     /// `r_ssr`: the back end records the reflective surfaces and passes
     /// their mask ([`PostChain::ssr_mask`]) to [`PostChain::apply_view`].
     pub ssr: Option<SsrSettings>,
+    /// `r_volumetric`: the back end makes the world's sun map
+    /// ([`crate::volumetric`]) and passes it in [`ViewInputs::sun`].
+    pub volumetric: Option<VolumetricSettings>,
     /// `r_taa`: the back end jitters the main world view and calls
     /// [`PostChain::apply_taa`] on it.
     pub taa: bool,
@@ -162,6 +187,7 @@ impl Default for PostSettings {
             bloom: None,
             ssao: None,
             ssr: None,
+            volumetric: None,
             taa: false,
             fxaa: false,
             sharpen: 0.0,
@@ -178,6 +204,7 @@ pub struct PostChain {
     bloom: bloom::BloomPass,
     ssao: ssao::SsaoPass,
     ssr: ssr::SsrPass,
+    volumetric: volumetric::VolumetricPass,
     taa: taa::TaaPass,
     fxaa: fxaa::FxaaPass,
     sharpen: sharpen::SharpenPass,
@@ -212,6 +239,7 @@ impl PostChain {
             bloom: bloom::BloomPass::new(device),
             ssao: ssao::SsaoPass::new(device),
             ssr: ssr::SsrPass::new(device),
+            volumetric: volumetric::VolumetricPass::new(device),
             taa: taa::TaaPass::new(device),
             fxaa: fxaa::FxaaPass::new(device, output_format),
             sharpen: sharpen::SharpenPass::new(device, output_format),
@@ -234,6 +262,7 @@ impl PostChain {
         self.size = (width, height);
         self.ssao.resize(device, width, height);
         self.ssr.resize(device, width, height);
+        self.volumetric.resize(device, width, height);
     }
 
     /// The reflectance mask of the screen-space reflections for a scene of
@@ -258,7 +287,8 @@ impl PostChain {
         }));
     }
 
-    /// Screen-space reflections, SSAO, then bloom, on the 3D view at
+    /// Screen-space reflections, SSAO, volumetric light, then bloom, on the
+    /// 3D view at
     /// `viewport` (`[x, y, w, h]`, top left origin) of `scene`, in place:
     /// call it once the world view is drawn and before the 2D.
     ///
@@ -267,8 +297,8 @@ impl PostChain {
     /// or `Depth24PlusStencil8` viewed with `TextureAspect::DepthOnly`),
     /// usable as a texture. `projection` is the view's projection as drawn
     /// (see the module docs); a non-perspective one skips SSAO and the
-    /// reflections. `reflections`: [`PostChain::ssr_mask`] holds the
-    /// view's reflective surfaces (else there are none to trace).
+    /// reflections and the volumetric light. `inputs`: the view's
+    /// reflective surfaces and sun.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_view(
         &mut self,
@@ -278,13 +308,13 @@ impl PostChain {
         depth: &wgpu::TextureView,
         viewport: [u32; 4],
         projection: &[f32; 16],
-        reflections: bool,
+        inputs: &ViewInputs,
         s: &PostSettings,
     ) {
         let size = scene.texture().size();
         let Some(vp) = clip_viewport(viewport, (size.width, size.height)) else { return };
         if let Some(r) = s.ssr
-            && reflections
+            && inputs.reflections
             && let Some(proj) = DepthReconstruction::from_projection(projection)
         {
             if self.size != (size.width, size.height) {
@@ -299,6 +329,15 @@ impl PostChain {
                 self.resize(device, size.width, size.height);
             }
             self.ssao.apply(device, encoder, scene, depth, vp, &proj, &ao);
+        }
+        if let Some(v) = s.volumetric
+            && let Some(sun) = &inputs.sun
+            && let Some(proj) = DepthReconstruction::from_projection(projection)
+        {
+            if self.size != (size.width, size.height) {
+                self.resize(device, size.width, size.height);
+            }
+            self.volumetric.apply(device, encoder, scene, depth, vp, &proj, sun, &v);
         }
         if let Some((threshold, intensity)) = s.bloom {
             self.bloom.apply(device, encoder, &self.sampler, scene, (size.width, size.height), vp, threshold, intensity);

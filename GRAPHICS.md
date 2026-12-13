@@ -136,7 +136,7 @@ All of these take effect at once, except the latched
 | `0` | nothing: the retail picture | ~800 |
 | `1` | 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~700 |
 | `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`), `r_dlightShadows` | ~490 |
-| `3` | level 2 with `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5` and `r_ssr` | ~290 |
+| `3` | level 2 with `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5`, `r_ssr` and `r_volumetric` | ~290 |
 
 A level is applied once, when `r_quality` changes (the last level applied
 is kept in `r_qualityApplied`). After that each of its cvars can be
@@ -365,6 +365,33 @@ where a ray hit, dark red where a shiny pixel found nothing. Cost:
 `demo four` (q3dm6) at `r_mode 4` with level 2 of `r_quality`, runs
 alternated, 217 to 223 fps off, 200 to 206 fps on (about 0.4 ms a
 frame, 8%); `r_quality 3` turns it on.
+
+### Volumetric light (wgpu)
+
+`r_volumetric 1` (archived, default `0`, wgpu only) lights the air where
+the sun shines through it: a hazy glow over sunlit courtyards, strongest
+looking towards the sun, cut by the shadows of walls, pillars and
+arches, and shafts of light through openings into darker rooms.
+`r_volumetricIntensity` (default `1`) scales it.
+
+- **The sun** is the map's `q3map_sun`, as for the sun shadows; a map
+  without one gets no volumetric light. Its colour tints the air.
+- **Where the sun reaches**: once per map, the world is drawn into a
+  2048² depth map along the sun, over the whole map. Glass, water and
+  other translucent surfaces let the light through; grates and fences
+  let it through their holes.
+- **The air**: each pixel's view ray is marched at half resolution in 32
+  steps, up to 3000 units (600 through the sky); its length in sunlight
+  gives the light, more towards the sun (Henyey-Greenstein, g = 0.6).
+  It is added before bloom.
+
+Limits: models (players, items, the gargoyles of q3dm7) and brush
+entities don't shadow the air. Light from lamps and dlights doesn't
+scatter; nor does the light of Quake III's fog volumes. Indoors without
+openings to the sky there is nothing to see. `r_volumetric 2` shows the
+light in the air alone. Cost: `demo four` (q3dm6) at `r_mode 4` with
+level 2 of `r_quality`, runs alternated, 204 to 206 fps off, 186 to 190
+fps on (about 0.45 ms a frame, 9%); `r_quality 3` turns it on.
 
 ## Fixes
 

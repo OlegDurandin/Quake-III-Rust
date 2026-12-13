@@ -41,6 +41,7 @@ const LEVELS: &[(&str, [&str; 4])] = &[
     ("r_dlightShadows", ["0", "0", "1", "1"]),
     ("r_hdr", ["0", "1", "1", "1"]),
     ("r_ssr", ["0", "0", "0", "1"]),
+    ("r_volumetric", ["0", "0", "0", "1"]),
     // the sun shadows replace the blob under the players
     ("cg_shadows", ["1", "1", "0", "0"]),
 ];
