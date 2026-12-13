@@ -56,17 +56,20 @@ with 4x multisampling, the median of three runs: about 710 fps without
 `q3-renderer-wgpu` is a second renderer (our own): the same front end as
 the OpenGL one, with the drawing done through wgpu (Metal on macOS). It
 always draws into an off-screen half-float scene, as `r_fbo 1` does, and
-presents it through a shader. Turn it on with
+presents it through a shader. It is the default renderer; to go back to
+OpenGL run
 
 ```
-quake3 +set cl_renderer wgpu
+quake3 +set cl_renderer gl
 ```
 
-or put `seta cl_renderer "wgpu"` in `q3config.cfg` or `autoexec.cfg`. The
+or put `seta cl_renderer "gl"` in `q3config.cfg` or `autoexec.cfg`. The
 renderer is made before the configs run, so the game reads `cl_renderer`
 from them ahead of time; a change takes effect at the next start of the
-game, and `vid_restart` keeps the current renderer (it says so). `gl` is
-the default.
+game, and `vid_restart` keeps the current renderer (it says so). `wgpu`
+is the default. Its window is tagged Display P3 so macOS passes the
+colours through unchanged, as it does for the GL window; tagged sRGB
+they would look paler on a P3 panel.
 
 Settings it reads:
 

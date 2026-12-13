@@ -15,6 +15,17 @@ pub fn present_mode(swap_interval: i32) -> wgpu::PresentMode {
     if swap_interval != 0 { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync }
 }
 
+/// The surface colour space: Display P3 where the surface offers it for
+/// `format`. The GL window's drawable is not colour matched: its values
+/// go to the display as they are, which on a P3 panel (every recent Mac)
+/// is P3. wgpu tags its layer sRGB by default, and the compositor's
+/// conversion to P3 then shows the same values paler. Tagging P3 skips
+/// the conversion, so both renderers look alike; else sRGB.
+fn color_space(caps: &wgpu::SurfaceCapabilities, format: wgpu::TextureFormat) -> wgpu::SurfaceColorSpace {
+    let p3 = caps.format_capabilities.iter().any(|f| f.format == format && f.color_spaces.contains(wgpu::SurfaceColorSpaces::DISPLAY_P3));
+    if p3 { wgpu::SurfaceColorSpace::DisplayP3 } else { wgpu::SurfaceColorSpace::Srgb }
+}
+
 /// The surface format: an 8-bit non-sRGB one, as the GL back buffer (the
 /// renderer does its own gamma), else the first.
 fn surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
@@ -74,6 +85,7 @@ impl Gpu {
         let format = surface_format(&caps.formats).ok_or("the surface has no formats")?;
         let mut config = surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or("the adapter can't present to the window")?;
         config.format = format;
+        config.color_space = color_space(&caps, format);
         config.present_mode = present_mode(swap_interval);
         surface.configure(&device, &config);
         Ok(Gpu { instance, surface, adapter, device, queue, config, swap_interval })

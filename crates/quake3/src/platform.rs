@@ -32,9 +32,9 @@ struct Presenter {
 const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 
 /// The renderer for the client, on the window shared with the input code
-/// (`shared`). `cl_renderer` (our extension, latched) picks it: "wgpu" is
-/// `q3-renderer-wgpu` on a window without a GL context; anything else
-/// (the default "gl") is the OpenGL renderer on [`PlatformWindow`].
+/// (`shared`). `cl_renderer` (our extension, latched) picks it: "gl" is
+/// the OpenGL renderer on [`PlatformWindow`]; anything else (the default
+/// "wgpu") is `q3-renderer-wgpu` on a window without a GL context.
 ///
 /// The renderer calls `set_mode` itself from `BeginRegistration`
 /// (`GLimp_Init`), which runs inside the event loop, and presents from
@@ -54,12 +54,12 @@ pub fn create_renderer(cvars: &mut Cvars, shared: SharedWindow, config: Option<&
         // as a command-line +set would
         cvars.set("cl_renderer", &r);
     }
-    let renderer = cvars.get("cl_renderer", "gl", flags::ARCHIVE | flags::LATCH).string().clone();
-    if renderer.eq_ignore_ascii_case("wgpu") {
-        com_printf!("cl_renderer: wgpu\n");
-        return (Box::new(q3_renderer_wgpu::create(Box::new(SurfacePlatformWindow::new(shared)))), None);
+    let renderer = cvars.get("cl_renderer", "wgpu", flags::ARCHIVE | flags::LATCH).string().clone();
+    if renderer.eq_ignore_ascii_case("gl") {
+        com_printf!("cl_renderer: gl\n");
+        return (Box::new(q3_renderer::TrRenderer::new(Box::new(PlatformWindow::new(shared)))), None);
     }
-    (Box::new(q3_renderer::TrRenderer::new(Box::new(PlatformWindow::new(shared)))), None)
+    (Box::new(q3_renderer_wgpu::create(Box::new(SurfacePlatformWindow::new(shared)))), None)
 }
 
 /// The value of the last `seta cl_renderer` (or `set`) in the config
