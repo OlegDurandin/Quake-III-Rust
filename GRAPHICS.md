@@ -277,10 +277,14 @@ other models (and themselves).
 - **The sun** is the `q3map_sun` of the map's sky shader, the same
   direction and colour q3map baked the map with. Maps without one (q3dm16,
   q3dm18 and some custom maps) get no sun shadows.
-- **Shadow map**: one 2048² depth map along the sun, fitted to the first
-  1500 units of the view and snapped to whole texels, so shadows don't
-  shimmer when you move. Filtered with a 3x3 tent of bilinear
-  comparisons (soft edges about 4 texels, roughly 7 units, wide).
+- **Shadow maps**: three cascades, 2048² depth maps along the sun,
+  fitted to the first 320, 1000 and 3000 units of the view (at a 90°
+  field of view a texel is about 0.4, 1.2 and 3.7 units) and snapped to
+  whole texels, so shadows don't shimmer when you move. Each pixel uses
+  the sharpest cascade that holds it; near a cascade's edge it blends
+  into the next, so the seams don't show. Filtered with a 3x3 tent of
+  bilinear comparisons (soft edges about 4 texels wide: under 2 units
+  close up).
 - **How dark**: a shadow takes away only the sun's part of the light.
   That part is estimated per pixel from the lightmap and the sun's
   intensity, so a model's shadow ends as dark as the baked shadows
@@ -289,16 +293,20 @@ other models (and themselves).
   (indoors, under roofs; traced through the BSP once per vertex and
   cached), nothing more is darkened. At most 85% of the light is removed.
 - `r_sunShadows 2` shows where and how much a shadow would darken: every
-  surface in range is drawn fully shadowed.
+  surface in range is drawn fully shadowed. `r_sunShadows 3` tints every
+  surface in range by its cascade (red, green, blue, nearest first) and
+  draws the shadows at full strength.
 
 Limits: only models drawn in the view cast, so a player just off screen
 casts no shadow into it, and your own body casts none in first person
 (use `cg_thirdPerson 1` to see it). Doors, platforms, sprites and
-vertex-lit world surfaces neither cast nor receive. Shadows stop at 1500
-units, fading out at the map's edge. `cg_shadows` blobs or stencil
+vertex-lit world surfaces neither cast nor receive. Shadows stop at 3000
+units, fading out at the outer map's edge. `cg_shadows` blobs or stencil
 shadows still draw on top; `cg_shadows 0` is recommended with it. Cost:
 `demo four` (q3dm6) at `r_mode 4`, median of three, 778 fps off, 740 fps
-on (about 5%).
+on (about 5%). The three cascades cost no more than the single map they
+replaced, within run-to-run noise (743 to 766 fps before, 751 to 768
+after, same runs alternated): a cascade without casters is not drawn.
 
 ## Fixes
 

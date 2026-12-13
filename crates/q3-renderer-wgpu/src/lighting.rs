@@ -127,7 +127,7 @@ pub fn settings() -> LightingSettings {
             deluxe: normal_mapping && c.r_deluxe_light.integer() != 0,
             specular: c.r_specular.integer() != 0,
             specular_scale: c.r_specular_scale.value().clamp(0.0, 4.0),
-            sun_shadows: c.r_sun_shadows.integer().clamp(0, 2),
+            sun_shadows: c.r_sun_shadows.integer().clamp(0, 3),
         }
     })
 }

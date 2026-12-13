@@ -778,15 +778,17 @@ impl WgpuBackend {
         // bound in the current pass
         let mut shadow_casters = false;
         let mut shadow_bound = false;
+        let mut shadow_view = 0;
         for (op, res) in frame.ops.iter().zip(&resolved) {
             match op {
                 Op::ShadowMap(i) => {
                     pass = None;
                     let Some(view) = frame.shadow.views.get(*i as usize) else { continue };
-                    shadow_casters = !view.casters.is_empty() || view.debug;
+                    shadow_casters = (!view.casters.is_empty() || view.debug || view.tint) && (*i as usize) < crate::shadowmap::MAX_SHADOW_VIEWS;
                     if !shadow_casters {
                         continue;
                     }
+                    shadow_view = *i as usize;
                     let draws: Vec<_> = view
                         .casters
                         .iter()
@@ -796,6 +798,7 @@ impl WgpuBackend {
                         })
                         .collect();
                     let target = gfx.shadow.get_or_insert_with(|| ShadowTarget::new(device, pipelines));
+                    target.write(&gpu.queue, shadow_view, view);
                     target.encode(encoder, &draws, &gfx.uniform_group, gfx.uniform_stride, &gfx.vertices.buffer, &gfx.indices.buffer);
                 }
                 Op::BeginView => {
@@ -885,7 +888,7 @@ impl WgpuBackend {
                         let Some(shadow) = gfx.shadow.as_ref().filter(|_| shadow_casters) else { continue };
                         if !shadow_bound {
                             shadow_bound = true;
-                            p.set_bind_group(2, shadow.group(), &[]);
+                            p.set_bind_group(2, shadow.group(), &[ShadowTarget::offset(shadow_view)]);
                         }
                     }
                     if cur_pipeline != Some(d.key) {

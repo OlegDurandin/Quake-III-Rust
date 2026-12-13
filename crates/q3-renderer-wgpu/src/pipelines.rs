@@ -660,7 +660,7 @@ impl PipelineCache {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -669,6 +669,16 @@ impl PipelineCache {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<crate::shadowmap::ShadowUniforms>() as u64),
+                    },
                     count: None,
                 },
             ],
@@ -695,8 +705,10 @@ impl PipelineCache {
         }
     }
 
-    /// Group 2 layout of the sun shadow receivers: the shadow map
-    /// (`texture_depth_2d`) and a comparison sampler.
+    /// Group 2 layout of the sun shadow receivers: the cascades' maps
+    /// (`texture_depth_2d_array`), a comparison sampler and the view's
+    /// [`ShadowUniforms`](crate::shadowmap::ShadowUniforms) (dynamic
+    /// offset).
     pub fn shadow_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.shadow_layout
     }

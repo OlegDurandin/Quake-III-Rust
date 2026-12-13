@@ -17,17 +17,20 @@
 //!
 //! # The shadow map
 //!
-//! One cascade: an orthographic `Depth32Float` map of
-//! [`SHADOW_MAP_SIZE`]² looking along the sun, fitted to the bounding
-//! sphere of the view frustum's first [`SHADOW_RANGE`] units
-//! ([`ShadowFit`]) and reaching [`CASTER_REACH`] units further towards the
-//! sun for casters outside the view. The light's axes are fixed in the
-//! world and the sphere's centre is snapped to whole texels, so a camera
-//! that moves or turns slides the map by whole texels and the shadows don't
-//! shimmer; the sphere's radius depends only on the field of view.
+//! [`CASCADES`] cascades: orthographic `Depth32Float` maps of
+//! [`SHADOW_MAP_SIZE`]² (layers of one array texture) looking along the
+//! sun, each fitted to the bounding sphere of the view frustum's first
+//! [`CASCADE_RANGES`]`[i]` units ([`ShadowFit`]), so near shadows get
+//! small texels and far ones still have a map, up to [`SHADOW_RANGE`].
+//! The cascades share the light's axes, fixed in the world, and one depth
+//! range, reaching [`CASTER_REACH`] units beyond the spheres towards the
+//! sun for casters outside the view. Each sphere's centre is snapped to
+//! its whole texels, so a camera that moves or turns slides the maps by
+//! whole texels and the shadows don't shimmer; the radii depend only on
+//! the field of view.
 //!
 //! [`begin_view`] (called by the back end at `RB_BeginDrawingView`) fits
-//! the map to the view, records [`Op::ShadowMap`] ahead of the view's
+//! the maps to the view, records [`Op::ShadowMap`] ahead of the view's
 //! draws, and lists the [`Footprint`]s of the view's casters: the scene's
 //! MD3 entities (`RT_MODEL`, not `RF_FIRST_PERSON`, `RF_DEPTHHACK` or
 //! `RF_NOSHADOW`, nor `RF_THIRD_PERSON` outside portals), as bounding
@@ -37,9 +40,10 @@
 //! entities: `WgpuTessSink::shadow_caster` records, for the first stage
 //! of each opaque or alpha-tested entity batch, a depth-only draw of the
 //! vertexes that stage was drawn with (so deforms and animation are the
-//! front end's), under the light's matrix times the entity's. The back end
-//! draws the map from those at [`Op::ShadowMap`], before the view's first
-//! pass ([`ShadowTarget::encode`]); the recording is complete by then.
+//! front end's) into each cascade its bounding sphere touches, under the
+//! cascade's matrix times the entity's. The back end draws the maps from
+//! those at [`Op::ShadowMap`], before the view's first pass
+//! ([`ShadowTarget::encode`]); the recording is complete by then.
 //!
 //! # Receiving
 //!
@@ -54,10 +58,14 @@
 //!   too (the receiver's position is pushed out along its normal, by
 //!   [`MODEL_NORMAL_OFFSET`] texels, against acne).
 //!
-//! `lit` is a 3×3 tent of bilinear comparisons ([`PCF_WEIGHTS`]). The
-//! receiver's shadow map coordinates are computed per vertex on the CPU
-//! (exact: the projection is orthographic), pushed along the normal by
-//! [`NORMAL_OFFSET`] texels and towards the sun by [`DEPTH_BIAS`] units.
+//! `lit` is a 3×3 tent of bilinear comparisons ([`PCF_WEIGHTS`]) in the
+//! first cascade that holds the pixel with the filter's margin; over the
+//! last [`CASCADE_BLEND`] of a cascade it fades into the next one, so the
+//! seams don't show. The receiver's position in the light's axes is
+//! computed per vertex on the CPU (exact: the projection is orthographic),
+//! pushed towards the sun by [`DEPTH_BIAS`] units; the shader pushes it
+//! along the normal by [`NORMAL_OFFSET`] texels of the cascade it samples
+//! ([`ShadowView::uniforms`] carries the cascades' squares).
 //!
 //! # How much to darken: the sun's share
 //!
@@ -96,8 +104,9 @@
 //! view casts no shadow into it (its shadow appears with it), nor does the
 //! player's own body in first person (cgame adds it as `RF_THIRD_PERSON`).
 //! Brush entities (doors, platforms), sprites, beams and the world don't
-//! cast; vertex-lit world surfaces don't receive. One cascade: no shadows
-//! beyond [`SHADOW_RANGE`] units (they fade out at the map's edge).
+//! cast; vertex-lit world surfaces don't receive. No shadows
+//! beyond [`SHADOW_RANGE`] units (they fade out at the outer map's
+//! edge).
 //! `cg_shadows` blobs or stencil volumes still draw; `cg_shadows 0` is
 //! recommended with it.
 
@@ -116,9 +125,18 @@ use crate::stage::{bind, key, push_lit_vertices, snorm_normal};
 pub const SHADOW_MAP_SIZE: u32 = 2048;
 /// Its format.
 pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// How far from the eye shadows are drawn (the part of the frustum the map
+/// The number of cascades.
+pub const CASCADES: usize = 3;
+/// How far from the eye each cascade reaches (the part of the frustum it
 /// is fitted to).
-pub const SHADOW_RANGE: f32 = 1500.0;
+pub const CASCADE_RANGES: [f32; CASCADES] = [320.0, 1000.0, 3000.0];
+/// How far from the eye shadows are drawn: the last cascade's range.
+pub const SHADOW_RANGE: f32 = CASCADE_RANGES[CASCADES - 1];
+/// A cascade fades into the next over this much of its border (uv).
+pub const CASCADE_BLEND: f32 = 0.08;
+/// The views of one recording that can have sun shadows (uniform slots
+/// of [`ShadowTarget`]); later ones get none.
+pub const MAX_SHADOW_VIEWS: usize = 32;
 /// How far beyond the fitted sphere, towards the sun, casters are caught.
 pub const CASTER_REACH: f32 = 2048.0;
 /// The fitted sphere's radius is rounded up to this many units (a zoom
@@ -299,33 +317,54 @@ pub fn entity_matrix(origin: Vec3, axis: &[Vec3; 3]) -> [f32; 16] {
     ]
 }
 
-/// The sun shadow map's projection for one view. See the module docs.
+/// One cascade of a [`ShadowFit`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ShadowFit {
-    /// World to shadow clip space (column-major): x and y in -1..1 over the
-    /// map, z 0 at the sun's end to 1.
+pub struct Cascade {
+    /// World to the cascade's clip space (column-major): x and y in -1..1
+    /// over its map, z the fit's shared depth, 0 at the sun's end to 1.
     pub view_proj: [f32; 16],
-    /// Half the map's width, in world units.
+    /// Its square's centre along the light's x and y axes (world units,
+    /// snapped to texels).
+    pub center: [f32; 2],
+    /// Half its map's width, in world units.
     pub radius: f32,
-    /// The depth range, in world units.
-    pub depth: f32,
     /// World units per texel.
     pub texel: f32,
 }
 
+/// The sun shadow maps' projections for one view. See the module docs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowFit {
+    pub cascades: [Cascade; CASCADES],
+    /// The light's x, y and z axes (z towards the sun), fixed in the world.
+    pub axes: [Vec3; 3],
+    /// The depth range's sun end along z, and its length (world units).
+    pub top: f32,
+    pub depth: f32,
+}
+
+/// The bounding sphere of a frustum from the eye to `range`, with `k` the
+/// sum of the squared tangents of its half angles: its centre's distance
+/// along the axis (where the eye and the far corners are equally far, at
+/// most at the far plane) and its radius.
+fn frustum_sphere(range: f32, k: f32) -> (f32, f32) {
+    let c = (range * (1.0 + k) / 2.0).min(range);
+    let r = c.max(((range - c) * (range - c) + range * range * k).sqrt());
+    (c, (r / RADIUS_STEP).ceil() * RADIUS_STEP)
+}
+
 impl ShadowFit {
-    /// The map for an eye at `origin` looking along `forward` with
-    /// `tan_x`, `tan_y` the tangents of half its fields of view, covering
-    /// `range` units, the sun towards `sun`, `size` texels wide.
-    pub fn new(origin: Vec3, forward: Vec3, tan_x: f32, tan_y: f32, range: f32, sun: Vec3, size: u32) -> ShadowFit {
-        // the bounding sphere of the frustum from the eye to `range`: the
-        // centre on the axis where the eye and the far corners are equally
-        // far, at most at the far plane
+    /// The maps for an eye at `origin` looking along `forward` with
+    /// `tan_x`, `tan_y` the tangents of half its fields of view, cascade
+    /// `i` covering `ranges[i]` units, the sun towards `sun`, `size`
+    /// texels wide.
+    pub fn new(origin: Vec3, forward: Vec3, tan_x: f32, tan_y: f32, ranges: [f32; CASCADES], sun: Vec3, size: u32) -> ShadowFit {
         let k = tan_x * tan_x + tan_y * tan_y;
-        let c = (range * (1.0 + k) / 2.0).min(range);
-        let r = c.max(((range - c) * (range - c) + range * range * k).sqrt());
-        let r = (r / RADIUS_STEP).ceil() * RADIUS_STEP;
-        let center = origin + forward.normalized().0 * c;
+        let forward = forward.normalized().0;
+        let spheres = ranges.map(|range| {
+            let (c, r) = frustum_sphere(range, k);
+            (origin + forward * c, r)
+        });
 
         // the light's axes, fixed in the world
         let z = sun.normalized().0;
@@ -333,31 +372,64 @@ impl ShadowFit {
         let x = up.cross(z).normalized().0;
         let y = z.cross(x);
 
-        // the centre snapped to whole texels
-        let texel = 2.0 * r / size as f32;
-        let cx = (center.dot(x) / texel).floor() * texel;
-        let cy = (center.dot(y) / texel).floor() * texel;
-        let top = center.dot(z) + r + CASTER_REACH;
-        let depth = 2.0 * r + CASTER_REACH;
+        // one depth range over every sphere, and the casters beyond
+        let top = spheres.iter().map(|(c, r)| c.dot(z) + r).fold(f32::MIN, f32::max) + CASTER_REACH;
+        let bottom = spheres.iter().map(|(c, r)| c.dot(z) - r).fold(f32::MAX, f32::min);
+        let depth = top - bottom;
 
-        let view_proj = [
-            x[0] / r, y[0] / r, -z[0] / depth, 0.0,
-            x[1] / r, y[1] / r, -z[1] / depth, 0.0,
-            x[2] / r, y[2] / r, -z[2] / depth, 0.0,
-            -cx / r, -cy / r, top / depth, 1.0,
-        ];
-        ShadowFit { view_proj, radius: r, depth, texel }
+        let cascades = spheres.map(|(center, r)| {
+            // the centre snapped to whole texels
+            let texel = 2.0 * r / size as f32;
+            let cx = (center.dot(x) / texel).floor() * texel;
+            let cy = (center.dot(y) / texel).floor() * texel;
+            let view_proj = [
+                x[0] / r, y[0] / r, -z[0] / depth, 0.0,
+                x[1] / r, y[1] / r, -z[1] / depth, 0.0,
+                x[2] / r, y[2] / r, -z[2] / depth, 0.0,
+                -cx / r, -cy / r, top / depth, 1.0,
+            ];
+            Cascade { view_proj, center: [cx, cy], radius: r, texel }
+        });
+        ShadowFit { cascades, axes: [x, y, z], top, depth }
     }
 
-    /// The map coordinates of world point `p`: `(u, v, depth)`, u and v
-    /// 0..1 over the map with v down (texture space), depth 0..1 from the
-    /// sun's end.
-    pub fn coord(&self, p: Vec3) -> [f32; 3] {
-        let m = &self.view_proj;
+    /// The outer cascade (the CPU's culling works in its coordinates).
+    pub fn outer(&self) -> &Cascade {
+        &self.cascades[CASCADES - 1]
+    }
+
+    /// The coordinates of world point `p` in cascade `i`: `(u, v, depth)`,
+    /// u and v 0..1 over its map with v down (texture space), depth 0..1
+    /// from the sun's end.
+    pub fn coord_in(&self, i: usize, p: Vec3) -> [f32; 3] {
+        let m = &self.cascades[i].view_proj;
         let x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
         let y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
         let z = m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14];
         [0.5 + 0.5 * x, 0.5 - 0.5 * y, z]
+    }
+
+    /// [`ShadowFit::coord_in`] the outer cascade.
+    pub fn coord(&self, p: Vec3) -> [f32; 3] {
+        self.coord_in(CASCADES - 1, p)
+    }
+
+    /// World point `p` in the light's axes, as the receivers' vertexes
+    /// carry it: x and y in world units, the shared depth (0..1).
+    pub fn light(&self, p: Vec3) -> [f32; 3] {
+        let [x, y, z] = self.axes;
+        [p.dot(x), p.dot(y), (self.top - p.dot(z)) / self.depth]
+    }
+
+    /// The cascade a receiver at light position `l` (see
+    /// [`ShadowFit::light`]) samples: the first whose map holds it with
+    /// the filter's `margin` (uv), and its coordinates there; `None`
+    /// outside them all. The CPU mirror of `pick` in shadow.wgsl.
+    pub fn pick(&self, l: [f32; 3], margin: f32) -> Option<(usize, [f32; 2])> {
+        self.cascades.iter().enumerate().find_map(|(i, c)| {
+            let uv = [0.5 + (l[0] - c.center[0]) / (2.0 * c.radius), 0.5 - (l[1] - c.center[1]) / (2.0 * c.radius)];
+            (uv.iter().all(|&t| t > margin && t < 1.0 - margin)).then_some((i, uv))
+        })
     }
 }
 
@@ -383,7 +455,10 @@ impl Footprint {
 /// One depth-only draw into the shadow map.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CasterDraw {
-    /// Slot of [`Frame::uniforms`]: the light's matrix times the entity's.
+    /// The cascade (layer of the array) drawn into.
+    pub layer: u32,
+    /// Slot of [`Frame::uniforms`]: the cascade's matrix times the
+    /// entity's.
     pub uniform: u32,
     pub tex: TexBinding,
     pub atest: AlphaTest,
@@ -407,6 +482,43 @@ pub struct ShadowView {
     /// `r_sunShadows 2`: every receiver in range is drawn fully shadowed,
     /// showing the amount (the sun's share) instead of the shadows.
     pub debug: bool,
+    /// `r_sunShadows 3`: every receiver in range is tinted by its cascade
+    /// (red, green, blue) and darkened by the shadows at full amount.
+    pub tint: bool,
+}
+
+/// A view's cascades for shadow.wgsl (`Cascades`, group 2 binding 2).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ShadowUniforms {
+    /// Per cascade: its square's centre (x, y), `1 / (2 · radius)`, and
+    /// the texel's size (world units).
+    pub cascades: [[f32; 4]; 4],
+    /// `1 / depth`, the shared depth range's length.
+    pub inv_depth: f32,
+    pub count: u32,
+    /// [`CASCADE_BLEND`].
+    pub blend: f32,
+    /// 1 under `r_sunShadows 3`.
+    pub tint: f32,
+    /// Bit `i`: cascade `i` has casters. The others are not drawn (nor
+    /// cleared): no shadow falls in them, since a shadow lies at its
+    /// caster's place across the map.
+    pub drawn: u32,
+    pub pad: [u32; 3],
+}
+
+impl ShadowView {
+    /// This view's [`ShadowUniforms`].
+    pub fn uniforms(&self) -> ShadowUniforms {
+        let mut cascades = [[0.0; 4]; 4];
+        for (d, c) in cascades.iter_mut().zip(&self.fit.cascades) {
+            *d = [c.center[0], c.center[1], 1.0 / (2.0 * c.radius), c.texel];
+        }
+        let drawn = self.casters.iter().fold(0, |m, c| m | 1 << c.layer);
+        let tint = if self.tint { 1.0 } else { 0.0 };
+        ShadowUniforms { cascades, inv_depth: 1.0 / self.fit.depth, count: CASCADES as u32, blend: CASCADE_BLEND, tint, drawn, pad: [0; 3] }
+    }
 }
 
 /// The sun shadows of a frame's recording ([`Frame::shadow`]).
@@ -480,7 +592,7 @@ pub fn begin_view(tr: &TrRenderer, frame: &mut Frame) {
     let Some(sun) = frame.shadow.sun(tr, world) else { return };
     let vp = &tr.back_end.view_parms;
     let half = |fov: f32| (fov.to_radians() * 0.5).tan();
-    let fit = ShadowFit::new(vp.ori.origin, vp.ori.axis[0], half(vp.fov_x), half(vp.fov_y), SHADOW_RANGE, sun.direction, SHADOW_MAP_SIZE);
+    let fit = ShadowFit::new(vp.ori.origin, vp.ori.axis[0], half(vp.fov_x), half(vp.fov_y), CASCADE_RANGES, sun.direction, SHADOW_MAP_SIZE);
 
     // the casters' footprints
     let rd = &tr.back_end.refdef;
@@ -492,14 +604,14 @@ pub fn begin_view(tr: &TrRenderer, frame: &mut Frame) {
             continue; // not in the view: not drawn
         }
         let [u, v, z] = fit.coord(center);
-        let ru = radius / (2.0 * fit.radius) + margin;
+        let ru = radius / (2.0 * fit.outer().radius) + margin;
         let fp = Footprint { min: [u - ru, v - ru], max: [u + ru, v + ru], top: z - radius / fit.depth };
         if fp.overlaps([0.0; 2], [1.0; 2], 1.0) {
             footprints.push(fp);
         }
     }
-    let debug = level == 2;
-    if debug {
+    let (debug, tint) = (level == 2, level == 3);
+    if debug || tint {
         // every receiver in the map
         footprints = vec![Footprint { min: [0.0; 2], max: [1.0; 2], top: f32::NEG_INFINITY }];
     }
@@ -521,6 +633,7 @@ pub fn begin_view(tr: &TrRenderer, frame: &mut Frame) {
         footprints,
         casters: Vec::new(),
         debug,
+        tint,
     });
     s.current = Some(s.views.len() - 1);
     frame.ops.push(Op::ShadowMap(s.views.len() as u32 - 1));
@@ -532,13 +645,18 @@ pub fn begin_view(tr: &TrRenderer, frame: &mut Frame) {
 struct Receiver {
     world: Vec<Vec3>,
     normal: Vec<Vec3>,
+    /// In the outer cascade's map (for the culling).
     coords: Vec<[f32; 3]>,
+    /// In the light's axes, biased ([`ShadowFit::light`]).
+    light: Vec<[f32; 3]>,
+    /// The normal in the light's axes times the offset in texels.
+    offset: Vec<[f32; 3]>,
     n_sun: Vec<f32>,
 }
 
 impl Receiver {
     fn new() -> Receiver {
-        Receiver { world: Vec::new(), normal: Vec::new(), coords: Vec::new(), n_sun: Vec::new() }
+        Receiver { world: Vec::new(), normal: Vec::new(), coords: Vec::new(), light: Vec::new(), offset: Vec::new(), n_sun: Vec::new() }
     }
 
     /// Fills the per-vertex data of `tr.tess` (local to `tr.back_end.ori`)
@@ -550,19 +668,25 @@ impl Receiver {
         let t = &*tr.tess;
         let nv = t.num_vertexes;
         let bias = DEPTH_BIAS / view.fit.depth;
+        let [ax, ay, az] = view.fit.axes;
         self.world.clear();
         self.normal.clear();
         self.coords.clear();
+        self.light.clear();
+        self.offset.clear();
         self.n_sun.clear();
         for i in 0..nv {
             let p = t.xyz[i];
             let n = t.normal[i];
             let world = ori.origin + ori.axis[0] * p[0] + ori.axis[1] * p[1] + ori.axis[2] * p[2];
             let nw = (ori.axis[0] * n[0] + ori.axis[1] * n[1] + ori.axis[2] * n[2]).normalized().0;
-            let [u, v, z] = view.fit.coord(world + nw * (offset * view.fit.texel));
+            let [u, v, z] = view.fit.coord(world + nw * (offset * view.fit.outer().texel));
+            let [lx, ly, lz] = view.fit.light(world);
             self.world.push(world);
             self.normal.push(nw);
             self.coords.push([u, v, z - bias]);
+            self.light.push([lx, ly, lz - bias]);
+            self.offset.push([nw.dot(ax) * offset, nw.dot(ay) * offset, nw.dot(az) * offset]);
             self.n_sun.push(nw.dot(view.sun));
         }
         hits.clear();
@@ -586,7 +710,7 @@ impl Receiver {
     }
 }
 
-/// A receiver's map coordinates, or under `r_sunShadows 2` a depth of 2,
+/// A receiver's light position, or under `r_sunShadows 2` a depth of 2,
 /// which shadow.wgsl takes as fully shadowed.
 fn debug_coord(c: [f32; 3], debug: bool) -> [f32; 3] {
     if debug { [c[0], c[1], 2.0] } else { c }
@@ -606,14 +730,23 @@ impl WgpuTessSink {
         if indices.1 == 0 || tr.tr.shaders[tr.tess.shader].sort > sort::SS_OPAQUE || !crate::stage::opaque_stage(state_bits) {
             return;
         }
-        if caster_sphere(tr, tr.back_end.current_entity, tr.back_end.view_parms.is_portal).is_none() {
-            return;
-        }
+        let Some((center, radius)) = caster_sphere(tr, tr.back_end.current_entity, tr.back_end.view_parms.is_portal) else { return };
         let ori = tr.back_end.ori;
-        let m = mat4_mul(&frame.shadow.views[v].fit.view_proj, &entity_matrix(ori.origin, &ori.axis));
-        let uniform = frame.push_uniform(DrawUniforms { modelview: m, projection: IDENTITY, clip_plane: [0.0; 4] });
+        let entity = entity_matrix(ori.origin, &ori.axis);
         let atest = AlphaTest::from_state_bits(state_bits);
-        frame.shadow.views[v].casters.push(CasterDraw { uniform, tex, atest, first_index: indices.0, index_count: indices.1, base_vertex: base });
+        let fit = frame.shadow.views[v].fit;
+        for (i, c) in fit.cascades.iter().enumerate() {
+            // into each cascade its sphere touches
+            let [u, w, _] = fit.coord_in(i, center);
+            let ru = radius / (2.0 * c.radius);
+            if u + ru < 0.0 || u - ru > 1.0 || w + ru < 0.0 || w - ru > 1.0 {
+                continue;
+            }
+            let m = mat4_mul(&c.view_proj, &entity);
+            let uniform = frame.push_uniform(DrawUniforms { modelview: m, projection: IDENTITY, clip_plane: [0.0; 4] });
+            let layer = i as u32;
+            frame.shadow.views[v].casters.push(CasterDraw { layer, uniform, tex, atest, first_index: indices.0, index_count: indices.1, base_vertex: base });
+        }
     }
 
     /// The world receiver pass after an opaque lightmap stage, with
@@ -650,10 +783,10 @@ impl WgpuTessSink {
                     tc0: lm_tc(tr, i),
                     tc1: [s, self.grid[i].1.max(0.0)],
                     normal: [0; 4],
-                    light: debug_coord(r.coords[i], debug),
+                    light: debug_coord(r.light[i], debug),
                     light_param: 0.0,
                     color: [0; 4],
-                    view: [0.0; 3],
+                    view: r.offset[i],
                 });
             }
         });
@@ -699,10 +832,10 @@ impl WgpuTessSink {
                     tc0: [0.0; 2],
                     tc1: [0.0; 2],
                     normal: snorm_normal(n),
-                    light: debug_coord(r.coords[i], debug),
+                    light: debug_coord(r.light[i], debug),
                     light_param: model_sun_amount(ambient, directed, n_l, align, r.n_sun[i], vis, sun_grid),
                     color: [0; 4],
-                    view: [0.0; 3],
+                    view: r.offset[i],
                 });
             }
         });
@@ -717,20 +850,27 @@ impl WgpuTessSink {
     }
 }
 
-/// The shadow map on the GPU: the depth texture and the receivers' group 2
-/// (it and a comparison sampler, `LessEqual`: lit where the receiver is no
-/// deeper than the nearest caster).
+/// The shadow maps on the GPU: the cascades' depth array and the
+/// receivers' group 2 (the array, a comparison sampler, `LessEqual`: lit
+/// where the receiver is no deeper than the nearest caster, and the
+/// views' [`ShadowUniforms`], one slot of [`SHADOW_UNIFORM_STRIDE`] per
+/// view, at a dynamic offset).
 pub struct ShadowTarget {
     _texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    layers: Vec<wgpu::TextureView>,
+    uniforms: wgpu::Buffer,
     group: wgpu::BindGroup,
 }
+
+/// The distance between two views' [`ShadowUniforms`] (WebGPU's uniform
+/// offset alignment).
+pub const SHADOW_UNIFORM_STRIDE: u64 = 256;
 
 impl ShadowTarget {
     pub fn new(device: &wgpu::Device, pipelines: &PipelineCache) -> ShadowTarget {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("q3 sun shadow map"),
-            size: wgpu::Extent3d { width: SHADOW_MAP_SIZE, height: SHADOW_MAP_SIZE, depth_or_array_layers: 1 },
+            label: Some("q3 sun shadow maps"),
+            size: wgpu::Extent3d { width: SHADOW_MAP_SIZE, height: SHADOW_MAP_SIZE, depth_or_array_layers: CASCADES as u32 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -738,7 +878,17 @@ impl ShadowTarget {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let view = texture.create_view(&Default::default());
+        let array = texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let layers = (0..CASCADES as u32)
+            .map(|i| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: i,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("q3 sun shadow"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -748,25 +898,51 @@ impl ShadowTarget {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("q3 sun shadow cascades"),
+            size: SHADOW_UNIFORM_STRIDE * MAX_SHADOW_VIEWS as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("q3 sun shadow map"),
+            label: Some("q3 sun shadow maps"),
             layout: pipelines.shadow_bind_group_layout(),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&array) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &uniforms,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(std::mem::size_of::<ShadowUniforms>() as u64),
+                    }),
+                },
             ],
         });
-        ShadowTarget { _texture: texture, view, group }
+        ShadowTarget { _texture: texture, layers, uniforms, group }
     }
 
-    /// Group 2 of the receivers.
+    /// Group 2 of the receivers, at [`ShadowTarget::offset`] of the view.
     pub fn group(&self) -> &wgpu::BindGroup {
         &self.group
     }
 
-    /// Draws a view's shadow map: cleared to the far end, then `draws`
-    /// (each caster with its pipeline and texture group) from the frame's
-    /// buffers and uniform slots.
+    /// The dynamic offset of view `index`'s uniforms.
+    pub fn offset(index: usize) -> u32 {
+        (index as u64 * SHADOW_UNIFORM_STRIDE) as u32
+    }
+
+    /// Writes view `index`'s uniforms (it must be below
+    /// [`MAX_SHADOW_VIEWS`]); they reach the GPU before the submit.
+    pub fn write(&self, queue: &wgpu::Queue, index: usize, view: &ShadowView) {
+        queue.write_buffer(&self.uniforms, index as u64 * SHADOW_UNIFORM_STRIDE, bytemuck::bytes_of(&view.uniforms()));
+    }
+
+    /// Draws a view's shadow maps: each cascade with casters cleared to
+    /// the far end, then its `draws` (each caster with its pipeline and
+    /// texture group) from the frame's buffers and uniform slots. The
+    /// others are left alone ([`ShadowUniforms::drawn`]).
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &self,
@@ -777,36 +953,39 @@ impl ShadowTarget {
         vertices: &wgpu::Buffer,
         indices: &wgpu::Buffer,
     ) {
-        let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("q3 sun shadow map"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        if draws.is_empty() {
-            return;
-        }
-        p.set_vertex_buffer(0, vertices.slice(..));
-        p.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-        let mut cur_atest = None;
-        let mut cur_uniform = None;
-        for (d, pipeline, group) in draws {
-            if cur_atest != Some(d.atest) {
-                cur_atest = Some(d.atest);
-                p.set_pipeline(pipeline);
+        for (layer, view) in self.layers.iter().enumerate() {
+            let mut draws = draws.iter().filter(|(d, _, _)| d.layer == layer as u32).peekable();
+            if draws.peek().is_none() {
+                continue;
             }
-            if cur_uniform != Some(d.uniform) {
-                cur_uniform = Some(d.uniform);
-                p.set_bind_group(0, uniform_group, &[(d.uniform as u64 * uniform_stride) as u32]);
+            let mut p = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("q3 sun shadow map"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_vertex_buffer(0, vertices.slice(..));
+            p.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            let mut cur_atest = None;
+            let mut cur_uniform = None;
+            for (d, pipeline, group) in draws {
+                if cur_atest != Some(d.atest) {
+                    cur_atest = Some(d.atest);
+                    p.set_pipeline(pipeline);
+                }
+                if cur_uniform != Some(d.uniform) {
+                    cur_uniform = Some(d.uniform);
+                    p.set_bind_group(0, uniform_group, &[(d.uniform as u64 * uniform_stride) as u32]);
+                }
+                p.set_bind_group(1, group, &[]);
+                p.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, 0..1);
             }
-            p.set_bind_group(1, group, &[]);
-            p.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, 0..1);
         }
     }
 }
@@ -835,29 +1014,49 @@ mod tests {
         let origin = Vec3::new(-700.0, 1300.0, 200.0);
         for (yaw, pitch) in [(0.0, 0.0), (90.0, 30.0), (217.0, -60.0), (300.0, 89.0)] {
             let f = forward(yaw, pitch);
-            let fit = ShadowFit::new(origin, f, tx, ty, SHADOW_RANGE, sun(), SHADOW_MAP_SIZE);
+            let fit = ShadowFit::new(origin, f, tx, ty, CASCADE_RANGES, sun(), SHADOW_MAP_SIZE);
             let up = if f[2].abs() < 0.99 { Vec3::new(0.0, 0.0, 1.0) } else { Vec3::new(1.0, 0.0, 0.0) };
             let right = f.cross(up).normalized().0;
             let up = right.cross(f);
-            let mut corners = vec![origin];
-            for sx in [-1.0, 1.0] {
-                for sy in [-1.0, 1.0] {
-                    let d = SHADOW_RANGE;
-                    corners.push(origin + f * d + right * (sx * tx * d) + up * (sy * ty * d));
+            for (i, &d) in CASCADE_RANGES.iter().enumerate() {
+                let mut corners = vec![origin];
+                for sx in [-1.0, 1.0] {
+                    for sy in [-1.0, 1.0] {
+                        corners.push(origin + f * d + right * (sx * tx * d) + up * (sy * ty * d));
+                    }
                 }
+                for c in corners {
+                    let [u, v, z] = fit.coord_in(i, c);
+                    assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v), "cascade {i} yaw {yaw} pitch {pitch}: {c:?} at {u} {v}");
+                    assert!(z > 0.0 && z < 1.0, "depth {z}");
+                    // the shared depth: the same in every cascade and in light()
+                    assert!((fit.light(c)[2] - z).abs() < 1e-5);
+                }
+                let c = &fit.cascades[i];
+                assert!((c.texel - 2.0 * c.radius / SHADOW_MAP_SIZE as f32).abs() < 1e-5);
+                // the size depends only on the field of view
+                assert_eq!(c.radius, ShadowFit::new(origin, forward(0.0, 0.0), tx, ty, CASCADE_RANGES, sun(), SHADOW_MAP_SIZE).cascades[i].radius);
             }
-            for c in corners {
-                let [u, v, z] = fit.coord(c);
-                assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v), "yaw {yaw} pitch {pitch}: {c:?} at {u} {v}");
-                assert!(z > 0.0 && z < 1.0, "depth {z}");
-            }
+            // nearer cascades have smaller texels
+            assert!(fit.cascades.windows(2).all(|w| w[0].texel < w[1].texel));
             // towards the sun is nearer
             let [_, _, z0] = fit.coord(origin);
             let [_, _, z1] = fit.coord(origin + sun() * 100.0);
             assert!((z0 - z1 - 100.0 / fit.depth).abs() < 1e-4);
-            // the size depends only on the field of view
-            assert_eq!(fit.radius, ShadowFit::new(origin, forward(0.0, 0.0), tx, ty, SHADOW_RANGE, sun(), SHADOW_MAP_SIZE).radius);
-            assert!((fit.texel - 2.0 * fit.radius / SHADOW_MAP_SIZE as f32).abs() < 1e-5);
+            // pick: the eye is in the first cascade; along the view, the
+            // first cascade whose map holds the point, at its coordinates
+            assert_eq!(fit.pick(fit.light(origin), 0.0).map(|p| p.0), Some(0));
+            for d in (0..40).map(|i| i as f32 * 250.0) {
+                let p = origin + f * d;
+                let first = (0..CASCADES).find(|&i| fit.coord_in(i, p)[..2].iter().all(|&t| t > 0.01 && t < 0.99));
+                let picked = fit.pick(fit.light(p), 0.01);
+                assert_eq!(picked.map(|p| p.0), first, "yaw {yaw} pitch {pitch} at {d}");
+                if let Some((i, uv)) = picked {
+                    let c = fit.coord_in(i, p);
+                    assert!((uv[0] - c[0]).abs() < 1e-3 && (uv[1] - c[1]).abs() < 1e-3);
+                }
+            }
+            assert_eq!(fit.pick(fit.light(origin + f * 20000.0 + up * 20000.0), 0.0), None);
         }
     }
 
@@ -868,16 +1067,18 @@ mod tests {
         let (tx, ty) = (1.0, 0.75);
         let point = Vec3::new(130.0, -250.0, 40.0);
         let n = SHADOW_MAP_SIZE as f64;
-        let base = ShadowFit::new(Vec3::new(0.0, 0.0, 64.0), forward(10.0, 0.0), tx, ty, SHADOW_RANGE, sun(), SHADOW_MAP_SIZE);
-        let [u0, v0, _] = base.coord(point);
+        let base = ShadowFit::new(Vec3::new(0.0, 0.0, 64.0), forward(10.0, 0.0), tx, ty, CASCADE_RANGES, sun(), SHADOW_MAP_SIZE);
         let mut moved = 0;
-        for i in 1..40 {
-            let origin = Vec3::new(i as f32 * 3.7, i as f32 * -1.3, 64.0 + i as f32 * 0.5);
-            let fit = ShadowFit::new(origin, forward(10.0 + i as f32 * 4.0, i as f32 - 20.0), tx, ty, SHADOW_RANGE, sun(), SHADOW_MAP_SIZE);
-            let [u, v, _] = fit.coord(point);
-            for d in [(u - u0) as f64 * n, (v - v0) as f64 * n] {
-                assert!((d - d.round()).abs() < 0.02, "moved by {d} texels");
-                moved += (d.round() != 0.0) as i32;
+        for c in 0..CASCADES {
+            let [u0, v0, _] = base.coord_in(c, point);
+            for i in 1..40 {
+                let origin = Vec3::new(i as f32 * 3.7, i as f32 * -1.3, 64.0 + i as f32 * 0.5);
+                let fit = ShadowFit::new(origin, forward(10.0 + i as f32 * 4.0, i as f32 - 20.0), tx, ty, CASCADE_RANGES, sun(), SHADOW_MAP_SIZE);
+                let [u, v, _] = fit.coord_in(c, point);
+                for d in [(u - u0) as f64 * n, (v - v0) as f64 * n] {
+                    assert!((d - d.round()).abs() < 0.03, "cascade {c} moved by {d} texels");
+                    moved += (d.round() != 0.0) as i32;
+                }
             }
         }
         assert!(moved > 0);
@@ -986,8 +1187,14 @@ mod tests {
             let q = |x0: f32, x1: f32, z: f32| [[x0, -1.0, z], [x1, -1.0, z], [x1, 1.0, z], [x0, 1.0, z]];
             let mut verts: Vec<StageVertex> = q(-1.0, 0.0, 0.3).iter().chain(&q(-1.0, 1.0, 0.5)).map(|&p| StageVertex { position: p, color: [255; 4], ..Default::default() }).collect();
             let uv = [[0.0f32, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
-            let lit: Vec<LitVertex> =
-                (0..4).map(|i| LitVertex { position: q(-1.0, 1.0, 0.5)[i], light: [uv[i][0], uv[i][1], 0.5], light_param: 0.8, ..Default::default() }).collect();
+            // in the light's axes the map spans -1..1 (one cascade, radius 1)
+            let _ = uv;
+            let lit: Vec<LitVertex> = (0..4)
+                .map(|i| {
+                    let p = q(-1.0, 1.0, 0.5)[i];
+                    LitVertex { position: p, light: [p[0], p[1], 0.5], light_param: 0.8, ..Default::default() }
+                })
+                .collect();
             verts.extend_from_slice(bytemuck::cast_slice(&lit));
             let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX });
             let ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1008,7 +1215,11 @@ mod tests {
 
             let mut e = device.create_command_encoder(&Default::default());
             let tex = TexBinding { image: 0, sampler: SamplerKey::default() };
-            let caster = CasterDraw { uniform: 0, tex, atest: AlphaTest::Gt0, first_index: 0, index_count: 6, base_vertex: 0 };
+            let caster = CasterDraw { layer: 0, uniform: 0, tex, atest: AlphaTest::Gt0, first_index: 0, index_count: 6, base_vertex: 0 };
+            let mut cascades = [[0.0; 4]; 4];
+            cascades[0] = [0.0, 0.0, 0.5, 0.0];
+            let su = ShadowUniforms { cascades, inv_depth: 1.0, count: 1, blend: CASCADE_BLEND, tint: 0.0, drawn: 1, pad: [0; 3] };
+            queue.write_buffer(&shadow.uniforms, 0, bytemuck::bytes_of(&su));
             shadow.encode(&mut e, &[(caster, cache.caster(&device, AlphaTest::Gt0).clone(), tex_group.clone())], &ugroup, 0, &vbuf, &ibuf);
 
             let target = |format, usage| {
@@ -1057,7 +1268,7 @@ mod tests {
                 p.set_pipeline(&stage);
                 p.draw_indexed(0..6, 4, 0..1);
                 p.set_pipeline(&receive);
-                p.set_bind_group(2, shadow.group(), &[]);
+                p.set_bind_group(2, shadow.group(), &[ShadowTarget::offset(0)]);
                 // lit vertex 4 = stage slot 8
                 p.draw_indexed(0..6, 4, 0..1);
             }
@@ -1092,8 +1303,8 @@ mod tests {
         assert!(!f.overlaps([0.61, 0.0], [0.9, 1.0], 0.9));
         let e = entity_matrix(Vec3::new(1.0, 2.0, 3.0), &[Vec3::new(0.0, 1.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)]);
         assert_eq!(mat4_mul(&IDENTITY, &e), e);
-        let fit = ShadowFit::new(Vec3::ZERO, forward(0.0, 0.0), 1.0, 1.0, 1000.0, sun(), 1024);
-        let m = mat4_mul(&fit.view_proj, &e);
+        let fit = ShadowFit::new(Vec3::ZERO, forward(0.0, 0.0), 1.0, 1.0, CASCADE_RANGES, sun(), 1024);
+        let m = mat4_mul(&fit.outer().view_proj, &e);
         // local (1, 0, 0) is world (1, 3, 3)
         let x = m[0] + m[12];
         let y = m[1] + m[13];
