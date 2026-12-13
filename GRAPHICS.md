@@ -458,10 +458,13 @@ Both renderers. Three cvars make round things look round; levels 2 and
   ends would rise. Shoulders, heads, armour and health spheres lose
   their facets; flat sides stay flat. Edges where the faces meet at
   more than 50 degrees stay sharp, so weapons keep their shape, and so
-  do the open borders where one part joins another (neck, waist). 19
-  of the 700 retail surfaces would pass the engine's limit of 1000
-  vertices a surface and are left as they are (the shotgun, Orbb's
-  legs).
+  do the open borders where one part joins another (neck, waist).
+  Boxy parts whose corner normals were averaged (a vertex normal more
+  than 40 degrees off a face at it) stay straight too, and thin strips
+  (a beam, a sight) stay thin. The 19 of the 700 retail surfaces that
+  would pass the engine's limit of 1000 vertices a surface (the
+  shotgun, Orbb's legs) are cut into several surfaces that fit, with
+  the same name and shaders.
 
 The latched ones take effect after `vid_restart`.
 

@@ -20,12 +20,20 @@
 //!   plain midpoint.
 //! - **No bulges**: a new vertex moves no further off its edge than the
 //!   arc of a circle through its ends at right angles to their normals
-//!   ([`arc_rise`]), and at most [`MAX_BEND`] of its length. An edge
-//!   along a cylinder (alike normals at its ends) stays straight however
-//!   long it is.
+//!   ([`arc_rise`]), at most [`MAX_BEND`] of its length and
+//!   [`MAX_BEND_HEIGHT`] of the height of the thinnest triangle on it. An
+//!   edge along a cylinder (alike normals at its ends) stays straight
+//!   however long it is; a sliver (the shotgun's sight, Orbb's antenna)
+//!   stays thin.
+//! - **Boxes stay boxes**: where a vertex normal leans more than 40
+//!   degrees off a face at it ([`CURVED`]), it is the normals of a
+//!   corner averaged (as on the weapons), not a curve; the edge stays
+//!   straight.
 //! - **Limits**: a surface that would pass [`SHADER_MAX_VERTEXES`] or
-//!   [`SHADER_MAX_INDEXES`] is left as it is (19 of the 700 retail ones,
-//!   such as the shotgun's).
+//!   [`SHADER_MAX_INDEXES`] (19 of the 700 retail ones, such as the
+//!   shotgun's and Orbb's legs) is cut into several surfaces of the same
+//!   name and shaders that fit ([`split`]); the vertexes along the cuts
+//!   are copied, at the same places, so the cuts do not crack either.
 //!
 //! The vertexes are stored as MD3 stores them (1/64 unit positions,
 //! 8-bit latitude/longitude normals), the frames' bounds and radius grown
@@ -51,6 +59,16 @@ const HARD_EDGE: f32 = 0.64;
 /// The most a new vertex moves off its edge, in edge lengths (a circle
 /// cut into edges 45 degrees apart rises 0.1 of an edge above them).
 const MAX_BEND: f32 = 0.12;
+
+/// The most a new vertex moves off its edge, in heights of the thinnest
+/// triangle on it: a sliver (a beam, a sight) stays a sliver.
+const MAX_BEND_HEIGHT: f32 = 0.2;
+
+/// A vertex normal further than this from a face at it (cosine of 40
+/// degrees) is a corner's normals averaged (a box's), not a curve's: the
+/// edges there stay straight. (Compared either way round: MD3 triangles
+/// wind clockwise, so their cross products point in.)
+const CURVED: f32 = 0.766;
 
 /// How far the middle of the arc of a circle through the ends of an
 /// edge of length `len`, at right angles to normals `angle` apart, rises
@@ -124,16 +142,26 @@ fn quantize(p: [f32; 3]) -> [i16; 3] {
     p.map(|c| (c as f64 / MD3_XYZ_SCALE).round().clamp(i16::MIN as f64, i16::MAX as f64) as i16)
 }
 
-/// Subdivides every surface of `md3` that fits ([`tr_model_smooth`](self)).
-/// False if none did.
+/// The most surfaces a model may have: the draw surfaces keep a
+/// surface's index in a byte.
+const MAX_SURFACES: usize = u8::MAX as usize + 1;
+
+/// Subdivides every surface of `md3` ([`tr_model_smooth`](self)). False
+/// if none was.
 pub fn smooth_md3(md3: &mut Md3) -> bool {
     let mut any = false;
-    for surf in &mut md3.surfaces {
-        if let Some(s) = smooth_surface(surf) {
-            *surf = s;
-            any = true;
+    let mut surfaces = Vec::with_capacity(md3.surfaces.len());
+    for (i, surf) in md3.surfaces.iter().enumerate() {
+        let left = md3.surfaces.len() - i - 1;
+        match smooth_surface(surf) {
+            Some(parts) if surfaces.len() + parts.len() + left <= MAX_SURFACES => {
+                surfaces.extend(parts);
+                any = true;
+            }
+            _ => surfaces.push(surf.clone()),
         }
     }
+    md3.surfaces = surfaces;
     if any {
         // the frames' bounds and radius hold the moved vertexes
         for (f, frame) in md3.frames.iter_mut().enumerate() {
@@ -153,8 +181,71 @@ pub fn smooth_md3(md3: &mut Md3) -> bool {
     any
 }
 
-/// One surface subdivided, or `None` if it would not fit the limits.
-fn smooth_surface(surf: &Md3Surface) -> Option<Md3Surface> {
+/// True if a surface of `verts` vertexes and `tris` triangles fits the
+/// tessellator (`RB_CHECKOVERFLOW`).
+fn fits(verts: usize, tris: usize) -> bool {
+    verts < SHADER_MAX_VERTEXES && tris * 3 < SHADER_MAX_INDEXES
+}
+
+/// One surface subdivided, cut into parts that fit ([`split`]); `None`
+/// if it is malformed.
+pub fn smooth_surface(surf: &Md3Surface) -> Option<Vec<Md3Surface>> {
+    subdivide(surf).map(split)
+}
+
+/// `surf` cut into surfaces that fit the tessellator, each with the
+/// vertexes its triangles use: runs of its triangles in order, the four
+/// children of one triangle together (subdivision emits them so).
+pub fn split(surf: Md3Surface) -> Vec<Md3Surface> {
+    if fits(surf.num_verts, surf.triangles.len()) {
+        return vec![surf];
+    }
+    let nv = surf.num_verts;
+    let surf = &surf;
+    let part = |used: &[usize], triangles: Vec<[i32; 3]>| Md3Surface {
+        num_verts: used.len(),
+        triangles,
+        st: used.iter().map(|&v| surf.st[v]).collect(),
+        xyz_normals: (0..surf.num_frames).flat_map(|f| used.iter().map(move |&v| surf.xyz_normals[f * nv + v])).collect(),
+        name: surf.name.clone(),
+        flags: surf.flags,
+        num_frames: surf.num_frames,
+        shaders: surf.shaders.clone(),
+    };
+    let mut parts = Vec::new();
+    let mut map = vec![-1i32; nv];
+    let mut used: Vec<usize> = Vec::new();
+    let mut triangles: Vec<[i32; 3]> = Vec::new();
+    for group in surf.triangles.chunks(4) {
+        let mut new: Vec<usize> = group.iter().flatten().map(|&v| v as usize).filter(|&v| map[v] < 0).collect();
+        new.sort_unstable();
+        new.dedup();
+        if !fits(used.len() + new.len(), triangles.len() + group.len()) {
+            parts.push(part(&used, std::mem::take(&mut triangles)));
+            for &v in &used {
+                map[v] = -1;
+            }
+            used.clear();
+        }
+        for t in group {
+            triangles.push(t.map(|v| {
+                let v = v as usize;
+                if map[v] < 0 {
+                    map[v] = used.len() as i32;
+                    used.push(v);
+                }
+                map[v]
+            }));
+        }
+    }
+    if !triangles.is_empty() {
+        parts.push(part(&used, triangles));
+    }
+    parts
+}
+
+/// One surface subdivided, whatever its size; `None` if it is malformed.
+fn subdivide(surf: &Md3Surface) -> Option<Md3Surface> {
     let nv = surf.num_verts;
     let nf = surf.num_frames;
     if nv == 0 || nf == 0 || surf.xyz_normals.len() != nv * nf {
@@ -195,9 +286,6 @@ fn smooth_surface(surf: &Md3Surface) -> Option<Md3Surface> {
         triangles.extend([[a, mab, mca], [mab, b, mbc], [mca, mbc, c], [mab, mbc, mca]]);
     }
     let total = nv + edges.len();
-    if total >= SHADER_MAX_VERTEXES || triangles.len() * 3 >= SHADER_MAX_INDEXES {
-        return None;
-    }
     let edge_of: HashMap<(usize, usize), (usize, usize)> = welded
         .iter()
         .flat_map(|(w, list)| list.iter().map(move |&(a, b, _)| ((a.min(b), a.max(b)), *w)))
@@ -227,15 +315,30 @@ fn smooth_surface(surf: &Md3Surface) -> Option<Md3Surface> {
                 let (a0, b0, t0) = list[0];
                 let smooth = list.len() >= 2
                     && list.iter().all(|&(a, b, t)| {
-                        dot(normal[a], normal[a0]) > SAME_NORMAL && dot(normal[b], normal[b0]) > SAME_NORMAL && dot(face[t], face[t0]) > HARD_EDGE
+                        dot(normal[a], normal[a0]) > SAME_NORMAL
+                            && dot(normal[b], normal[b0]) > SAME_NORMAL
+                            && dot(face[t], face[t0]) > HARD_EDGE
+                            && dot(face[t], normal[a]).abs() > CURVED
+                            && dot(face[t], normal[b]).abs() > CURVED
                     });
                 let (pa, pb) = (position(&frame[a0]), position(&frame[b0]));
                 let mid = scale(add(pa, pb), 0.5);
                 let p = if smooth {
                     let p = phong_midpoint(pa, pb, normal[a0], normal[b0]);
-                    let len = dot(sub(pb, pa), sub(pb, pa)).sqrt();
+                    let edge = sub(pb, pa);
+                    let len = dot(edge, edge).sqrt();
+                    // the thinnest triangle's height over the edge
+                    let height = list
+                        .iter()
+                        .map(|&(_, _, t)| {
+                            let [x, y, z] = surf.triangles[t].map(|i| position(&frame[i as usize]));
+                            let c = cross(sub(y, x), sub(z, x));
+                            dot(c, c).sqrt() / len.max(1e-6)
+                        })
+                        .fold(f32::MAX, f32::min);
                     let angle = dot(normal[a0], normal[b0]).clamp(-1.0, 1.0).acos();
-                    let (off, max) = (sub(p, mid), arc_rise(len, angle).min(MAX_BEND * len));
+                    let max = arc_rise(len, angle).min(MAX_BEND * len).min(MAX_BEND_HEIGHT * height);
+                    let off = sub(p, mid);
                     let len = dot(off, off).sqrt();
                     if len > max { add(mid, scale(off, max / len)) } else { p }
                 } else {
@@ -362,6 +465,66 @@ mod tests {
     }
 
     #[test]
+    fn clockwise_triangles_round_out_too() {
+        // MD3 winds its triangles clockwise
+        let mut orig = sphere(false);
+        for t in &mut orig.triangles {
+            t.swap(1, 2);
+        }
+        let mut m = md3(orig.clone());
+        assert!(smooth_md3(&mut m));
+        rounded(&m.surfaces[0], orig.num_verts);
+    }
+
+    /// Every new vertex of `s` (of `orig` vertexes) at its edge's plain
+    /// midpoint.
+    fn straight(s: &Md3Surface, orig: usize) {
+        // children of one triangle: [a, mab, mca], [mab, b, mbc], [mca, mbc, c], ...
+        let tris: Vec<[usize; 3]> = s.triangles.iter().map(|t| t.map(|v| v as usize)).collect();
+        for t in tris.chunks(4) {
+            let [a, mab, mca] = t[0];
+            let [_, b, mbc] = t[1];
+            let c = t[2][2];
+            assert!(a < orig && b < orig && c < orig);
+            for (m, x, y) in [(mab, a, b), (mbc, b, c), (mca, c, a)] {
+                let mid = scale(add(position(&s.xyz_normals[x]), position(&s.xyz_normals[y])), 0.5);
+                let d = sub(position(&s.xyz_normals[m]), mid);
+                assert!(dot(d, d).sqrt() < 0.02, "{m}: {d:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sliver_stays_thin() {
+        // a beam: two long triangles a tenth of a unit wide, their normals
+        // bent apart as a cylinder's
+        let verts = [
+            ([0.0, 0.0, 0.0], normalize([0.0, -1.0, 1.0])),
+            ([32.0, 0.0, 0.0], normalize([0.0, -1.0, 1.0])),
+            ([0.0, 0.1, 0.0], normalize([0.0, 1.0, 1.0])),
+            ([32.0, 0.1, 0.0], normalize([0.0, 1.0, 1.0])),
+        ];
+        let mut m = md3(surface(&verts, &[[0, 1, 3], [0, 3, 2]]));
+        assert!(smooth_md3(&mut m));
+        for v in &m.surfaces[0].xyz_normals {
+            assert!(v.xyz[2].abs() <= 1, "{:?}", v.xyz);
+        }
+    }
+
+    #[test]
+    fn a_box_with_averaged_normals_stays_a_box() {
+        // a cube of side 16, its corners' normals the average of their
+        // three faces (as the weapons have them)
+        let corner = |i: usize| [(i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32];
+        let verts: Vec<_> = (0..8).map(|i| (scale(corner(i), 16.0), normalize(sub(corner(i), [0.5; 3])))).collect();
+        let quads = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+        let tris: Vec<[i32; 3]> = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect();
+        let mut m = md3(surface(&verts, &tris));
+        assert!(smooth_md3(&mut m));
+        straight(&m.surfaces[0], 8);
+    }
+
+    #[test]
     fn hard_edges_and_open_borders_stay_straight() {
         // two faces of a box meeting at a right angle, each with its own
         // vertexes and flat normal: a crease
@@ -406,45 +569,82 @@ mod tests {
         }
     }
 
+    /// The triangles of `parts` as positions, sorted: the same shape
+    /// however it is cut.
+    fn shape(parts: &[Md3Surface]) -> Vec<[[i16; 3]; 3]> {
+        let mut out: Vec<[[i16; 3]; 3]> = parts.iter().flat_map(|s| s.triangles.iter().map(|t| t.map(|v| s.xyz_normals[v as usize].xyz))).collect();
+        out.sort();
+        out
+    }
+
     #[test]
-    fn a_surface_past_the_limits_is_left_alone() {
+    fn a_surface_past_the_limits_is_cut_into_parts() {
         // a strip of triangles that would pass the vertex limit
         let n = SHADER_MAX_VERTEXES / 2 - 1;
         let verts: Vec<_> = (0..2 * n).map(|i| ([(i / 2) as f32, (i % 2) as f32, 0.0], [0.0, 0.0, 1.0])).collect();
         let tris: Vec<[i32; 3]> = (0..2 * n as i32 - 2).map(|i| if i % 2 == 0 { [i, i + 1, i + 2] } else { [i + 1, i, i + 2] }).collect();
         let s = surface(&verts, &tris);
+        let whole = subdivide(&s).unwrap();
+        assert!(!fits(whole.num_verts, whole.triangles.len()));
         let mut m = md3(s.clone());
-        assert!(!smooth_md3(&mut m));
-        assert_eq!(m.surfaces[0], s);
+        assert!(smooth_md3(&mut m));
+        assert!(m.surfaces.len() > 1);
+        for p in &m.surfaces {
+            assert!(fits(p.num_verts, p.triangles.len()));
+            assert_eq!((p.name.as_str(), p.st.len(), p.xyz_normals.len()), ("s", p.num_verts, p.num_verts));
+            assert!(p.triangles.iter().flatten().all(|&v| (v as usize) < p.num_verts));
+        }
+        assert_eq!(shape(&m.surfaces), shape(std::slice::from_ref(&whole)));
     }
 
-    /// Every retail model smooths: corners kept, no new vertex far off its
-    /// edge, triangle counts four times (the surfaces that fit).
+    #[test]
+    fn a_model_keeps_to_256_surfaces() {
+        let s = surface(&[([0.0; 3], [0.0, 0.0, 1.0]), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0])], &[[0, 1, 2]]);
+        let mut m = Md3 { frames: vec![Md3Frame::default()], surfaces: vec![s; MAX_SURFACES], ..Default::default() };
+        assert!(smooth_md3(&mut m));
+        assert_eq!(m.surfaces.len(), MAX_SURFACES);
+    }
+
+    /// Every surface of the retail models smooths: corners kept, triangle
+    /// counts four times, the big ones cut into parts that fit.
     #[test]
     fn retail_models_smooth() {
         let Some(mut com) = crate::tr_model::test_util::retail_common() else { return };
         let dirs = ["models/players/sarge", "models/players/orbb", "models/players/klesk", "models/powerups/health", "models/powerups/armor", "models/weapons2/railgun", "models/weapons2/shotgun", "models/weapons2/rocketl", "models/weapons2/plasma"];
         let list: Vec<String> = dirs.iter().flat_map(|d| com.fs.list_files(d, ".md3").into_iter().map(move |n| format!("{d}/{n}"))).collect();
-        let mut smoothed = 0;
+        let (mut smoothed, mut cut) = (0, 0);
         for name in &list {
             let Some(buf) = com.fs.read_file(name) else { continue };
             let Some(orig) = crate::tr_model::r_parse_md3(&buf, name) else { continue };
             let mut m = orig.clone();
             smooth_md3(&mut m);
-            for (a, b) in orig.surfaces.iter().zip(&m.surfaces) {
-                if a == b {
+            let mut parts = m.surfaces.iter();
+            for a in &orig.surfaces {
+                // the parts of `a`: the next surfaces until four times its triangles
+                let mut b: Vec<&Md3Surface> = Vec::new();
+                while b.iter().map(|s| s.triangles.len()).sum::<usize>() < 4 * a.triangles.len() {
+                    b.push(parts.next().expect(name));
+                }
+                assert_eq!(b.iter().map(|s| s.triangles.len()).sum::<usize>(), 4 * a.triangles.len(), "{name}");
+                smoothed += 1;
+                for s in &b {
+                    assert_eq!(s.name, a.name);
+                    assert!(fits(s.num_verts, s.triangles.len()), "{name}");
+                }
+                if b.len() > 1 {
+                    cut += 1;
                     continue;
                 }
-                smoothed += 1;
-                assert_eq!(b.triangles.len(), 4 * a.triangles.len());
-                assert!(b.num_verts < SHADER_MAX_VERTEXES);
+                let b = b[0];
                 for f in 0..a.num_frames {
                     assert_eq!(&b.xyz_normals[f * b.num_verts..f * b.num_verts + a.num_verts], &a.xyz_normals[f * a.num_verts..(f + 1) * a.num_verts]);
                 }
             }
+            assert!(parts.next().is_none(), "{name}");
         }
         if !list.is_empty() {
-            assert!(smoothed > 20, "{smoothed}");
+            assert!(smoothed > 20 && cut > 0, "{smoothed} {cut}");
         }
     }
 }
+
