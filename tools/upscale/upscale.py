@@ -4,6 +4,7 @@ retail paks, made locally with Real-ESRGAN (realesrgan-ncnn-vulkan).
 
     upscale.py --base <dir with pak*.pk3> --bin <realesrgan-ncnn-vulkan>
                --out <zz_hires.pk3> [--scale 2|4] [--only substr] [--jobs N]
+    upscale.py --pak <some.pk3> ... (the images of other paks, e.g. a map's)
 
 Every .tga / .jpg under textures/, models/ and env/ (the last pak that
 has a name wins, as in the game) is upscaled 4x with realesrgan-x4plus,
@@ -36,16 +37,15 @@ MODEL = "realesrgan-x4plus"
 PAD = 16
 
 
-def collect(base, only):
+def collect(paks, only):
     """name (lower case) -> (pak path, member name), later paks winning."""
-    paks = sorted(f for f in os.listdir(base) if f.lower().startswith("pak") and f.lower().endswith(".pk3"))
     files = {}
     for p in paks:
-        with zipfile.ZipFile(os.path.join(base, p)) as z:
+        with zipfile.ZipFile(p) as z:
             for n in z.namelist():
                 low = n.lower()
                 if low.startswith(DIRS) and low.endswith((".tga", ".jpg")) and (not only or only in low):
-                    files[low] = (os.path.join(base, p), n)
+                    files[low] = (p, n)
     return files
 
 
@@ -203,7 +203,9 @@ def finish(job):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--base", required=True, help="directory with the retail pak*.pk3")
+    ap.add_argument("--base", help="directory with the retail pak*.pk3")
+    ap.add_argument("--pak", action="append", default=[],
+                    help="a pk3 to take the images from instead of the retail paks (repeatable)")
     ap.add_argument("--bin", required=True, help="realesrgan-ncnn-vulkan (its models/ next to it)")
     ap.add_argument("--out", required=True, help="the pk3 to write, e.g. .../baseq3/zz_hires.pk3")
     ap.add_argument("--scale", type=int, default=4, choices=(2, 3, 4))
@@ -212,7 +214,13 @@ def main():
     ap.add_argument("--keep", help="keep the work directory here")
     a = ap.parse_args()
 
-    files = collect(a.base, a.only.lower())
+    if a.pak:
+        paks = a.pak
+    elif a.base:
+        paks = sorted(os.path.join(a.base, f) for f in os.listdir(a.base) if f.lower().startswith("pak") and f.lower().endswith(".pk3"))
+    else:
+        ap.error("give --base or --pak")
+    files = collect(paks, a.only.lower())
     print(f"{len(files)} images")
     if not files:
         return
@@ -254,7 +262,9 @@ def main():
     with zipfile.ZipFile(tmp, "w") as z:
         for key, member in sorted(names.items(), key=lambda kv: kv[1]):
             path = os.path.join(work, "pk3", member)
-            z.write(path, member, zipfile.ZIP_STORED if member.lower().endswith(".jpg") else zipfile.ZIP_DEFLATED)
+            # stored, TGAs too: inflating a 4 MB TGA took the game ~10 ms,
+            # most of a model's load time (the pack is ~600 MB bigger)
+            z.write(path, member, zipfile.ZIP_STORED)
     os.replace(tmp, a.out)
     print(f"wrote {a.out} ({os.path.getsize(a.out) >> 20} MiB)")
     if not a.keep:
