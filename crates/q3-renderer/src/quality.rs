@@ -8,10 +8,10 @@
 //!
 //! | Level | Picture | fps, `demo four` at 1600x1200, M2 Pro |
 //! |---|---|---|
-//! | 0 | retail | ~800 |
-//! | 1 | + anisotropy, tonemap, FXAA, sharpening, per-pixel dlights, bumps, specular | ~700 |
-//! | 2 (default) | + TAA in place of FXAA, bloom, SSAO, sun shadows, rounder curves and models | ~490 |
-//! | 3 | + 4x multisampling and FXAA on top of TAA | ~290 |
+//! | 0 | retail | ~790 |
+//! | 1 | + anisotropy, tonemap, FXAA, sharpening, per-pixel dlights, bumps, specular | ~750 |
+//! | 2 (default) | + TAA in place of FXAA, bloom, SSAO, sun shadows, rounder curves and models | ~220 |
+//! | 3 | + 4x multisampling and FXAA on top of TAA, SSR, volumetric light | ~150 |
 //!
 //! The levels name cvars of both renderers; GL ignores the wgpu-only ones
 //! and needs `r_fbo 1` for tonemap, bloom and SSAO. Latched cvars

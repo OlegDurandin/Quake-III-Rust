@@ -133,10 +133,10 @@ All of these take effect at once, except the latched
 
 | Level | What it turns on | fps (table below) |
 |---|---|---|
-| `0` | nothing: the retail picture | ~800 |
-| `1` | 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~700 |
-| `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`), `r_dlightShadows`, [rounder curves and models](#rounder-curves-and-models) (`r_subdivisions 2`, `r_lodbias -2`, `r_smoothModels`) | ~490 |
-| `3` | level 2 with `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5`, `r_ssr`, `r_volumetric` and `r_subdivisions 1` | ~290 |
+| `0` | nothing: the retail picture | ~790 |
+| `1` | 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~750 |
+| `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`), `r_dlightShadows`, [rounder curves and models](#rounder-curves-and-models) (`r_subdivisions 2`, `r_lodbias -2`, `r_smoothModels`) | ~220 |
+| `3` | level 2 with `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5`, `r_ssr`, `r_volumetric` and `r_subdivisions 1` | ~150 |
 
 A level is applied once, when `r_quality` changes (the last level applied
 is kept in `r_qualityApplied`). After that each of its cvars can be
@@ -215,6 +215,52 @@ GPU, so effects that only add GPU work cost little:
 | GL, `r_fbo 1` (for comparison) | 755 |
 | GL, `r_fbo 1`, `r_bloom 1` | 753 |
 | GL, `r_fbo 1` and the same "best picture" settings | 441 |
+
+**Current costs (all levels and effects).** The same demo and size,
+each configuration from a clean profile with its cvars set explicitly,
+configurations alternated in five rounds. From level 2 on, the runs of
+a configuration fall within a few percent and the table gives their
+median. At levels 0 and 1 the frame rate is limited by the CPU and the
+runs split between two clusters (for example about 790 and about 550
+fps at level 0), whatever the configuration, so the table gives the
+median of the upper cluster (runs within 10% of the best). Frame time
+in ms is 1000 / fps.
+
+| Configuration | fps | ms a frame |
+|---|---:|---:|
+| `r_quality 0` (the retail picture) | 793 | 1.26 |
+| `r_quality 1` | 754 | 1.33 |
+| `r_quality 2` | 220 | 4.55 |
+| `r_quality 3` | 150 | 6.68 |
+| level 3 with all the camera effects and the hires packs | 118 | 8.46 |
+| GL, `r_quality 1` (with `r_fbo 1`) | 707 | 1.41 |
+| GL, `r_quality 2` (with `r_fbo 1`; GL has no TAA, shadows from models or dlights, or HDR) | 594 | 1.68 |
+
+What each effect costs at level 2 (its frame time with the effect
+removed or added, against 4.55 ms):
+
+| Effect | ms a frame |
+|---|---:|
+| `r_taa` | 0.08 |
+| `r_ssao` | 0.73 |
+| `r_bloom` | 0.84 |
+| `r_sunShadows` (with `cg_shadows 1` instead) | 0.18 |
+| `r_dlightShadows` | 0.39 |
+| bumps and specular (`r_normalMapping`, `r_specular`, `r_deluxeLight`) | 0.20 |
+| rounder curves and models (`r_smoothModels`, `r_subdivisions 2`, `r_lodbias -2`) | 0.01 |
+| + `r_ext_multisample 4` | 1.09 |
+| + `r_ssr` | 0.31 |
+| + `r_volumetric` | 0.83 |
+| + `r_dof 1` | 0.90 |
+| + `r_motionBlur 1` | 0.34 |
+| + vignette, grain and chromatic aberration | 0.20 |
+| + the hires packs (`zz_hires.pk3`, `zz_hires_ui.pk3`) | 0.13 |
+
+Level 2 costs 3.2 ms more than level 1; the effects it adds account for
+2.2 ms of that, the rest is `r_sharpen` at its level 2 strength,
+dropping FXAA for TAA and the work they share (the depth resolve for the
+post effects). The comparison with the C engine is in
+[PERFORMANCE.md](PERFORMANCE.md#c-rust-gl-and-wgpu).
 
 Bloom costs about 0.15 ms a frame, so its 13 small passes were kept as
 they are. Multisampling makes SSAO and bloom dearer: wgpu does not

@@ -721,3 +721,30 @@ In the final two-arm control the standard pass and identity differed by 0.2% in 
 **Retina GPU profile.** Metal System Trace recorded all 1,260 ticks of `four` at each gamma setting. The process submitted 2,628 Metal encoders at default gamma and 5,182 at gamma 1.3, counting startup. The OpenGL driver labeled them all `metal.gl`. Instruments uses its own frame numbering, with multiple submissions per timedemo frame. [Default trace](target/gamma/split-default.trace) · [Custom gamma trace](target/gamma/split-custom.trace).
 
 Two separate diagnostic runs sampled every eighth presentation after warmup, yielding 156 samples per path. Median CPU wall time inside `glCopyTexSubImage2D` on the custom path was 65.3 µs. Submitting the triangle took 12.4 µs for the custom lookup and 2.5 µs for the drawable blend. GPU elapsed queries around the triangle gave 0.380 and 0.349 ms respectively. The driver returned zero for every isolated GPU copy query, so the GPU copy duration remains unmeasured. The additional encoders, full-resolution color copy and lookup draw explain why the nonlinear path retains a resolution-dependent cost. CPU call time, GPU intervals and total frame time overlap. [Diagnostic logs](target/gamma).
+
+## C, Rust GL and wgpu
+
+Apple M2 Pro, `timedemo 1` of `demo four` (q3dm6, 1,260 frames),
+windowed, 1600×1200 pixels (C: `r_mode 4`; Rust: `r_mode 4`, an 800×600
+point window on Retina), `com_maxfps 0`, `r_swapInterval 0`, each run
+from a clean profile. The retail picture throughout: the C engine as
+built, Rust with `r_quality 0`. Seven rounds with the engines
+alternated. At these rates the frame is limited by the CPU, and the runs
+of every engine split between two clusters, the lower one 20–30% slower
+(macOS scheduling and the GPU's clock under other load); the table gives
+the median of the upper cluster (runs within 10% of the best) and how
+many runs it holds.
+
+| Engine | Modules | fps | ms a frame | vs C | Runs |
+|---|---|---:|---:|---:|---:|
+| C | retail QVM | 477 | 2.10 | — | 5/7 |
+| Rust, GL renderer | retail QVM | 697 | 1.43 | +46% | 5/7 |
+| Rust, GL renderer | built-in Rust | 709 | 1.41 | +49% | 5/7 |
+| Rust, wgpu renderer | retail QVM | 774 | 1.29 | +62% | 4/7 |
+| Rust, wgpu renderer | built-in Rust | 793 | 1.26 | +66% | 3/7 |
+
+The wgpu renderer is 12% faster than the Rust GL one on the same
+picture; the built-in modules add 2–3% over the QVM. With the default
+`r_quality 2` (TAA, SSAO, bloom, sun and dlight shadows, rounder models)
+wgpu runs `four` at 220 fps, and level 3 at 150. Per-effect costs are in
+[GRAPHICS.md](GRAPHICS.md) ("Current costs").
