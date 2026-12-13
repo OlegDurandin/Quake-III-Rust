@@ -33,7 +33,8 @@
 //! - [`targets`]: the offscreen scene targets.
 //! - [`post`]: post-processing and the present pass.
 //!
-//! Not drawn yet: `r_showImages`, `r_shownormals`.
+//! Not drawn: `r_measureOverdraw` (it counts overdraw in the stencil
+//! buffer, which the wgpu frame does not keep per pixel).
 
 pub mod backend;
 pub mod device;

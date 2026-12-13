@@ -278,8 +278,9 @@ so with the anisotropy cvars on, the default `r_textureMode
 GL_LINEAR_MIPMAP_NEAREST` is drawn as `GL_LINEAR_MIPMAP_LINEAR`; the
 picture then matches GL's in that mode.
 
-Not drawn yet by the wgpu renderer: the debugging views `r_showImages`,
-`r_shownormals` and `r_measureOverdraw`.
+The wgpu renderer draws the debugging views `r_showtris`,
+`r_shownormals` and `r_showImages` as GL does. It does not draw
+`r_measureOverdraw`, which counts overdraw in the stencil buffer.
 
 ### Modern lighting (wgpu)
 

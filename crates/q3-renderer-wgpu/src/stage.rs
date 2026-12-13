@@ -837,6 +837,33 @@ impl WgpuTessSink {
     }
 }
 
+impl WgpuTessSink {
+    /// `DrawNormals` (`r_shownormals`): a white line two units long along
+    /// each vertex's normal, never occluded. Each line is a sliver triangle
+    /// drawn in line mode (a zero-area one may be culled), two-sided.
+    fn draw_normals(&mut self, tr: &mut TrRenderer, frame: &mut Frame) {
+        let t0 = bind(tr, frame, tr.tr.white_image);
+        let k = key(tr, frame, GLS_POLYMODE_LINE | GLS_DEPTHMASK_TRUE, CullType::TwoSided, false, TexEnv::None);
+        let t = &*tr.tess;
+        let n = t.num_vertexes;
+        let vertex = |p: [f32; 3]| StageVertex { position: p, tc0: [0.0; 2], tc1: [0.0; 2], color: [255; 4] };
+        let base = frame.push_vertices((0..n).flat_map(|i| {
+            let p = [t.xyz[i][0], t.xyz[i][1], t.xyz[i][2]];
+            let nv = t.normal[i];
+            let q = [p[0] + 2.0 * nv[0], p[1] + 2.0 * nv[1], p[2] + 2.0 * nv[2]];
+            // the sliver's third corner, a hair off the tip
+            let side = if nv[0].abs() < 0.9 { [0.01, 0.0, 0.0] } else { [0.0, 0.01, 0.0] };
+            [vertex(p), vertex(q), vertex([q[0] + side[0], q[1] + side[1], q[2] + side[2]])]
+        }));
+        let idx: Vec<u32> = (0..3 * n as u32).collect();
+        let indices = frame.push_indices(&idx);
+        let v = frame.viewport_value();
+        frame.set_depth_range(0.0, 0.0);
+        frame.draw(k, t0, None, indices, base);
+        frame.set_depth_range(v.min_depth, v.max_depth);
+    }
+}
+
 impl TessSink for WgpuTessSink {
     /// `RB_EndSurface` from the call of the stage iterator on (the checks
     /// and counters are done by the front end).
@@ -856,9 +883,12 @@ impl TessSink for WgpuTessSink {
             StageIterator::VertexLitTexture => self.stage_iterator_vertex_lit_texture(tr, &mut frame),
             StageIterator::LightmappedMultitexture => self.stage_iterator_lightmapped_multitexture(tr, &mut frame),
         };
-        // draw debugging stuff (r_shownormals is not drawn)
+        // draw debugging stuff
         if r.is_ok() && tr.cvars.r_showtris.integer() != 0 && tr.tess.current_stage_iterator != StageIterator::Sky {
             self.draw_tris(tr, &mut frame);
+        }
+        if r.is_ok() && tr.cvars.r_shownormals.integer() != 0 {
+            self.draw_normals(tr, &mut frame);
         }
         frame.batch_indices = None;
         r

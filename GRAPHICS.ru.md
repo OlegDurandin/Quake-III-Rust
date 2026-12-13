@@ -276,8 +276,9 @@ wgpu фильтрует анизотропно, только если фильт
 `r_textureMode GL_LINEAR_MIPMAP_NEAREST` рисуется как
 `GL_LINEAR_MIPMAP_LINEAR`; картинка тогда совпадает с GL в этом режиме.
 
-Рендерер wgpu пока не рисует отладочные режимы `r_showImages`,
-`r_shownormals` и `r_measureOverdraw`.
+Рендерер wgpu рисует отладочные режимы `r_showtris`, `r_shownormals`
+и `r_showImages`, как GL. Он не рисует `r_measureOverdraw`, который
+считает перерисовку в буфере трафарета.
 
 ### Современное освещение (wgpu)
 

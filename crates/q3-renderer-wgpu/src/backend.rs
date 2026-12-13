@@ -391,6 +391,38 @@ impl WgpuBackend {
         Ok(())
     }
 
+    /// `RB_ShowImages` (`r_showImages`): every image in a 20 x 15 grid
+    /// over a cleared screen, `2` in proportion to its size (512 filling
+    /// its cell). The time printed is that of recording the draws (the GPU
+    /// draws them with the frame).
+    fn rb_show_images(&mut self, tr: &mut TrRenderer) {
+        if !tr.back_end.projection_2d {
+            self.rb_set_gl_2d(tr);
+        }
+        let (vw, vh) = (tr.gl_config.vid_width, tr.gl_config.vid_height);
+        self.clear_color(tr, [0, 0, vw, vh], [0, 0, 0, 255]);
+        let start = tr.milliseconds();
+        let show = tr.cvars.r_show_images.integer();
+        let mut f = self.frame.borrow_mut();
+        let key = PipelineKey::new(GLS_DEPTHTEST_DISABLE, CullType::TwoSided, false, false, TexEnv::None, false, f.targets);
+        let sampler = SamplerKey { clamp: false, mipmap: true, mode: f.texture_mode, anisotropy: 1 };
+        for (i, image) in tr.tr.images.iter().enumerate() {
+            // (integer divisions, as in C)
+            let (mut w, mut h) = ((vw / 20) as f32, (vh / 15) as f32);
+            let (x, y) = ((i % 20) as f32 * w, (i / 20) as f32 * h);
+            if show == 2 {
+                w *= image.upload_width as f32 / 512.0;
+                h *= image.upload_height as f32 / 512.0;
+            }
+            let corners = [([x, y], [0.0, 0.0]), ([x + w, y], [1.0, 0.0]), ([x + w, y + h], [1.0, 1.0]), ([x, y + h], [0.0, 1.0])];
+            let base = f.push_vertices(corners.into_iter().map(|([px, py], tc)| StageVertex { position: [px, py, 0.0], tc0: tc, tc1: tc, color: [255; 4] }));
+            let indices = f.push_indices(&[0, 1, 2, 0, 2, 3]);
+            f.draw(key, TexBinding { image: i, sampler }, None, indices, base);
+        }
+        drop(f);
+        com_printf!("{} msec to draw all images\n", tr.milliseconds() - start);
+    }
+
     /// A `glClear` of the colour inside the GL window rectangle `rect`
     /// (scissored, as GL clears are): a quad of `color` over it.
     fn clear_color(&mut self, tr: &TrRenderer, rect: [i32; 4], color: [u8; 4]) {
@@ -733,8 +765,10 @@ impl WgpuBackend {
         if tr.tess.num_indexes != 0 {
             tr.rb_end_surface()?;
         }
-        // TODO: r_showImages (RB_ShowImages) and r_measureOverdraw are not
-        // drawn.
+        // texture swapping test (r_measureOverdraw is not drawn)
+        if tr.cvars.r_show_images.integer() != 0 {
+            self.rb_show_images(tr);
+        }
         self.present_frame(tr, com);
         tr.back_end.projection_2d = false;
         self.taa_frame += 1;
