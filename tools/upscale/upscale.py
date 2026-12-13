@@ -1,0 +1,265 @@
+#!/usr/bin/python3 -I
+"""upscale.py: a high-resolution texture pack for Quake III from the
+retail paks, made locally with Real-ESRGAN (realesrgan-ncnn-vulkan).
+
+    upscale.py --base <dir with pak*.pk3> --bin <realesrgan-ncnn-vulkan>
+               --out <zz_hires.pk3> [--scale 2|4] [--only substr] [--jobs N]
+
+Every .tga / .jpg under textures/, models/ and env/ (the last pak that
+has a name wins, as in the game) is upscaled 4x with realesrgan-x4plus,
+then scaled to --scale (default 4) of its size, and written under its
+own name and format into a pk3 that sorts after the retail ones, so the
+game loads it in their place. HUD, menu, font and icon art is left out:
+the upscaler blurs flat 2D art.
+
+World textures tile: each one is padded with its opposite edges before
+the upscale and cropped after, so the network sees the wrap and leaves
+no seam. Model skins are padded by repeating the edge pixels.
+
+The output is made from retail data: keep it local, never commit or
+share it. Uses only the standard library and macOS sips.
+"""
+
+import argparse
+import concurrent.futures
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zipfile
+import zlib
+
+DIRS = ("textures/", "models/", "env/")
+MODEL = "realesrgan-x4plus"
+PAD = 16
+
+
+def collect(base, only):
+    """name (lower case) -> (pak path, member name), later paks winning."""
+    paks = sorted(f for f in os.listdir(base) if f.lower().startswith("pak") and f.lower().endswith(".pk3"))
+    files = {}
+    for p in paks:
+        with zipfile.ZipFile(os.path.join(base, p)) as z:
+            for n in z.namelist():
+                low = n.lower()
+                if low.startswith(DIRS) and low.endswith((".tga", ".jpg")) and (not only or only in low):
+                    files[low] = (os.path.join(base, p), n)
+    return files
+
+
+def png_read(path):
+    """8-bit RGB / RGBA / grey PNG -> (width, height, channels, rows)."""
+    d = open(path, "rb").read()
+    i, idat = 8, b""
+    while i < len(d):
+        n, = struct.unpack(">I", d[i:i + 4])
+        t, c = d[i + 4:i + 8], d[i + 8:i + 8 + n]
+        i += 12 + n
+        if t == b"IHDR":
+            w, h, depth, ctype = struct.unpack(">IIBB", c[:10])
+            if depth != 8 or ctype not in (0, 2, 4, 6):
+                raise ValueError(f"{path}: PNG depth {depth} type {ctype}")
+        elif t == b"IDAT":
+            idat += c
+    ch = {0: 1, 2: 3, 4: 2, 6: 4}[ctype]
+    raw = zlib.decompress(idat)
+    stride = w * ch
+    rows, prev, o = [], bytearray(stride), 0
+    for _ in range(h):
+        f = raw[o]
+        line = bytearray(raw[o + 1:o + 1 + stride])
+        o += 1 + stride
+        if f == 1:
+            for x in range(ch, stride):
+                line[x] = (line[x] + line[x - ch]) & 255
+        elif f == 2:
+            for x in range(stride):
+                line[x] = (line[x] + prev[x]) & 255
+        elif f == 3:
+            for x in range(stride):
+                a = line[x - ch] if x >= ch else 0
+                line[x] = (line[x] + ((a + prev[x]) >> 1)) & 255
+        elif f == 4:
+            for x in range(stride):
+                a = line[x - ch] if x >= ch else 0
+                b = prev[x]
+                c = prev[x - ch] if x >= ch else 0
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line)
+        prev = line
+    return w, h, ch, rows
+
+
+def png_write(path, w, h, ch, rows):
+    ctype = {1: 0, 2: 4, 3: 2, 4: 6}[ch]
+    raw = b"".join(b"\0" + bytes(r) for r in rows)
+
+    def chunk(t, c):
+        return struct.pack(">I", len(c)) + t + c + struct.pack(">I", zlib.crc32(t + c) & 0xffffffff)
+
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, ctype, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def pad(w, h, ch, rows, wrap):
+    """The image with PAD pixels on every side: the opposite edges
+    (wrap) or the edge pixels repeated."""
+    p = min(PAD, w, h)
+
+    def sx(x):
+        return x % w if wrap else min(max(x, 0), w - 1)
+
+    def sy(y):
+        return y % h if wrap else min(max(y, 0), h - 1)
+
+    out = []
+    for y in range(-p, h + p):
+        src = rows[sy(y)]
+        line = bytearray()
+        for x in range(-p, w + p):
+            i = sx(x) * ch
+            line += src[i:i + ch]
+        out.append(line)
+    return w + 2 * p, h + 2 * p, out, p
+
+
+def tga_bottom_up(path):
+    """Rewrites sips' TGA (RLE, top-down) as the retail files are:
+    uncompressed and bottom-up. The game, as retail and ioq3, ignores the
+    top-down bit of the header (tr_image_tga)."""
+    d = open(path, "rb").read()
+    idlen, cmap, itype = d[0], d[1], d[2]
+    w, h = struct.unpack("<HH", d[12:16])
+    bpp, desc = d[16], d[17]
+    if cmap or itype not in (2, 10) or bpp not in (24, 32):
+        raise ValueError(f"{path}: TGA type {itype} bpp {bpp}")
+    px = bpp // 8
+    i, need = 18 + idlen, w * h * px
+    if itype == 2:
+        data = d[i:i + need]
+    else:
+        out = bytearray()
+        while len(out) < need:
+            c = d[i]
+            i += 1
+            n = (c & 0x7f) + 1
+            if c & 0x80:
+                out += d[i:i + px] * n
+                i += px
+            else:
+                out += d[i:i + n * px]
+                i += n * px
+        data = bytes(out[:need])
+    rows = [data[y * w * px:(y + 1) * w * px] for y in range(h)]
+    if desc & 0x20:
+        rows.reverse()
+    head = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, w, h, bpp, 8 if bpp == 32 else 0)
+    open(path, "wb").write(head + b"".join(rows))
+
+
+def sips(*args):
+    subprocess.run(["sips", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def prepare(job):
+    """Source -> padded PNG for the upscaler; returns the crop data."""
+    key, src, work = job
+    png = os.path.join(work, "png", key + ".png")
+    sips("-s", "format", "png", src, "--out", png)
+    w, h, ch, rows = png_read(png)
+    if ch == 2:
+        rows = [bytearray(v for i in range(0, len(r), 2) for v in (r[i], r[i], r[i], r[i + 1])) for r in rows]
+        ch = 4
+    elif ch == 1:
+        rows = [bytearray(v for g in r for v in (g, g, g)) for r in rows]
+        ch = 3
+    wrap = not os.path.basename(src).split("__")[0] == "models"
+    pw, ph, prow, p = pad(w, h, ch, rows, wrap)
+    png_write(os.path.join(work, "pad", key + ".png"), pw, ph, ch, prow)
+    return key, w, h, p
+
+
+def finish(job):
+    """Upscaled PNG -> cropped, resized, in the source's format."""
+    key, w, h, p, scale, ext, out, work = job
+    up = os.path.join(work, "up", key + ".png")
+    crop = os.path.join(work, "crop", key + ".png")
+    shutil.copyfile(up, crop)
+    sips("-c", str(4 * h), str(4 * w), "--cropOffset", str(4 * p), str(4 * p), crop)
+    if scale != 4:
+        sips("-z", str(scale * h), str(scale * w), crop)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    if ext == ".jpg":
+        sips("-s", "format", "jpeg", "-s", "formatOptions", "95", crop, "--out", out)
+    else:
+        sips("-s", "format", "tga", crop, "--out", out)
+        tga_bottom_up(out)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", required=True, help="directory with the retail pak*.pk3")
+    ap.add_argument("--bin", required=True, help="realesrgan-ncnn-vulkan (its models/ next to it)")
+    ap.add_argument("--out", required=True, help="the pk3 to write, e.g. .../baseq3/zz_hires.pk3")
+    ap.add_argument("--scale", type=int, default=4, choices=(2, 3, 4))
+    ap.add_argument("--only", default="", help="only names containing this")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    ap.add_argument("--keep", help="keep the work directory here")
+    a = ap.parse_args()
+
+    files = collect(a.base, a.only.lower())
+    print(f"{len(files)} images")
+    if not files:
+        return
+    work = a.keep or tempfile.mkdtemp(prefix="q3upscale-")
+    for d in ("src", "png", "pad", "up", "crop", "pk3"):
+        os.makedirs(os.path.join(work, d), exist_ok=True)
+
+    names, jobs = {}, []
+    for low, (pak, member) in sorted(files.items()):
+        key = low[:-4].replace("/", "__")
+        src = os.path.join(work, "src", key + low[-4:])
+        with zipfile.ZipFile(pak) as z:
+            open(src, "wb").write(z.read(member))
+        names[key] = member
+        jobs.append((key, src, work))
+
+    crops = {}
+    with concurrent.futures.ProcessPoolExecutor(a.jobs) as ex:
+        for i, r in enumerate(ex.map(prepare, jobs, chunksize=4)):
+            crops[r[0]] = r[1:]
+            if i % 200 == 0:
+                print(f"prepare {i}/{len(jobs)}", flush=True)
+
+    print("upscaling", flush=True)
+    models = os.path.join(os.path.dirname(os.path.abspath(a.bin)), "models")
+    subprocess.run([a.bin, "-i", os.path.join(work, "pad"), "-o", os.path.join(work, "up"), "-n", MODEL, "-s", "4",
+                    "-m", models, "-f", "png"], check=True, stdout=subprocess.DEVNULL)
+
+    fjobs = []
+    for key, (w, h, p) in crops.items():
+        member = names[key]
+        fjobs.append((key, w, h, p, a.scale, member[-4:].lower(), os.path.join(work, "pk3", member), work))
+    with concurrent.futures.ProcessPoolExecutor(a.jobs) as ex:
+        for i, _ in enumerate(ex.map(finish, fjobs, chunksize=4)):
+            if i % 200 == 0:
+                print(f"finish {i}/{len(fjobs)}", flush=True)
+
+    tmp = a.out + ".tmp"
+    with zipfile.ZipFile(tmp, "w") as z:
+        for key, member in sorted(names.items(), key=lambda kv: kv[1]):
+            path = os.path.join(work, "pk3", member)
+            z.write(path, member, zipfile.ZIP_STORED if member.lower().endswith(".jpg") else zipfile.ZIP_DEFLATED)
+    os.replace(tmp, a.out)
+    print(f"wrote {a.out} ({os.path.getsize(a.out) >> 20} MiB)")
+    if not a.keep:
+        shutil.rmtree(work)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
