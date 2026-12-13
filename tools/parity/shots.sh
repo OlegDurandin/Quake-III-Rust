@@ -22,7 +22,7 @@ cfg="$home/baseq3/parity.cfg"
 stamp="$home/stamp"; touch "$stamp"
 "$root/target/release/quake3" +set fs_basepath "$root/../Quake-III-Arena/build" +set fs_homepath "$home" \
   +set r_fullscreen 0 +set r_mode 3 +set vm_game 0 +set vm_cgame 0 +set vm_ui 0 +set sv_pure 0 \
-  +set cl_renderer "$renderer" $extra +exec parity.cfg > "$home/run.log" 2>&1 || true
+  +set cl_renderer "$renderer" +set r_quality 0 $extra +exec parity.cfg > "$home/run.log" 2>&1 || true
 mkdir -p "$out"; rm -f "$out"/*.tga; i=0
 for f in $(find "$home" -path '*screenshots*' -newer "$stamp" -name '*.tga' | sort); do
   i=$((i+1)); cp "$f" "$out/$(printf %02d $i).tga"

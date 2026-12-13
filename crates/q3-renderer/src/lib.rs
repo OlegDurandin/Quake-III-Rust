@@ -66,6 +66,7 @@ pub mod cvars;
 pub mod glimp;
 pub mod qfiles;
 pub mod qgl;
+pub mod quality;
 
 pub mod tr_animation;
 pub mod tr_backend;

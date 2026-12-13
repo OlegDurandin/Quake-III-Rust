@@ -288,6 +288,8 @@ impl TrRenderer {
             return Ok(());
         }
         self.gl_state.finish_called = false;
+        // our extension: a new r_quality sets its cvars
+        crate::quality::apply(&mut com.cvars);
 
         self.tr.frame_count += 1;
         self.tr.frame_scene_num = 0;

@@ -252,6 +252,9 @@ fn has_extension(extensions: &str, name: &str) -> bool {
 impl TrRenderer {
     /// `R_Register`: the cvars (with their range checks) and the commands.
     fn r_register(&mut self, com: &mut Common) {
+        // our extension: before the cvars are got, so a level's latched
+        // values take effect now
+        crate::quality::apply(&mut com.cvars);
         self.cvars = RendererCvars::register(&mut com.cvars);
         let cv = self.cvars.clone();
         assert_cvar_range(com, &cv.r_picmip, 0.0, 16.0, true);

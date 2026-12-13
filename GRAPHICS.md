@@ -114,6 +114,28 @@ All of these take effect at once, except the latched
 `r_ext_multisample`, anisotropy cvars, `r_supersample` and `r_picmip`
 (after `vid_restart`).
 
+**`r_quality`** (our extension, archived) sets all of these at once:
+
+| Level | What it turns on | fps (table below) |
+|---|---|---|
+| `0` | nothing: the retail picture | ~800 |
+| `1` | 16x anisotropy, `r_tonemap`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~700 |
+| `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`) | ~490 |
+| `3` | level 2 with `r_ext_multisample 4`, `r_fxaa` and `r_sharpen 0.5` | ~290 |
+
+A level is applied once, when `r_quality` changes (the last level applied
+is kept in `r_qualityApplied`). After that each of its cvars can be
+changed on its own and stays changed. When the level is changed in the
+game, the latched cvars (multisampling, anisotropy, `r_normalMapping`)
+take effect after `vid_restart`. The GL renderer ignores the cvars it
+does not have, and needs `r_fbo 1` for tonemap, bloom and SSAO.
+
+High-resolution textures: `tools/upscale` makes a local pack of the
+retail textures upscaled 4x with Real-ESRGAN
+([README](tools/upscale/README.md)). Maps take longer to load with it.
+
+By hand, level 3 without TAA and the sun shadows is:
+
 For the best picture with wgpu:
 
 ```
