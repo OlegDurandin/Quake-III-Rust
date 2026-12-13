@@ -135,8 +135,8 @@ All of these take effect at once, except the latched
 |---|---|---|
 | `0` | nothing: the retail picture | ~800 |
 | `1` | 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~700 |
-| `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`), `r_dlightShadows` | ~490 |
-| `3` | level 2 with `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5`, `r_ssr` and `r_volumetric` | ~290 |
+| `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`), `r_dlightShadows`, [rounder curves and models](#rounder-curves-and-models) (`r_subdivisions 2`, `r_lodbias -2`, `r_smoothModels`) | ~490 |
+| `3` | level 2 with `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5`, `r_ssr`, `r_volumetric` and `r_subdivisions 1` | ~290 |
 
 A level is applied once, when `r_quality` changes (the last level applied
 is kept in `r_qualityApplied`). After that each of its cvars can be
@@ -392,6 +392,31 @@ openings to the sky there is nothing to see. `r_volumetric 2` shows the
 light in the air alone. Cost: `demo four` (q3dm6) at `r_mode 4` with
 level 2 of `r_quality`, runs alternated, 204 to 206 fps off, 186 to 190
 fps on (about 0.45 ms a frame, 9%); `r_quality 3` turns it on.
+
+### Rounder curves and models
+
+Both renderers. Three cvars make round things look round; levels 2 and
+3 of `r_quality` set them.
+
+- **`r_subdivisions`** (retail, latched, default `4`): how finely the
+  curved patches of the maps (arches, columns, pipes, the bowls of
+  q3dm7) are cut into triangles, as the largest error in world units.
+  Level 2 sets `2`, level 3 `1`.
+- **`r_lodbias`** (retail, default `0`): `-2` always draws the most
+  detailed version of a model, not the coarser ones it has for far away.
+- **`r_smoothModels`** (our extension, latched, default `0`): rounds the
+  models (players, weapons, items) at load. Each triangle is cut into
+  four, and the new points are bent out along the model's normals
+  (Phong tessellation), at most as far as a circle through the edge's
+  ends would rise. Shoulders, heads, armour and health spheres lose
+  their facets; flat sides stay flat. Edges where the faces meet at
+  more than 50 degrees stay sharp, so weapons keep their shape, and so
+  do the open borders where one part joins another (neck, waist). 19
+  of the 700 retail surfaces would pass the engine's limit of 1000
+  vertices a surface and are left as they are (the shotgun, Orbb's
+  legs).
+
+The latched ones take effect after `vid_restart`.
 
 ### Camera effects (wgpu)
 

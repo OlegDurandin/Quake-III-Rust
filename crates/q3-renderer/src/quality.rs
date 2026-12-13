@@ -10,7 +10,7 @@
 //! |---|---|---|
 //! | 0 | retail | ~800 |
 //! | 1 | + anisotropy, tonemap, FXAA, sharpening, per-pixel dlights, bumps, specular | ~700 |
-//! | 2 (default) | + TAA in place of FXAA, bloom, SSAO, sun shadows | ~490 |
+//! | 2 (default) | + TAA in place of FXAA, bloom, SSAO, sun shadows, rounder curves and models | ~490 |
 //! | 3 | + 4x multisampling and FXAA on top of TAA | ~290 |
 //!
 //! The levels name cvars of both renderers; GL ignores the wgpu-only ones
@@ -42,6 +42,11 @@ const LEVELS: &[(&str, [&str; 4])] = &[
     ("r_hdr", ["0", "1", "1", "1"]),
     ("r_ssr", ["0", "0", "0", "1"]),
     ("r_volumetric", ["0", "0", "0", "1"]),
+    // rounder curves and models: finer patches, the most detailed model
+    // LOD at any distance, MD3 models smoothed
+    ("r_subdivisions", ["4", "4", "2", "1"]),
+    ("r_lodbias", ["0", "0", "-2", "-2"]),
+    ("r_smoothModels", ["0", "0", "1", "1"]),
     // the sun shadows replace the blob under the players
     ("cg_shadows", ["1", "1", "0", "0"]),
 ];

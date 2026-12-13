@@ -690,6 +690,10 @@ impl TrRenderer {
             return Ok(None);
         };
         self.tr.models[model].data_size += le_i32(buf, 104).unwrap_or(0);
+        // r_smoothModels (our extension): rounder models
+        if self.cvars.r_smooth_models.integer() != 0 {
+            crate::tr_model_smooth::smooth_md3(&mut md3);
+        }
 
         // register the shaders
         for surf in &mut md3.surfaces {

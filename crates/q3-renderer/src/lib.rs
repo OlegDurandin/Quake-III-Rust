@@ -88,6 +88,7 @@ pub mod tr_main;
 pub mod tr_marks;
 pub mod tr_mesh;
 pub mod tr_model;
+pub mod tr_model_smooth;
 pub mod tr_noise;
 pub mod tr_scene;
 pub mod tr_shade;
