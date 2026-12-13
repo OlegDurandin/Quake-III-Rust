@@ -1468,7 +1468,7 @@ impl TrRenderer {
     /// The hash table indexes every top-level name of the text (ioq3
     /// builds it over the whole text), so the linear scan C falls back to
     /// could never find anything more and is left out.
-    fn find_shader_in_shader_text(&self, shadername: &str) -> Option<usize> {
+    pub(crate) fn find_shader_in_shader_text(&self, shadername: &str) -> Option<usize> {
         let text = &self.shader_mod.shader_text;
         let hash = generate_hash_value(shadername, MAX_SHADERTEXT_HASH);
         for &off in &self.shader_mod.text_hash[hash] {

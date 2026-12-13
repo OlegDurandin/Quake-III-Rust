@@ -71,20 +71,52 @@ fn texel(normal: [f32; 3], lum: f32) -> [i8; 4] {
 /// the luminance.
 pub fn generate(rgba: &[u8], width: usize, height: usize, strength: f32) -> Vec<i8> {
     let (w, h) = (width.max(1), height.max(1));
-    let lum: Vec<f32> = (0..w * h).map(|i| rgba.get(i * 4..i * 4 + 4).map_or(0.0, luminance)).collect();
+    let mut lum = vec![0f32; w * h];
+    par_rows(&mut lum, w, |y, row| {
+        for (x, l) in row.iter_mut().enumerate() {
+            let i = y * w + x;
+            *l = rgba.get(i * 4..i * 4 + 4).map_or(0.0, luminance);
+        }
+    });
     let at = |x: isize, y: isize| lum[(y.rem_euclid(h as isize) as usize) * w + x.rem_euclid(w as isize) as usize];
     let k = HEIGHT_SCALE * strength;
-    let mut out = Vec::with_capacity(w * h * 4);
-    for y in 0..h as isize {
-        for x in 0..w as isize {
+    let mut out = vec![0i8; w * h * 4];
+    par_rows(&mut out, w * 4, |y, row| {
+        let y = y as isize;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let x = x as isize;
             // Sobel: 8 times the slope of a linear ramp
             let gx = (at(x + 1, y - 1) + 2.0 * at(x + 1, y) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2.0 * at(x - 1, y) + at(x - 1, y + 1));
             let gy = (at(x - 1, y + 1) + 2.0 * at(x, y + 1) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2.0 * at(x, y - 1) + at(x + 1, y - 1));
             let n = normalize([-k * gx / 8.0, -k * gy / 8.0, 1.0]);
-            out.extend_from_slice(&texel(n, at(x, y)));
+            px.copy_from_slice(&texel(n, at(x, y)));
         }
-    }
+    });
     out
+}
+
+/// Fills `out`, rows of `row_len` items, calling `f(row, items)` for each
+/// row: in bands on every core when there is much to do (high-resolution
+/// textures made normal maps most of a map's load time), else here.
+fn par_rows<T: Send>(out: &mut [T], row_len: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    let rows = out.len() / row_len.max(1);
+    let threads = if out.len() < 256 * 256 { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()) };
+    let band = rows.div_ceil(threads).max(1);
+    let f = &f;
+    std::thread::scope(|s| {
+        for (i, chunk) in out.chunks_mut(band * row_len.max(1)).enumerate() {
+            let mut run = move || {
+                for (j, row) in chunk.chunks_mut(row_len.max(1)).enumerate() {
+                    f(i * band + j, row);
+                }
+            };
+            if threads == 1 {
+                run();
+            } else {
+                s.spawn(run);
+            }
+        }
+    });
 }
 
 fn normalize(v: [f32; 3]) -> [f32; 3] {
@@ -98,15 +130,15 @@ fn normalize(v: [f32; 3]) -> [f32; 3] {
 pub fn downsample(level: &[i8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<i8> {
     let (nw, nh) = (nw.max(1), nh.max(1));
     let (sx, sy) = ((w / nw).max(1), (h / nh).max(1));
-    let mut out = Vec::with_capacity(nw * nh * 4);
-    for y in 0..nh {
-        for x in 0..nw {
+    let mut out = vec![0i8; nw * nh * 4];
+    par_rows(&mut out, nw * 4, |y, row| {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
             let mut acc = [0f32; 4];
             let mut n = 0.0;
             for dy in 0..sy {
                 for dx in 0..sx {
-                    let (px, py) = ((x * sx + dx).min(w - 1), (y * sy + dy).min(h - 1));
-                    let p = &level[(py * w + px) * 4..][..4];
+                    let (qx, qy) = ((x * sx + dx).min(w - 1), (y * sy + dy).min(h - 1));
+                    let p = &level[(qy * w + qx) * 4..][..4];
                     for c in 0..4 {
                         acc[c] += p[c] as f32 / 127.0;
                     }
@@ -114,9 +146,9 @@ pub fn downsample(level: &[i8], w: usize, h: usize, nw: usize, nh: usize) -> Vec
                 }
             }
             let nrm = normalize([acc[0], acc[1], acc[2]]);
-            out.extend_from_slice(&texel(nrm, acc[3] / n));
+            px.copy_from_slice(&texel(nrm, acc[3] / n));
         }
-    }
+    });
     out
 }
 

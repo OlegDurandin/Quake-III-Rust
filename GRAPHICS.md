@@ -132,7 +132,10 @@ does not have, and needs `r_fbo 1` for tonemap, bloom and SSAO.
 
 High-resolution textures: `tools/upscale` makes a local pack of the
 retail textures upscaled 4x with Real-ESRGAN
-([README](tools/upscale/README.md)). Maps take longer to load with it.
+([README](tools/upscale/README.md)). A map's images are decoded on every
+core before its shaders ask for them (our extension, both renderers), so
+q3dm6 loads in about 0.6 s with the pack (1.55 s before), against 0.16 s
+without it.
 
 By hand, level 3 without TAA and the sun shadows is:
 

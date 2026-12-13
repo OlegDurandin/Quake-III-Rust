@@ -51,6 +51,12 @@ pub struct ImageModState {
     pub gl_filter_max: u32,
     /// ioq3 `maxAnisotropy` when `textureFilterAnisotropic` (0: off).
     pub max_anisotropy: i32,
+    /// Our extension: images decoded ahead of the map's shaders
+    /// ([`crate::tr_image_prefetch`]), by the name they are asked for.
+    pub prefetched: std::collections::HashMap<String, RawImage>,
+    /// Their `Upload32` plans for a mipmapped, picmipped image, made on
+    /// the same threads (a backend renderer only).
+    pub prefetched_plans: std::collections::HashMap<String, UploadPlan>,
 }
 
 impl Default for ImageModState {
@@ -63,6 +69,8 @@ impl Default for ImageModState {
             gl_filter_min: GL_LINEAR_MIPMAP_NEAREST,
             gl_filter_max: GL_LINEAR,
             max_anisotropy: 0,
+            prefetched: Default::default(),
+            prefetched_plans: Default::default(),
         }
     }
 }
@@ -680,7 +688,7 @@ impl TrRenderer {
     }
 
     /// The `Upload32` settings from the cvars and `glConfig`.
-    fn upload_params(&self) -> UploadParams {
+    pub(crate) fn upload_params(&self) -> UploadParams {
         let c = &self.cvars;
         UploadParams {
             round_images_down: c.r_round_images_down.integer() != 0,
@@ -779,17 +787,23 @@ impl TrRenderer {
         }
         let index = self.tr.images.len();
         if self.has_backend {
-            let plan = prepare_upload32(
-                pic,
-                width,
-                height,
-                mipmap,
-                allow_picmip,
-                is_lightmap,
-                &self.upload_params(),
-                &self.image_mod.gamma_table,
-                &self.image_mod.intensity_table,
-            )?;
+            // our extension: planned with the decoding when the image was
+            // prefetched (same pixels, same parameters)
+            let ready = (mipmap && allow_picmip && !is_lightmap).then(|| self.image_mod.prefetched_plans.remove(name)).flatten();
+            let plan = match ready {
+                Some(plan) => plan,
+                None => prepare_upload32(
+                    pic,
+                    width,
+                    height,
+                    mipmap,
+                    allow_picmip,
+                    is_lightmap,
+                    &self.upload_params(),
+                    &self.image_mod.gamma_table,
+                    &self.image_mod.intensity_table,
+                )?,
+            };
             self.tr.images.push(Image {
                 name: name.to_owned(),
                 width,
@@ -884,6 +898,10 @@ impl TrRenderer {
                 rgba[3] = if glyphs.get(pixel / 8).is_some_and(|b| b & (128 >> (pixel % 8)) != 0) { 255 } else { 0 };
             }
             return Ok(Some(RawImage { data, width: 256, height: 256 }));
+        }
+        // our extension: decoded ahead with the rest of the map's images
+        if let Some(image) = self.take_prefetched_image(name) {
+            return Ok(Some(image));
         }
         let len = name.len();
         if len < 5 || !name.is_char_boundary(len - 4) {

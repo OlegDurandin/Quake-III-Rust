@@ -1512,6 +1512,9 @@ impl TrRenderer {
         // not look at the partially loaded version
         self.tr.world = None;
 
+        // our extension: decode the map's images on every core first
+        self.prefetch_world_images(com, &buffer);
+
         let params = self.bsp_load_params();
         let external = self.tr.external_vis_data.take();
         let result = {
@@ -1519,6 +1522,9 @@ impl TrRenderer {
             r_load_world_data(&buffer, name, &params, external.as_deref(), &mut env)
         };
         self.tr.external_vis_data = external;
+        // what the map didn't use
+        self.image_mod.prefetched.clear();
+        self.image_mod.prefetched_plans.clear();
 
         // only set tr.world now that we know the entire level has loaded
         // properly
