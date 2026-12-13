@@ -103,6 +103,16 @@ pub struct RendererCvars {
     pub r_volumetric: CvarRef,
     /// Our extension: the strength of `r_volumetric`'s light.
     pub r_volumetric_intensity: CvarRef,
+    /// Our extension (wgpu): depth of field's strength, 0 off.
+    pub r_dof: CvarRef,
+    /// Our extension (wgpu): motion blur's shutter in 1/60 s, 0 off.
+    pub r_motion_blur: CvarRef,
+    /// Our extension (wgpu): how much the corners darken, 0 off.
+    pub r_vignette: CvarRef,
+    /// Our extension (wgpu): film grain's amplitude, 0 off.
+    pub r_film_grain: CvarRef,
+    /// Our extension (wgpu): chromatic aberration in pixels, 0 off.
+    pub r_chromatic_aberration: CvarRef,
     pub r_ignore_gl_errors: CvarRef,
     pub r_logfile: CvarRef,
     pub r_stencilbits: CvarRef,
@@ -203,6 +213,11 @@ impl RendererCvars {
             r_ssr: cv.get("r_ssr", "0", ARCHIVE),
             r_volumetric: cv.get("r_volumetric", "0", ARCHIVE),
             r_volumetric_intensity: cv.get("r_volumetricIntensity", "1", ARCHIVE),
+            r_dof: cv.get("r_dof", "0", ARCHIVE),
+            r_motion_blur: cv.get("r_motionBlur", "0", ARCHIVE),
+            r_vignette: cv.get("r_vignette", "0", ARCHIVE),
+            r_film_grain: cv.get("r_filmGrain", "0", ARCHIVE),
+            r_chromatic_aberration: cv.get("r_chromaticAberration", "0", ARCHIVE),
             r_picmip: cv.get("r_picmip", "1", al),
             r_round_images_down: cv.get("r_roundImagesDown", "1", al),
             r_color_mip_levels: cv.get("r_colorMipLevels", "0", LATCH),

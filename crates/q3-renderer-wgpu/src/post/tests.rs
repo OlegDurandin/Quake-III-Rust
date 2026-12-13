@@ -636,6 +636,7 @@ fn all_passes_together_validate() {
         ssr: Some(SsrSettings { show: false }),
         volumetric: Some(VolumetricSettings { intensity: 1.0, show: false }),
         taa: true,
+        camera: CameraSettings { dof: 1.0, motion_blur: 1.0, vignette: 0.3, grain: 0.05, chromatic: 2.0 },
         fxaa: true,
         sharpen: 0.5,
         saturation: 1.2,
@@ -649,6 +650,8 @@ fn all_passes_together_validate() {
         chain.resize(&g.device, w, h);
         g.run(|e| {
             chain.apply_view(&g.device, e, &scene, &depth, [4, 4, 80, 56], &proj, &ViewInputs::default(), &s);
+            chain.apply_camera(&g.device, e, &scene, &depth, [4, 4, 80, 56], &proj, (&taa::tests::view_at([0.0; 3], 0), 0), &s);
+            chain.apply_camera(&g.device, e, &scene, &depth, [4, 4, 80, 56], &proj, (&taa::tests::view_at([4.0, 2.0, 0.0], 1), 16), &s);
             chain.present(&g.device, e, &scene, &out_view, &s);
             // a second view in the same encoder, and the shown occlusion
             let shown = PostSettings { ssao: Some(SsaoSettings { show: true, ..s.ssao.unwrap() }), ..s };
@@ -831,4 +834,128 @@ fn taa_rejects_the_weapon_and_resets_on_cuts() {
             assert!((0..3).all(|c| (v[c] - colour(6)[c]).abs() < 2e-3), "{k}: {v:?}");
         }
     }
+}
+
+/// Runs the camera's effects on frames `views` (camera, game time) of a
+/// `w` x `h` view of `rgb` at `depth`; the scene of the last.
+fn camera_frames(g: &Gpu, w: u32, h: u32, rgb: &[[f32; 3]], depth: &[f32], views: &[(TaaView, i32)], s: &CameraSettings) -> Vec<[f32; 3]> {
+    let proj = gl_to_wgpu_projection(&gl_projection(0.0));
+    let s = PostSettings { camera: *s, ..PostSettings::default() };
+    let mut chain = PostChain::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
+    chain.resize(&g.device, w, h);
+    let (_depth_tex, d) = g.depth(w, h, depth);
+    let mut out = Vec::new();
+    for (view, time) in views {
+        let (scene_tex, scene) = g.scene(w, h, rgb);
+        g.run(|e| chain.apply_camera(&g.device, e, &scene, &d, [0, 0, w, h], &proj, (view, *time), &s));
+        out = g.read_f16(&scene_tex);
+    }
+    out
+}
+
+/// Vertical stripes two pixels wide, 0.1 and 0.9.
+fn stripes(w: u32, h: u32) -> Vec<[f32; 3]> {
+    (0..w * h).map(|k| if (k % w) / 2 % 2 == 0 { [0.1; 3] } else { [0.9; 3] }).collect()
+}
+
+/// The mean distance from 0.5 of the red channel over pixels `px`: 0.4
+/// for sharp stripes, 0 when averaged out.
+fn contrast(img: &[[f32; 3]], px: impl Iterator<Item = usize>) -> f32 {
+    let v: Vec<f32> = px.map(|k| (img[k][0] - 0.5).abs()).collect();
+    v.iter().sum::<f32>() / v.len() as f32
+}
+
+/// Depth of field focuses on the view's centre: a near square there stays
+/// sharp, the far background around it blurs, the weapon stays sharp.
+#[test]
+fn dof_keeps_the_focus_sharp_and_blurs_the_rest() {
+    let Some(g) = gpu() else { return };
+    let (w, h) = (128u32, 128u32);
+    let proj = gl_to_wgpu_projection(&gl_projection(0.0));
+    let mut d = depths(w, h, &proj, |[dx, dy]| {
+        let t = if dx.abs() < 0.25 && dy.abs() < 0.25 { 100.0 } else { 1500.0 };
+        [t * dx, t * dy, -t]
+    });
+    // the weapon over the bottom rows
+    for k in (w * (h - 8)) as usize..(w * h) as usize {
+        d[k] = 0.2;
+    }
+    let rgb = stripes(w, h);
+    let out = camera_frames(&g, w, h, &rgb, &d, &[(taa::tests::view_at([0.0; 3], 0), 0)], &CameraSettings { dof: 4.0, ..Default::default() });
+    let at = |x: u32, y: u32| (y * w + x) as usize;
+    // the centre (well inside the square) as it was
+    for y in 56..72 {
+        for x in 56..72 {
+            assert!((out[at(x, y)][0] - rgb[at(x, y)][0]).abs() < 2e-3, "{x} {y}: {:?}", out[at(x, y)]);
+        }
+    }
+    let corner = contrast(&out, (8..24).flat_map(|y| (8..24).map(move |x| at(x, y))));
+    println!("background contrast {corner}");
+    assert!(corner < 0.15, "{corner}");
+    let weapon = contrast(&out, (h - 6..h).flat_map(|y| (8..120).map(move |x| at(x, y))));
+    assert!(weapon > 0.399, "{weapon}");
+}
+
+/// Motion blur smears along the camera's motion: none for a still camera,
+/// stripes across the motion averaged out, none over a cut or for the
+/// weapon.
+#[test]
+fn motion_blur_follows_the_camera() {
+    let Some(g) = gpu() else { return };
+    let (w, h) = (128u32, 96u32);
+    let n = (w * h) as usize;
+    let mut d = vec![0.0; n];
+    let proj = gl_to_wgpu_projection(&gl_projection(0.0));
+    let wall = depths(w, h, &proj, |[dx, dy]| [200.0 * dx, 200.0 * dy, -200.0]);
+    for k in 0..n {
+        d[k] = if k >= (w * (h - 8)) as usize { 0.2 } else { wall[k] };
+    }
+    let rgb = stripes(w, h);
+    let s = CameraSettings { motion_blur: 1.0, ..Default::default() };
+    let view = |y: f32, frame: u64| taa::tests::view_at([0.0, y, 0.0], frame);
+    let rows = |a: u32, b: u32| (a..b).flat_map(move |y| (8..w - 8).map(move |x| (y * w + x) as usize));
+    // still: the stripes as they were
+    let out = camera_frames(&g, w, h, &rgb, &d, &[(view(0.0, 0), 0), (view(0.0, 1), 16)], &s);
+    assert!(contrast(&out, rows(0, h)) > 0.399);
+    // a sideways step of 10 units at 200 is about 4 pixels here
+    let out = camera_frames(&g, w, h, &rgb, &d, &[(view(0.0, 0), 0), (view(10.0, 1), 16)], &s);
+    let moving = contrast(&out, rows(8, h - 16));
+    println!("moving contrast {moving}");
+    assert!(moving < 0.2, "{moving}");
+    assert!(contrast(&out, rows(h - 6, h)) > 0.399);
+    // a cut, a gap in the frames, and no game time passing: no blur
+    for views in [[(view(0.0, 0), 0), (view(500.0, 1), 16)], [(view(0.0, 0), 0), (view(10.0, 3), 16)], [(view(0.0, 0), 16), (view(10.0, 1), 16)]] {
+        assert!(contrast(&camera_frames(&g, w, h, &rgb, &d, &views, &s), rows(0, h)) > 0.399);
+    }
+}
+
+/// The vignette darkens the corners and not the centre, the grain keeps
+/// the mean, the chromatic aberration parts red and blue at the edges.
+#[test]
+fn the_lens_darkens_the_corners_and_parts_the_colours() {
+    let Some(g) = gpu() else { return };
+    let (w, h) = (128u32, 128u32);
+    let n = (w * h) as usize;
+    let d = vec![0.5; n];
+    let view = [(taa::tests::view_at([0.0; 3], 0), 0)];
+    let at = |x: u32, y: u32| (y * w + x) as usize;
+    let grey = vec![[0.5; 3]; n];
+    let out = camera_frames(&g, w, h, &grey, &d, &view, &CameraSettings { vignette: 0.5, ..Default::default() });
+    assert!((out[at(64, 64)][0] - 0.5).abs() < 2e-3);
+    assert!(out[at(0, 0)][0] < 0.28 && out[at(0, 0)][0] > 0.24, "{:?}", out[at(0, 0)]);
+    assert!(out[at(0, 64)][0] < out[at(32, 64)][0]);
+    let out = camera_frames(&g, w, h, &grey, &d, &view, &CameraSettings { grain: 0.1, ..Default::default() });
+    let mean = out.iter().map(|c| c[0]).sum::<f32>() / n as f32;
+    assert!((mean - 0.5).abs() < 0.005, "{mean}");
+    assert!(out.iter().all(|c| (c[0] - 0.5).abs() <= 0.051));
+    assert!(out.iter().any(|c| (c[0] - 0.5).abs() > 0.03));
+    // white from x = 96 on: red reaches out left of the edge, blue stays
+    // behind it; at the centre (half a pixel off the axis) nearly nothing
+    // parts
+    let edge: Vec<[f32; 3]> = (0..n).map(|k| if k as u32 % w >= 96 || (k as u32 % w == 64) { [1.0; 3] } else { [0.0; 3] }).collect();
+    let out = camera_frames(&g, w, h, &edge, &d, &view, &CameraSettings { chromatic: 16.0, ..Default::default() });
+    let p = out[at(95, 64)];
+    assert!(p[0] > 0.2 && p[2] < 0.01 && p[1] < 0.01, "{p:?}");
+    let c = out[at(64, 64)];
+    assert!((c[0] - 1.0).abs() < 0.03 && (c[2] - 1.0).abs() < 0.03, "{c:?}");
 }

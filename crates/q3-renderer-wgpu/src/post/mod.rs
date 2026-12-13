@@ -69,6 +69,7 @@
 //! frames may be encoded before a submit without overwriting each other.
 
 mod bloom;
+pub mod camera;
 mod fxaa;
 mod present;
 mod sharpen;
@@ -127,6 +128,36 @@ pub struct VolumetricSettings {
     pub show: bool,
 }
 
+/// The camera's effects on the main world view ([`camera`]); all off is
+/// [`CameraSettings::default`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraSettings {
+    /// `r_dof`: depth of field, the blur's strength (1: up to
+    /// [`camera::DOF_MAX_RADIUS`] pixels at 1080 lines).
+    pub dof: f32,
+    /// `r_motionBlur`: the shutter in 1/60 s of game time.
+    pub motion_blur: f32,
+    /// `r_vignette`: how much the corners darken, 0..1.
+    pub vignette: f32,
+    /// `r_filmGrain`: the noise's amplitude, a fraction of the colour.
+    pub grain: f32,
+    /// `r_chromaticAberration`: red and blue apart at the edges, in
+    /// pixels at 1080 lines.
+    pub chromatic: f32,
+}
+
+impl CameraSettings {
+    /// Any of the effects is on.
+    pub fn any(&self) -> bool {
+        self.dof > 0.0 || self.motion_blur > 0.0 || self.lens()
+    }
+
+    /// The lens pass has work.
+    pub fn lens(&self) -> bool {
+        self.vignette > 0.0 || self.grain > 0.0 || self.chromatic > 0.0
+    }
+}
+
 /// What [`PostChain::apply_view`] gets of a view besides its targets.
 #[derive(Clone, Copy, Default)]
 pub struct ViewInputs<'a> {
@@ -163,6 +194,9 @@ pub struct PostSettings {
     /// `r_taa`: the back end jitters the main world view and calls
     /// [`PostChain::apply_taa`] on it.
     pub taa: bool,
+    /// The camera's effects: the back end calls [`PostChain::apply_camera`]
+    /// on the main world view.
+    pub camera: CameraSettings,
     /// FXAA on the presented image.
     pub fxaa: bool,
     /// Contrast-adaptive sharpening, 0 (off) to 1.
@@ -189,6 +223,7 @@ impl Default for PostSettings {
             ssr: None,
             volumetric: None,
             taa: false,
+            camera: CameraSettings::default(),
             fxaa: false,
             sharpen: 0.0,
             saturation: 1.0,
@@ -206,6 +241,7 @@ pub struct PostChain {
     ssr: ssr::SsrPass,
     volumetric: volumetric::VolumetricPass,
     taa: taa::TaaPass,
+    camera: camera::CameraPass,
     fxaa: fxaa::FxaaPass,
     sharpen: sharpen::SharpenPass,
     /// Bilinear, edge-clamped.
@@ -241,6 +277,7 @@ impl PostChain {
             ssr: ssr::SsrPass::new(device),
             volumetric: volumetric::VolumetricPass::new(device),
             taa: taa::TaaPass::new(device),
+            camera: camera::CameraPass::new(device),
             fxaa: fxaa::FxaaPass::new(device, output_format),
             sharpen: sharpen::SharpenPass::new(device, output_format),
             sampler,
@@ -263,6 +300,7 @@ impl PostChain {
         self.ssao.resize(device, width, height);
         self.ssr.resize(device, width, height);
         self.volumetric.resize(device, width, height);
+        self.camera.resize(device, width, height);
     }
 
     /// The reflectance mask of the screen-space reflections for a scene of
@@ -365,9 +403,37 @@ impl PostChain {
         self.taa.apply(device, encoder, &self.sampler, scene, depth, vp, view);
     }
 
-    /// Forgets the TAA history (a map change).
+    /// The camera's effects ([`camera`]) on the main world view at
+    /// `viewport` of `scene` (as for [`PostChain::apply_view`]), after
+    /// [`PostChain::apply_taa`] if that runs and before the 2D. `view`: its
+    /// unjittered camera and game time in milliseconds (`refdef.time`),
+    /// kept for the next frame's motion blur. `projection` as drawn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_camera(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        viewport: [u32; 4],
+        projection: &[f32; 16],
+        view: (&TaaView, i32),
+        s: &PostSettings,
+    ) {
+        let size = scene.texture().size();
+        let Some(vp) = clip_viewport(viewport, (size.width, size.height)) else { return };
+        let Some(proj) = DepthReconstruction::from_projection(projection) else { return };
+        if self.size != (size.width, size.height) {
+            self.resize(device, size.width, size.height);
+        }
+        self.camera.apply(device, encoder, &self.sampler, scene, depth, vp, &proj, view, &s.camera);
+    }
+
+    /// Forgets the TAA history and the motion blur's last view (a map
+    /// change).
     pub fn reset_taa(&mut self) {
         self.taa.reset();
+        self.camera.reset();
     }
 
     /// The frame into `target` (an [`PostChain::new`] `output_format`

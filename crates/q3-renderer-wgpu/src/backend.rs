@@ -66,7 +66,7 @@ use crate::pipelines::{
     TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
 };
 use crate::post::volumetric::SunShafts;
-use crate::post::{PostChain, PostSettings, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, ViewInputs, VolumetricSettings, taa};
+use crate::post::{CameraSettings, PostChain, PostSettings, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, ViewInputs, VolumetricSettings, taa};
 use crate::volumetric::SunMap;
 use crate::reflect::{MaskDraw, ReflectMask};
 use crate::shadowmap::ShadowTarget;
@@ -204,8 +204,9 @@ pub struct WgpuBackend {
     taa_main_drawn: bool,
     /// The NDC jitter of the view being drawn (the main world view).
     view_jitter: Option<[f32; 2]>,
-    /// The main world view's unjittered camera, for [`PostChain::apply_taa`].
-    taa_view: Option<TaaView>,
+    /// The main world view's unjittered camera and game time, for
+    /// [`PostChain::apply_taa`] and [`PostChain::apply_camera`].
+    taa_view: Option<(TaaView, i32)>,
     /// The frame's `screenshot`s (several may be queued in one frame).
     screenshots: Vec<PendingShot>,
     /// No surface texture until then (the window is occluded).
@@ -676,18 +677,21 @@ impl WgpuBackend {
         tr.back_end.refdef = *refdef;
         tr.back_end.view_parms = *view_parms;
 
-        // r_taa: the frame's first world view that isn't a portal or
-        // mirror is the main one, drawn jittered (2D, RDF_NOWORLDMODEL
-        // views and sub-views get no TAA)
+        // the frame's first world view that isn't a portal or mirror is
+        // the main one: r_taa draws it jittered, and it alone gets TAA and
+        // the camera's effects (2D, RDF_NOWORLDMODEL views and sub-views
+        // don't)
         let world = refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0;
         let v = view_parms;
-        let main = self.post.taa && world && !v.is_portal && !self.taa_main_drawn;
+        let main = world && !v.is_portal && !self.taa_main_drawn;
         if main {
             self.taa_main_drawn = true;
-            let px = taa::jitter(self.taa_frame);
-            self.view_jitter = Some(taa::jitter_ndc(px, v.viewport_width.max(1) as u32, v.viewport_height.max(1) as u32));
+            if self.post.taa {
+                let px = taa::jitter(self.taa_frame);
+                self.view_jitter = Some(taa::jitter_ndc(px, v.viewport_width.max(1) as u32, v.viewport_height.max(1) as u32));
+            }
             let projection = gl_projection_to_wgpu(&v.projection_matrix);
-            self.taa_view = Some(TaaView::new(&projection, &v.world.model_matrix, v.ori.origin.0, self.taa_frame));
+            self.taa_view = Some((TaaView::new(&projection, &v.world.model_matrix, v.ori.origin.0, self.taa_frame), refdef.time));
         }
         let r = self.rb_render_draw_surf_list(tr, first, num);
         self.view_jitter = None;
@@ -866,15 +870,17 @@ impl WgpuBackend {
                 }
                 Op::EndWorldView { viewport, projection, view, taa, reflect } => {
                     pass = None;
-                    let taa_view = if *taa { self.taa_view.take() } else { None };
+                    let main_view = if *taa { self.taa_view.take() } else { None };
+                    let taa_view = main_view.filter(|_| settings.taa);
+                    let camera_view = main_view.filter(|_| settings.camera.any());
                     // post-processing of the world view (SSR, SSAO, bloom,
-                    // TAA)
+                    // TAA, the camera's effects)
                     if let Some(vp) = wgpu_rect(viewport[0], viewport[1], viewport[2], viewport[3], tw, th) {
                         let projection = gl_projection_to_wgpu(projection);
                         let s = &gfx.scene;
                         let reflectors = &frame.reflect[reflect.0 as usize..(reflect.0 + reflect.1) as usize];
                         let ssr = settings.ssr.is_some() && !reflectors.is_empty();
-                        let needs_depth = settings.ssao.is_some() || taa_view.is_some() || ssr || (settings.volumetric.is_some() && gfx.sun_map.is_some());
+                        let needs_depth = settings.ssao.is_some() || taa_view.is_some() || camera_view.is_some() || ssr || (settings.volumetric.is_some() && gfx.sun_map.is_some());
                         let msaa = gfx.msaa_post.as_ref().filter(|_| needs_depth || settings.bloom.is_some());
                         if let Some(m) = msaa
                             && needs_depth
@@ -898,8 +904,11 @@ impl WgpuBackend {
                         let sun = gfx.sun_map.as_ref().filter(|_| settings.volumetric.is_some()).map(|m| sun_shafts(m, view));
                         let inputs = ViewInputs { reflections: ssr, sun };
                         gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, &inputs, &settings);
-                        if let Some(v) = &taa_view {
+                        if let Some((v, _)) = &taa_view {
                             gfx.post_surface.apply_taa(device, encoder, &s.color_view, &s.depth_sample_view, vp, v);
+                        }
+                        if let Some((v, time)) = &camera_view {
+                            gfx.post_surface.apply_camera(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, (v, *time), &settings);
                         }
                         if let Some(m) = msaa {
                             m.restore_color(device, encoder, s, vp);
@@ -1134,7 +1143,8 @@ impl WgpuBackend {
 /// `r_bloom_threshold`, `r_bloom_intensity` as the GL back end reads them
 /// (`rb_post_view`; the bloom threshold still in displayed units), and the
 /// wgpu-only `r_taa`, `r_fxaa`, `r_sharpen` (0..1), `r_saturation`,
-/// `r_contrast`.
+/// `r_contrast`, and the camera's `r_dof`, `r_motionBlur`, `r_vignette`,
+/// `r_filmGrain`, `r_chromaticAberration`.
 /// The present ramp is left neutral.
 fn post_cvars(cv: &RendererCvars) -> PostSettings {
     let ssao = cv.r_ssao.integer();
@@ -1145,6 +1155,13 @@ fn post_cvars(cv: &RendererCvars) -> PostSettings {
         volumetric: (cv.r_volumetric.integer() != 0)
             .then(|| VolumetricSettings { intensity: cv.r_volumetric_intensity.value().clamp(0.0, 16.0), show: cv.r_volumetric.integer() == 2 }),
         taa: cv.r_taa.integer() != 0,
+        camera: CameraSettings {
+            dof: cv.r_dof.value().clamp(0.0, 4.0),
+            motion_blur: cv.r_motion_blur.value().clamp(0.0, 4.0),
+            vignette: cv.r_vignette.value().clamp(0.0, 1.0),
+            grain: cv.r_film_grain.value().clamp(0.0, 1.0),
+            chromatic: cv.r_chromatic_aberration.value().clamp(0.0, 16.0),
+        },
         fxaa: cv.r_fxaa.integer() != 0,
         sharpen: cv.r_sharpen.value().clamp(0.0, 1.0),
         saturation: cv.r_saturation.value().clamp(0.0, 4.0),

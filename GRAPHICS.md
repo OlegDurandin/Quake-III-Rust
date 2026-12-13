@@ -393,6 +393,34 @@ light in the air alone. Cost: `demo four` (q3dm6) at `r_mode 4` with
 level 2 of `r_quality`, runs alternated, 204 to 206 fps off, 186 to 190
 fps on (about 0.45 ms a frame, 9%); `r_quality 3` turns it on.
 
+### Camera effects (wgpu)
+
+Five archived cvars, all default `0` and wgpu only, make the main view
+look shot through a camera. They apply after TAA and before the HUD,
+which stays sharp, and no `r_quality` level turns them on: they are a
+matter of taste.
+
+- **`r_dof`**, depth of field. The camera focuses on what is under the
+  crosshair; nearer and farther things blur the more the further they
+  are from it, up to 8 pixels at `1` (at 1080 lines; up to `4`). A
+  sharp object in front of a blurred background keeps its edge, and
+  the weapon stays sharp.
+- **`r_motionBlur`**, motion blur of the camera's own motion. The
+  shutter is open `r_motionBlur`/60 s of game time, so the blur is the
+  same at any frame rate; it is capped at 5% of the view's height.
+  Teleports, respawns and frames without a world view don't smear.
+  Moving players and the weapon aren't blurred.
+- **`r_vignette`**: darkens the corners, by up to this fraction (0..1).
+- **`r_filmGrain`**: noise of this amplitude, a new pattern each frame
+  (`0.04` is subtle).
+- **`r_chromaticAberration`**: red and blue drift apart towards the
+  edges, by up to this many pixels at 1080 lines.
+
+Cost (`demo four` at `r_mode 4`, level 2 of `r_quality`; the machine
+was busier than for the numbers above, about 155 fps without them):
+depth of field about 0.7 ms a frame, motion blur and the lens effects
+about 0.3 ms each, all of them about 1.4 ms.
+
 ## Fixes
 
 - **Multisampling on macOS.** The macOS window (NSOpenGL) did not ask
