@@ -13,7 +13,9 @@ struct Present {
 	saturation: f32,
 	contrast: f32,
 	srgb_out: f32,
-	pad: f32,
+	// 1, or the display's headroom on an HDR output: the shoulder rolls
+	// off to it instead of to 1
+	peak: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Present;
@@ -22,7 +24,8 @@ struct Present {
 
 fn shoulder(y: vec3<f32>) -> vec3<f32> {
 	let k = u.knee;
-	let soft = k + (1.0 - k) * (1.0 - exp(-(y - k) / (1.0 - k)));
+	let r = u.peak - k;
+	let soft = k + r * (1.0 - exp(-(y - k) / r));
 	return select(y, soft, y >= vec3<f32>(k));
 }
 
@@ -36,11 +39,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 	if (u.tonemap > 0.5) {
 		c = shoulder(c);
 	} else {
-		c = min(c, vec3<f32>(1.0));
+		c = min(c, vec3<f32>(u.peak));
 	}
 	// grading: saturation about the luma, contrast about mid grey
 	let l = luma(c);
 	c = mix(vec3<f32>(l), c, u.saturation);
 	c = (c - 0.5) * u.contrast + 0.5;
-	return finish(c, u.srgb_out);
+	return finish(c, u.srgb_out, u.peak);
 }

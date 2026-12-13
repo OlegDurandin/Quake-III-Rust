@@ -21,7 +21,7 @@ struct Fxaa {
 	// 1 / size of the source in pixels
 	rcp_frame: vec2<f32>,
 	srgb_out: f32,
-	pad: f32,
+	peak: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Fxaa;
@@ -59,7 +59,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 	let lo = min(m, min(min(n, s), min(w, e)));
 	let range = hi - lo;
 	if (range < max(EDGE_THRESHOLD_MIN, hi * EDGE_THRESHOLD)) {
-		return finish(centre, u.srgb_out);
+		return finish(centre, u.srgb_out, u.peak);
 	}
 	let nw = luma_at(uv + vec2<f32>(-r.x, -r.y));
 	let ne = luma_at(uv + vec2<f32>(r.x, -r.y));
@@ -145,5 +145,5 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 	} else {
 		at.x += amount * across;
 	}
-	return finish(textureSampleLevel(src, samp, at, 0.0).rgb, u.srgb_out);
+	return finish(textureSampleLevel(src, samp, at, 0.0).rgb, u.srgb_out, u.peak);
 }

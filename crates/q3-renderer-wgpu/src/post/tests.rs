@@ -445,7 +445,7 @@ fn sharpen_at_zero_is_the_identity() {
         let (_, i0) = &chain.inter.as_ref().unwrap()[0];
         g.run(|e| {
             chain.present.apply(&g.device, e, &chain.sampler, &scene, Dest::Inter(i0), &plain());
-            chain.sharpen.apply(&g.device, e, i0, &out_view, strength);
+            chain.sharpen.apply(&g.device, e, i0, &out_view, strength, 1.0);
         });
         g.read_u8(&out)
     };
@@ -525,8 +525,10 @@ fn all_passes_together_validate() {
         sharpen: 0.5,
         saturation: 1.2,
         contrast: 1.1,
+        hdr_peak: 4.0,
     };
-    for format in [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Bgra8UnormSrgb] {
+    // Rgba16Float: the r_hdr surface (and its half-float intermediates)
+    for format in [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Bgra8UnormSrgb, wgpu::TextureFormat::Rgba16Float] {
         let (_out, out_view) = g.texture(w, h, format);
         let mut chain = PostChain::new(&g.device, format);
         chain.resize(&g.device, w, h);

@@ -11,7 +11,8 @@ use bytemuck::{Pod, Zeroable};
 struct SharpenUniforms {
     strength: f32,
     srgb_out: f32,
-    pad: [f32; 2],
+    peak: f32,
+    pad: f32,
 }
 
 pub(super) struct SharpenPass {
@@ -29,8 +30,8 @@ impl SharpenPass {
     }
 
     /// `src` into `target` (the output), which must be the same size.
-    pub(super) fn apply(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, src: &wgpu::TextureView, target: &wgpu::TextureView, strength: f32) {
-        let u = SharpenUniforms { strength: strength.clamp(0.0, 1.0), srgb_out: if self.srgb { 1.0 } else { 0.0 }, pad: [0.0; 2] };
+    pub(super) fn apply(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, src: &wgpu::TextureView, target: &wgpu::TextureView, strength: f32, peak: f32) {
+        let u = SharpenUniforms { strength: strength.clamp(0.0, 1.0), srgb_out: if self.srgb { 1.0 } else { 0.0 }, peak, pad: 0.0 };
         let buf = super::uniforms(device, "post sharpen", &u);
         let bg = super::bind_group(device, "post sharpen", &self.bgl, &[buf.as_entire_binding(), wgpu::BindingResource::TextureView(src)]);
         super::draw(encoder, "post sharpen", target, None, &self.pipeline, &bg);

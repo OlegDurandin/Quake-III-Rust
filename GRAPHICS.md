@@ -80,7 +80,7 @@ Settings it reads:
   `r_fbo` itself is not needed. `r_supersample 2` works without it: the
   scene is drawn at twice the window's size and the present pass averages
   each 2x2 block. `r_ssao` and `r_bloom` work with multisampling.
-- five of its own, archived, which the GL renderer ignores for now:
+- seven of its own, archived, which the GL renderer ignores for now:
 
 | Cvar | Default | Effect |
 |---|---|---|
@@ -89,6 +89,8 @@ Settings it reads:
 | `r_sharpen` | `0` | Contrast-adaptive sharpening (in the manner of AMD's CAS), `0` (off) to `1`. Brings back texture detail that FXAA, supersampling or `r_picmip 1` soften. |
 | `r_saturation` | `1` | Colour saturation of the presented frame: `1` is unchanged, `0` grey, above 1 more vivid. |
 | `r_contrast` | `1` | Contrast about mid grey: `1` is unchanged. |
+| `r_hdr` | `1` | Extended dynamic range output on an HDR display (see below); `0`: SDR. Latched. |
+| `r_hdrPeak` | `4` | With `r_hdr`: the most the brightest highlights may reach, in multiples of SDR white. |
 
 **Temporal antialiasing (`r_taa 1`).** Each frame the main 3D view is
 drawn shifted by a different fraction of a pixel (a 16-frame Halton
@@ -110,16 +112,29 @@ TAA). With `r_taa 1`, FXAA has little left to do; `r_sharpen` (about
 0.4) is recommended to win back the softness. It works with and without
 `r_ext_multisample`, and with `r_supersample 2` (not needed).
 
+**HDR output (`r_hdr 1`).** Where the display has extended dynamic range
+(the XDR panels of MacBook Pros, Pro Display XDR, an HDR monitor with
+HDR on), the window is a half-float surface in extended Display P3, and
+highlights can be brighter than white. Up to 0.75 the picture is the
+same as on SDR; above it the `r_tonemap` shoulder rolls off to the
+display's current headroom (polled once a second; macOS lowers it as
+the screen brightness goes up) or `r_hdrPeak`, whichever is less, in
+place of 1. Without `r_tonemap` values are cut at that peak, not at 1.
+Overbright light (`r_overBrightBits`), bloom, sky and flares gain the
+most. The console prints `...extended range output` at start when it is
+on. Screenshots stay SDR, as without `r_hdr`. On an SDR display
+`r_hdr` changes nothing.
+
 All of these take effect at once, except the latched
-`r_ext_multisample`, anisotropy cvars, `r_supersample` and `r_picmip`
-(after `vid_restart`).
+`r_ext_multisample`, anisotropy cvars, `r_supersample`, `r_picmip` and
+`r_hdr` (after `vid_restart`).
 
 **`r_quality`** (our extension, archived) sets all of these at once:
 
 | Level | What it turns on | fps (table below) |
 |---|---|---|
 | `0` | nothing: the retail picture | ~800 |
-| `1` | 16x anisotropy, `r_tonemap`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~700 |
+| `1` | 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~700 |
 | `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`) | ~490 |
 | `3` | level 2 with `r_ext_multisample 4`, `r_fxaa` and `r_sharpen 0.5` | ~290 |
 

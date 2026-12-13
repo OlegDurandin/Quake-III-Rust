@@ -89,6 +89,12 @@ pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The format of the present chain's intermediates (display values).
 pub const INTERMEDIATE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// The intermediates' format for an `output`: half float for an extended
+/// range (HDR) one, whose values go past 1.
+pub fn intermediate_format(output: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    if output == wgpu::TextureFormat::Rgba16Float { wgpu::TextureFormat::Rgba16Float } else { INTERMEDIATE_FORMAT }
+}
+
 /// `r_ssao`: the reach and strength of the occlusion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SsaoSettings {
@@ -127,6 +133,10 @@ pub struct PostSettings {
     pub saturation: f32,
     /// 1 is neutral; scales the distance from mid grey.
     pub contrast: f32,
+    /// `r_hdr`: the brightest value the output may hold, 1 for SDR; on an
+    /// extended range (HDR) surface the display's current headroom, capped
+    /// by `r_hdrPeak`. The present shoulder rolls off to it.
+    pub hdr_peak: f32,
 }
 
 impl Default for PostSettings {
@@ -143,6 +153,7 @@ impl Default for PostSettings {
             sharpen: 0.0,
             saturation: 1.0,
             contrast: 1.0,
+            hdr_peak: 1.0,
         }
     }
 }
@@ -163,6 +174,8 @@ pub struct PostChain {
     /// (`inter_size`).
     inter: Option<[(wgpu::Texture, wgpu::TextureView); 2]>,
     inter_size: (u32, u32),
+    /// The format [`PostChain::present`] writes.
+    output_format: wgpu::TextureFormat,
 }
 
 impl PostChain {
@@ -190,6 +203,7 @@ impl PostChain {
             size: (0, 0),
             inter: None,
             inter_size: (0, 0),
+            output_format,
         }
     }
 
@@ -214,7 +228,7 @@ impl PostChain {
         self.inter_size = size;
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         self.inter = Some(std::array::from_fn(|i| {
-            target(device, if i == 0 { "post intermediate 0" } else { "post intermediate 1" }, size, INTERMEDIATE_FORMAT, usage)
+            target(device, if i == 0 { "post intermediate 0" } else { "post intermediate 1" }, size, intermediate_format(self.output_format), usage)
         }));
     }
 
@@ -304,11 +318,11 @@ impl PostChain {
         self.present.apply(device, encoder, &self.sampler, scene, Dest::Inter(i0), s);
         match (s.fxaa, sharpen) {
             (true, true) => {
-                self.fxaa.apply(device, encoder, &self.sampler, i0, self.inter_size, Dest::Inter(i1));
-                self.sharpen.apply(device, encoder, i1, target, s.sharpen);
+                self.fxaa.apply(device, encoder, &self.sampler, i0, self.inter_size, Dest::Inter(i1), s.hdr_peak);
+                self.sharpen.apply(device, encoder, i1, target, s.sharpen, s.hdr_peak);
             }
-            (true, false) => self.fxaa.apply(device, encoder, &self.sampler, i0, self.inter_size, Dest::Output(target)),
-            _ => self.sharpen.apply(device, encoder, i0, target, s.sharpen),
+            (true, false) => self.fxaa.apply(device, encoder, &self.sampler, i0, self.inter_size, Dest::Output(target), s.hdr_peak),
+            _ => self.sharpen.apply(device, encoder, i0, target, s.sharpen, s.hdr_peak),
         }
     }
 }
@@ -340,7 +354,7 @@ struct Variants {
 impl Variants {
     fn new(device: &wgpu::Device, label: &str, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, output: wgpu::TextureFormat) -> Variants {
         Variants {
-            inter: pipeline(device, label, module, "fs_main", layout, INTERMEDIATE_FORMAT, None),
+            inter: pipeline(device, label, module, "fs_main", layout, intermediate_format(output), None),
             output: pipeline(device, label, module, "fs_main", layout, output, None),
             srgb: output.is_srgb(),
         }

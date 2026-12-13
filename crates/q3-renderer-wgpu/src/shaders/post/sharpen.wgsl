@@ -11,7 +11,8 @@
 struct Sharpen {
 	strength: f32,
 	srgb_out: f32,
-	pad: vec2<f32>,
+	peak: f32,
+	pad: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Sharpen;
@@ -47,5 +48,5 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 	let k = u.strength;
 	let w = amp * (k * -1.0 / mix(8.0, 5.0, k));
 	let out = ((b + d + f + h) * w + e) / (1.0 + 4.0 * w);
-	return finish(out, u.srgb_out);
+	return finish(out, u.srgb_out, u.peak);
 }

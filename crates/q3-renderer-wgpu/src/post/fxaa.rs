@@ -13,7 +13,7 @@ use bytemuck::{Pod, Zeroable};
 struct FxaaUniforms {
     rcp_frame: [f32; 2],
     srgb_out: f32,
-    pad: f32,
+    peak: f32,
 }
 
 pub(super) struct FxaaPass {
@@ -37,9 +37,10 @@ impl FxaaPass {
         src: &wgpu::TextureView,
         size: (u32, u32),
         dest: Dest,
+        peak: f32,
     ) {
         let (pipeline, srgb_out) = self.pipelines.pick(dest);
-        let u = FxaaUniforms { rcp_frame: [1.0 / size.0 as f32, 1.0 / size.1 as f32], srgb_out, pad: 0.0 };
+        let u = FxaaUniforms { rcp_frame: [1.0 / size.0 as f32, 1.0 / size.1 as f32], srgb_out, peak };
         let buf = super::uniforms(device, "post fxaa", &u);
         let bg = super::bind_group(
             device,

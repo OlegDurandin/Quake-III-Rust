@@ -26,6 +26,16 @@ fn color_space(caps: &wgpu::SurfaceCapabilities, format: wgpu::TextureFormat) ->
     if p3 { wgpu::SurfaceColorSpace::DisplayP3 } else { wgpu::SurfaceColorSpace::Srgb }
 }
 
+/// The extended range surface, `(Rgba16Float, ExtendedDisplayP3)`, if
+/// the surface offers it (an EDR display on macOS): values above 1 are
+/// brighter than SDR white, up to the display's headroom. The values are
+/// sRGB-encoded as in [`color_space`]'s P3, so below 1 nothing changes.
+fn hdr_surface(caps: &wgpu::SurfaceCapabilities) -> Option<(wgpu::TextureFormat, wgpu::SurfaceColorSpace)> {
+    let f = wgpu::TextureFormat::Rgba16Float;
+    let ok = caps.format_capabilities.iter().any(|c| c.format == f && c.color_spaces.contains(wgpu::SurfaceColorSpaces::EXTENDED_DISPLAY_P3));
+    ok.then_some((f, wgpu::SurfaceColorSpace::ExtendedDisplayP3))
+}
+
 /// The surface format: an 8-bit non-sRGB one, as the GL back buffer (the
 /// renderer does its own gamma), else the first.
 fn surface_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
@@ -50,12 +60,15 @@ pub struct Gpu {
     pub config: wgpu::SurfaceConfiguration,
     /// `r_swapInterval` the surface was configured with.
     pub swap_interval: i32,
+    /// The surface is extended range ([`hdr_surface`]).
+    pub hdr: bool,
 }
 
 impl Gpu {
     /// The device for `window`, its surface configured at `width` x
-    /// `height` pixels. An error string if wgpu can't drive the window.
-    pub fn new(window: Arc<dyn SurfaceHandle>, width: u32, height: u32, swap_interval: i32) -> Result<Gpu, String> {
+    /// `height` pixels, extended range if `hdr` asks and the surface has
+    /// it. An error string if wgpu can't drive the window.
+    pub fn new(window: Arc<dyn SurfaceHandle>, width: u32, height: u32, swap_interval: i32, hdr: bool) -> Result<Gpu, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -84,11 +97,20 @@ impl Gpu {
         let caps = surface.get_capabilities(&adapter);
         let format = surface_format(&caps.formats).ok_or("the surface has no formats")?;
         let mut config = surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or("the adapter can't present to the window")?;
-        config.format = format;
-        config.color_space = color_space(&caps, format);
+        let hdr_space = if hdr { hdr_surface(&caps) } else { None };
+        (config.format, config.color_space) = hdr_space.unwrap_or((format, color_space(&caps, format)));
         config.present_mode = present_mode(swap_interval);
         surface.configure(&device, &config);
-        Ok(Gpu { instance, surface, adapter, device, queue, config, swap_interval })
+        Ok(Gpu { instance, surface, adapter, device, queue, config, swap_interval, hdr: hdr_space.is_some() })
+    }
+
+    /// The display's headroom now (1: none; see [`hdr_surface`]), or 1
+    /// on an SDR surface. Main thread only (AppKit).
+    pub fn headroom(&self) -> f32 {
+        if !self.hdr {
+            return 1.0;
+        }
+        self.surface.display_hdr_info(&self.adapter).tone_map_headroom().unwrap_or(1.0).max(1.0)
     }
 
     /// Reconfigures the surface if the drawable changed size or

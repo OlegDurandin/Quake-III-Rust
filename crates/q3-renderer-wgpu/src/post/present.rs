@@ -15,15 +15,17 @@ use bytemuck::{Pod, Zeroable};
 pub const TONEMAP_KNEE: f32 = 0.75;
 
 /// The present curve of one channel without grading, as the shader
-/// evaluates it: the scene value `c` to the output value in 0..1.
+/// evaluates it: the scene value `c` to the output value in 0..1 (0..peak
+/// on an HDR output, [`PostSettings::hdr_peak`]).
 pub fn present_curve(c: f32, s: &PostSettings) -> f32 {
     let (scale, inv_gamma) = scale_and_inv_gamma(s);
     let y = c.max(0.0).powf(inv_gamma) * scale;
+    let peak = s.hdr_peak.max(1.0);
     if s.tonemap {
-        let k = TONEMAP_KNEE;
-        if y < k { y } else { k + (1.0 - k) * (1.0 - (-(y - k) / (1.0 - k)).exp()) }
+        let (k, r) = (TONEMAP_KNEE, peak - TONEMAP_KNEE);
+        if y < k { y } else { k + r * (1.0 - (-(y - k) / r).exp()) }
     } else {
-        y.min(1.0)
+        y.min(peak)
     }
 }
 
@@ -42,7 +44,7 @@ struct PresentUniforms {
     saturation: f32,
     contrast: f32,
     srgb_out: f32,
-    pad: f32,
+    peak: f32,
 }
 
 pub(super) struct PresentPass {
@@ -76,7 +78,7 @@ impl PresentPass {
             saturation: s.saturation,
             contrast: s.contrast,
             srgb_out,
-            pad: 0.0,
+            peak: s.hdr_peak.max(1.0),
         };
         let buf = super::uniforms(device, "post present", &u);
         let bg = super::bind_group(
@@ -134,5 +136,21 @@ mod tests {
         let above = present_curve(k / 4.0 + 1e-4, &s);
         assert!((above - below - 8e-4).abs() < 1e-4, "{below} {above}");
         assert!(present_curve(1.0, &s) < 1.0 && present_curve(100.0, &s) <= 1.0);
+    }
+
+    #[test]
+    fn hdr_peak_lifts_only_the_shoulder() {
+        let sdr = PostSettings { overbright_bits: 1, tonemap: true, ..Default::default() };
+        let hdr = PostSettings { hdr_peak: 4.0, ..sdr };
+        // below the knee (scene k/2 at one overbright bit) nothing changes
+        for i in 0..=(TONEMAP_KNEE * 100.0) as i32 {
+            let c = i as f32 / 200.0;
+            assert_eq!(present_curve(c, &sdr), present_curve(c, &hdr), "{c}");
+        }
+        // above it the curve rises past 1, towards 4 and never over
+        assert!(present_curve(1.0, &hdr) > 1.0 && present_curve(1000.0, &hdr) <= 4.0);
+        let clip = PostSettings { tonemap: false, ..hdr };
+        assert_eq!(present_curve(1.0, &clip), 2.0);
+        assert_eq!(present_curve(10.0, &clip), 4.0);
     }
 }

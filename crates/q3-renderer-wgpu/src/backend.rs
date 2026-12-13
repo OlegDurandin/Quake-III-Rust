@@ -200,6 +200,9 @@ pub struct WgpuBackend {
     screenshots: Vec<PendingShot>,
     /// No surface texture until then (the window is occluded).
     surface_retry: Option<Instant>,
+    /// `r_hdr`: the display's headroom, polled about once a second
+    /// ([`Gpu::headroom`]), and when.
+    headroom: (f32, Option<Instant>),
 }
 
 impl WgpuBackend {
@@ -225,6 +228,7 @@ impl WgpuBackend {
             taa_view: None,
             screenshots: Vec::new(),
             surface_retry: None,
+            headroom: (1.0, None),
         }
     }
 
@@ -242,7 +246,8 @@ impl WgpuBackend {
     fn post_settings(&self) -> PostSettings {
         let p = self.present;
         let bloom = self.post.bloom.map(|(threshold, intensity)| (threshold / (1 << p.overbright_bits.clamp(0, 4)) as f32, intensity));
-        PostSettings { overbright_bits: p.overbright_bits, gamma: p.gamma, tonemap: p.tonemap, bloom, ..self.post }
+        let hdr_peak = self.post.hdr_peak.min(self.headroom.0).max(1.0);
+        PostSettings { overbright_bits: p.overbright_bits, gamma: p.gamma, tonemap: p.tonemap, bloom, hdr_peak, ..self.post }
     }
 
     /// Makes the frame targets and buffers for a `width` x `height` frame.
@@ -949,6 +954,9 @@ impl WgpuBackend {
         let (w, h) = self.window.drawable_size();
         if let Some(gpu) = &mut self.gpu {
             gpu.update(w, h, tr.cvars.r_swap_interval.integer());
+            if gpu.hdr && self.headroom.1.is_none_or(|t| t.elapsed().as_secs_f32() >= 1.0) {
+                self.headroom = (gpu.headroom(), Some(Instant::now()));
+            }
         }
         let surface = self.acquire();
         let settings = self.post_settings();
@@ -985,7 +993,8 @@ impl WgpuBackend {
     /// The last finished frame through the present pass, read back:
     /// `(rgba, width, height)`, top row first.
     fn read_frame(&mut self) -> Option<(Vec<u8>, u32, u32)> {
-        let settings = self.post_settings();
+        // an 8-bit SDR image, as without r_hdr
+        let settings = PostSettings { hdr_peak: 1.0, ..self.post_settings() };
         let (gpu, gfx) = (self.gpu.as_ref()?, self.gfx.as_mut()?);
         let device = &gpu.device;
         let (w, h) = (gfx.scene.width, gfx.scene.height);
@@ -1048,6 +1057,7 @@ fn post_cvars(cv: &RendererCvars) -> PostSettings {
         sharpen: cv.r_sharpen.value().clamp(0.0, 1.0),
         saturation: cv.r_saturation.value().clamp(0.0, 4.0),
         contrast: cv.r_contrast.value().clamp(0.0, 4.0),
+        hdr_peak: cv.r_hdr_peak.value().clamp(1.0, 64.0),
         ..PostSettings::default()
     }
 }
@@ -1127,7 +1137,7 @@ impl Backend for WgpuBackend {
 
         let interval = tr.cvars.r_swap_interval.integer();
         tr.cvars.r_swap_interval.set_modified(false);
-        let gpu = match Gpu::new(handle, ctx.width.max(1) as u32, ctx.height.max(1) as u32, interval) {
+        let gpu = match Gpu::new(handle, ctx.width.max(1) as u32, ctx.height.max(1) as u32, interval, tr.cvars.r_hdr.integer() != 0) {
             Ok(gpu) => gpu,
             Err(e) => fatal_error!("GLimp_Init() - wgpu: {}", e),
         };
@@ -1145,6 +1155,9 @@ impl Backend for WgpuBackend {
         // the present pass applies gamma and overbright to the drawable
         c.device_supports_gamma = 1;
         com_printf!("...using {} ({:?})\n", info.name, info.backend);
+        if gpu.hdr {
+            com_printf!("...extended range output (r_hdr), headroom {:.1}\n", gpu.headroom());
+        }
 
         // our extension: the modern lighting's cvars (latched ones apply here)
         crate::lighting::register(&mut com.cvars);

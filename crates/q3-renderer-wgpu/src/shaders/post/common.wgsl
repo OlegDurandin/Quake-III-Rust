@@ -27,9 +27,10 @@ fn luma(c: vec3<f32>) -> f32 {
 
 // The colour a pass writes, `c` being the byte-space value retail would put
 // in the framebuffer. An sRGB target encodes what it is given, so it gets
-// the decoded value and stores `c` again.
-fn finish(c: vec3<f32>, srgb_out: f32) -> vec4<f32> {
-	let v = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+// the decoded value and stores `c` again. `peak` is 1, or above it on an
+// HDR (extended range) output: the brightest value the display shows now.
+fn finish(c: vec3<f32>, srgb_out: f32, peak: f32) -> vec4<f32> {
+	let v = clamp(c, vec3<f32>(0.0), vec3<f32>(peak));
 	if (srgb_out > 0.5) {
 		let lo = v / 12.92;
 		let hi = pow((v + 0.055) / 1.055, vec3<f32>(2.4));
