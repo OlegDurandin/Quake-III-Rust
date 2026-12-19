@@ -39,6 +39,7 @@ compatible so original assets, servers and clients interoperate.
 | `q3-content` | — (our extension) | done (stage 4): the reference room made in code ([ASSETS.md](ASSETS.md)): procedural PBR materials and normal maps, glTF props, the `refroom` map with lights, particle emitters and decals, compiled by q3map (`refroom <dir>`). Screenshots: `tools/parity/roomshots.sh`; FPS: `benchmarks/room.sh` (BENCHMARKS.md). |
 | `ferrovane` | — (our extension) | stage 5, step 1 ([GAME.md](GAME.md)): the original game's binary. The `quake3` crate is now a library (`quake3::run(Setup)`); `ferrovane` runs it with its own name, window title, version, config file (`ferrovane.cfg`), home directory, data directory `ferrovane/` (`q3_common::fs::set_base_game`, ioq3's `com_basegame`), no master servers (`q3_common::product`) and the Ferrovane rule profile (`q3_bg::profile`). |
 | `fv-ui` | — (our extension) | stage 5, step 1: Ferrovane's ui module; empty for now, menus in step 3. |
+| `fv-content` | — (our extension) | stage 5, step 2: Ferrovane's data made in code (`fvdata <base path>` writes `ferrovane/`): `default.cfg`, our own dot-matrix font as the character sheet, the console. The game starts with no retail data ([ASSETS.md](ASSETS.md)). |
 
 Conventions:
 - `Com_Error` → `Result<T, ComError>` propagated with `?`.

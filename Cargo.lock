@@ -617,6 +617,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-content"
+version = "0.1.0"
+dependencies = [
+ "q3-content",
+]
+
+[[package]]
 name = "fv-ui"
 version = "0.1.0"
 dependencies = [

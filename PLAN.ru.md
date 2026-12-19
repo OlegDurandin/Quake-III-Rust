@@ -40,6 +40,7 @@
 | `q3-content` | — (наше расширение) | готов (этап 4): эталонная комната, сделанная в коде ([ASSETS.ru.md](ASSETS.ru.md)): процедурные PBR-материалы и карты нормалей, glTF-реквизит, карта `refroom` со светом, эмиттерами частиц и декалями, собранная q3map (`refroom <dir>`). Скриншоты: `tools/parity/roomshots.sh`; FPS: `benchmarks/room.sh` (BENCHMARKS.ru.md). |
 | `ferrovane` | — (наше расширение) | этап 5, шаг 1 ([GAME.ru.md](GAME.ru.md)): бинарник оригинальной игры. Крейт `quake3` теперь библиотека (`quake3::run(Setup)`); `ferrovane` запускает её со своим названием, заголовком окна, версией, файлом конфигурации (`ferrovane.cfg`), домашним каталогом, каталогом данных `ferrovane/` (`q3_common::fs::set_base_game`, `com_basegame` из ioq3), без мастер-серверов (`q3_common::product`) и с профилем правил Ferrovane (`q3_bg::profile`). |
 | `fv-ui` | — (наше расширение) | этап 5, шаг 1: модуль ui Ferrovane; пока пустой, меню — на шаге 3. |
+| `fv-content` | — (наше расширение) | этап 5, шаг 2: данные Ferrovane, сделанные в коде (`fvdata <base path>` пишет `ferrovane/`): `default.cfg`, свой матричный шрифт как лист символов, консоль. Игра запускается без retail-данных ([ASSETS.ru.md](ASSETS.ru.md)). |
 
 Соглашения:
 - `Com_Error` → `Result<T, ComError>`, пробрасывается через `?`.

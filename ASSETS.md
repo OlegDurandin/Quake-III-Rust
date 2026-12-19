@@ -33,6 +33,20 @@ the code and its output are under GPL-2.0-or-later.
 | `scripts/refroom.shader` | `room::shader_text`: the sky and the lamp bulb | original, GPL-2.0-or-later |
 | `maps/refroom.map`, `.bsp` | `room::map_text`, compiled by the Rust q3map (BSP, vis, light) | original, GPL-2.0-or-later |
 
+### Ferrovane (stage 5)
+
+The data of the original game ([GAME.md](GAME.md)) is made the same way,
+by the crate [`fv-content`](crates/fv-content):
+`cargo run --release -p fv-content --bin fvdata -- <base path>` writes
+`<base path>/ferrovane/`. The game reads nothing else.
+
+| Files | Made by | Licence |
+|---|---|---|
+| `default.cfg` | `DEFAULT_CFG`: key bindings and settings written for the game | original, GPL-2.0-or-later |
+| `gfx/2d/bigchars.tga` | `font::sheet`: our own 5×9 dot-matrix glyphs, square lamp dots | original, GPL-2.0-or-later |
+| `gfx/fv/console.tga`, `glow.tga` | `console_image`, `glow_image`: steel panels, rivets, furnace glow | original, GPL-2.0-or-later |
+| `scripts/fv_engine.shader` | `SHADERS`: the console, the character sheet, white | original, GPL-2.0-or-later |
+
 ## Tools the content goes through
 
 These are code libraries, not assets: the `gltf` crate (MIT or Apache-2.0)

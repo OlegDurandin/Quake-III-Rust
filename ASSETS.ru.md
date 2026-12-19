@@ -34,6 +34,20 @@
 | `scripts/refroom.shader` | `room::shader_text`: небо и лампочка | оригинал, GPL-2.0-or-later |
 | `maps/refroom.map`, `.bsp` | `room::map_text`, собрана Rust-версией q3map (BSP, vis, light) | оригинал, GPL-2.0-or-later |
 
+### Ferrovane (этап 5)
+
+Данные оригинальной игры ([GAME.ru.md](GAME.ru.md)) делаются так же,
+крейтом [`fv-content`](crates/fv-content):
+`cargo run --release -p fv-content --bin fvdata -- <base path>` пишет
+`<base path>/ferrovane/`. Больше игра ничего не читает.
+
+| Файлы | Чем сделаны | Лицензия |
+|---|---|---|
+| `default.cfg` | `DEFAULT_CFG`: привязки клавиш и настройки, написанные для игры | оригинал, GPL-2.0-or-later |
+| `gfx/2d/bigchars.tga` | `font::sheet`: свои матричные глифы 5×9, квадратные точки-лампы | оригинал, GPL-2.0-or-later |
+| `gfx/fv/console.tga`, `glow.tga` | `console_image`, `glow_image`: стальные панели, заклёпки, отсвет печи | оригинал, GPL-2.0-or-later |
+| `scripts/fv_engine.shader` | `SHADERS`: консоль, лист символов, white | оригинал, GPL-2.0-or-later |
+
 ## Через какие инструменты проходит контент
 
 Это библиотеки кода, а не ассеты: крейт `gltf` (MIT или Apache-2.0) читает
