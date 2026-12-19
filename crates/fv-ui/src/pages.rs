@@ -214,8 +214,8 @@ pub const CONTROLS: [(&str, &str); 18] = [
     ("Pulse Carbine", "weapon 2"),
     ("Scatter Coil", "weapon 3"),
     ("Slag Lobber", "weapon 4"),
-    ("Arc Welder", "weapon 5"),
-    ("Coil Lance", "weapon 6"),
+    ("Arc Welder", "weapon 6"),
+    ("Coil Lance", "weapon 7"),
     ("Scores", "+scores"),
     ("Talk", "messagemode"),
 ];
@@ -380,8 +380,9 @@ mod tests {
     }
 
     #[test]
-    fn every_weapon_slot_has_a_control() {
-        for n in 1..=6 {
+    fn every_weapon_has_a_control() {
+        // the weapon numbers of q3_bg::fv_items::FV_WEAPONS
+        for n in [1, 2, 3, 4, 6, 7] {
             assert!(CONTROLS.iter().any(|&(_, c)| c == format!("weapon {n}")));
         }
     }

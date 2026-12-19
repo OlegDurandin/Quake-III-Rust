@@ -1,6 +1,6 @@
 //! Stateless helpers shared by both games (`bg_misc.c`).
 
-use crate::items::{BG_ITEMLIST, BG_NUM_ITEMS, GItem};
+use crate::items::GItem;
 use crate::*;
 use q3_common::{ComError, Q3Result};
 use q3_shared::math::{PITCH, Vec3, YAW, angle_normalize_180, vec_to_angles};
@@ -9,14 +9,14 @@ use q3_shared::{MAX_POWERUPS, MAX_PS_EVENTS};
 
 /// `BG_FindItemForPowerup`. Also matches team and persistant powerups.
 pub fn bg_find_item_for_powerup(pw: i32) -> Option<&'static GItem> {
-    BG_ITEMLIST[..BG_NUM_ITEMS].iter().find(|it| {
+    crate::items::item_list()[..crate::items::num_items()].iter().find(|it| {
         matches!(it.gi_type, IT_POWERUP | IT_TEAM | IT_PERSISTANT_POWERUP) && it.gi_tag == pw
     })
 }
 
 /// `BG_FindItemForHoldable`. `Com_Error(ERR_DROP)` when absent.
 pub fn bg_find_item_for_holdable(pw: i32) -> Q3Result<&'static GItem> {
-    BG_ITEMLIST[..BG_NUM_ITEMS]
+    crate::items::item_list()[..crate::items::num_items()]
         .iter()
         .find(|it| it.gi_type == IT_HOLDABLE && it.gi_tag == pw)
         .ok_or_else(|| ComError::drop("HoldableItem not found"))
@@ -25,7 +25,7 @@ pub fn bg_find_item_for_holdable(pw: i32) -> Q3Result<&'static GItem> {
 /// Items from index 1 up to the end-of-list marker (the C loops
 /// `for ( it = bg_itemlist + 1 ; it->classname ; it++ )`).
 fn real_items() -> impl Iterator<Item = &'static GItem> {
-    BG_ITEMLIST[1..].iter().take_while(|it| it.classname.is_some())
+    crate::items::item_list()[1..].iter().take_while(|it| it.classname.is_some())
 }
 
 /// `BG_FindItemForWeapon`. `Com_Error(ERR_DROP)` when absent.
@@ -61,10 +61,10 @@ pub fn bg_player_touches_item(ps: &PlayerState, item: &EntityState, at_time: i32
 /// (An ammo tag outside `ps.ammo` counts as "not full" instead of reading
 /// out of bounds; the item table has none.)
 pub fn bg_can_item_be_grabbed(gametype: i32, ent: &EntityState, ps: &PlayerState) -> Q3Result<bool> {
-    if ent.modelindex < 1 || ent.modelindex as usize >= BG_NUM_ITEMS {
+    if ent.modelindex < 1 || ent.modelindex as usize >= crate::items::num_items() {
         return Err(ComError::drop("BG_CanItemBeGrabbed: index out of range"));
     }
-    let item = &BG_ITEMLIST[ent.modelindex as usize];
+    let item = &crate::items::item_list()[ent.modelindex as usize];
 
     Ok(match item.gi_type {
         IT_WEAPON => true, // weapons are always picked up

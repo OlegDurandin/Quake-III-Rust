@@ -827,7 +827,7 @@ impl Cg {
         if ps.stats[STAT_HEALTH] > 0
             && self.cg.item_pickup > 0
             && let Some(color) = self.fade_color(self.cg.item_pickup_time, 3000)
-            && let Some(item) = BG_ITEMLIST.get(self.cg.item_pickup as usize)
+            && let Some(item) = q3_bg::item_list().get(self.cg.item_pickup as usize)
         {
             let i = self.cg.item_pickup as usize;
             self.register_item_visuals(imp, i)?;
@@ -1403,7 +1403,7 @@ impl Cg {
         let ps = self.snap().ps;
         if ps.stats[STAT_HOLDABLE_ITEM] > 0 {
             let i = ps.stats[STAT_HOLDABLE_ITEM] as usize;
-            if i < BG_NUM_ITEMS {
+            if i < q3_bg::num_items() {
                 self.register_item_visuals(imp, i)?;
                 self.draw_pic(imp, 592., 216., 48., 48., self.cg_items[i].icon);
             }

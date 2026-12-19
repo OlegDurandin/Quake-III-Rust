@@ -2,7 +2,7 @@
 //! `code/game/g_spawn.c`).
 
 use q3_bg::{
-    BG_ITEMLIST, CS_GAME_VERSION, CS_LEVEL_START_TIME, CS_MESSAGE, CS_MOTD, CS_MUSIC, CS_WARMUP, GAME_VERSION,
+    CS_GAME_VERSION, CS_LEVEL_START_TIME, CS_MESSAGE, CS_MOTD, CS_MUSIC, CS_WARMUP, GAME_VERSION,
     ET_MOVER, GT_FFA, GT_MAX_GAME_TYPE, GT_SINGLE_PLAYER, GT_TEAM,
 };
 use q3_shared::{ENTITYNUM_NONE, ENTITYNUM_WORLD};
@@ -144,7 +144,7 @@ pub fn g_call_spawn(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Res
     }
 
     // check item spawn functions
-    for item in BG_ITEMLIST[1..].iter().take_while(|it| it.classname.is_some()) {
+    for item in q3_bg::item_list()[1..].iter().take_while(|it| it.classname.is_some()) {
         if item.classname == Some(g.ents[ent].classname.as_str()) {
             crate::items::g_spawn_item(g, imp, ent, item)?;
             return Ok(true);

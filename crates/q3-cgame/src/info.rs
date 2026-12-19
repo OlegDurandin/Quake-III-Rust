@@ -15,7 +15,7 @@ impl Cg {
 
     /// `CG_LoadingItem`.
     pub fn loading_item(&mut self, imp: &mut dyn CgameImport, item_num: usize) -> Q3Result<()> {
-        if let Some(item) = q3_bg::BG_ITEMLIST.get(item_num) {
+        if let Some(item) = q3_bg::item_list().get(item_num) {
             if self.draw.loading_item_icons.len() < 26
                 && let Some(icon) = item.icon
             {

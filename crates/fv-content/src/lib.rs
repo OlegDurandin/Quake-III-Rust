@@ -43,8 +43,8 @@ bind 1 \"weapon 1\"
 bind 2 \"weapon 2\"
 bind 3 \"weapon 3\"
 bind 4 \"weapon 4\"
-bind 5 \"weapon 5\"
-bind 6 \"weapon 6\"
+bind 5 \"weapon 6\"
+bind 6 \"weapon 7\"
 bind t \"messagemode\"
 bind F12 \"screenshot\"
 seta cl_run 1
@@ -206,11 +206,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_cfg_binds_the_six_weapons_and_no_more() {
-        for n in 1..=6 {
-            assert!(DEFAULT_CFG.contains(&format!("bind {n} \"weapon {n}\"")));
+    fn default_cfg_binds_the_six_weapons_to_keys_1_to_6() {
+        // the weapon numbers of q3_bg::fv_items::FV_WEAPONS
+        for (key, wp) in [(1, 1), (2, 2), (3, 3), (4, 4), (5, 6), (6, 7)] {
+            assert!(DEFAULT_CFG.contains(&format!("bind {key} \"weapon {wp}\"")), "key {key}");
         }
-        assert!(!DEFAULT_CFG.contains("weapon 7"));
+        assert!(!DEFAULT_CFG.contains("weapon 5") && !DEFAULT_CFG.contains("weapon 8"));
     }
 
     #[test]

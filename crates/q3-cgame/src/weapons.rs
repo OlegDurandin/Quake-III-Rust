@@ -267,7 +267,7 @@ impl Cg {
         let icon = item.icon.unwrap_or_default();
         info.weapon_icon = imp.r_register_shader(icon)?;
         info.ammo_icon = imp.r_register_shader(icon)?;
-        if let Some(model) = BG_ITEMLIST.iter().find(|it| it.gi_type == IT_AMMO && it.gi_tag == weapon_num).and_then(|it| it.world_model[0]) {
+        if let Some(model) = q3_bg::item_list().iter().find(|it| it.gi_type == IT_AMMO && it.gi_tag == weapon_num).and_then(|it| it.world_model[0]) {
             info.ammo_model = imp.r_register_model(model)?;
         }
         let base = path.split('.').next().unwrap_or(path);
@@ -382,7 +382,7 @@ impl Cg {
         imp: &mut dyn CgameImport,
         item_num: usize,
     ) -> Q3Result<()> {
-        let item = q3_bg::BG_ITEMLIST[..q3_bg::BG_NUM_ITEMS]
+        let item = q3_bg::item_list()[..q3_bg::num_items()]
             .get(item_num)
             .ok_or_else(|| imp.error("CG_RegisterItemVisuals: itemNum out of range"))?;
         let info = &mut self.cg_items[item_num];

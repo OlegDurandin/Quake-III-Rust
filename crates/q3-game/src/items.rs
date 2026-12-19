@@ -631,7 +631,7 @@ pub fn register_item(g: &mut Game, imp: &mut dyn GameImport, item: Option<&'stat
 /// the client will know which ones to precache.
 pub fn save_registered_items(g: &mut Game, imp: &mut dyn GameImport) {
     let mut count = 0;
-    let list: String = g.items.item_registered[..BG_NUM_ITEMS]
+    let list: String = g.items.item_registered[..q3_bg::num_items()]
         .iter()
         .map(|&used| {
             if used {

@@ -12,7 +12,7 @@
 //! The C module keeps `pm` and `pml` in globals; here they live in a
 //! private context struct for the duration of one [`pmove`] call.
 
-use crate::items::{BG_ITEMLIST, GItem};
+use crate::items::GItem;
 use crate::misc::bg_add_predictable_event_to_playerstate;
 use crate::*;
 use q3_shared::math::{PITCH, Vec3, angle_vectors, short_to_angle};
@@ -157,7 +157,7 @@ pub(crate) fn pm_clip_velocity(input: Vec3, normal: Vec3, overbounce: f32) -> Ve
 
 /// `bg_itemlist[i]` with an unchecked C index made safe.
 fn item(i: i32) -> &'static GItem {
-    usize::try_from(i).ok().and_then(|i| BG_ITEMLIST.get(i)).unwrap_or(&GItem::NULL)
+    usize::try_from(i).ok().and_then(|i| crate::items::item_list().get(i)).unwrap_or(&GItem::NULL)
 }
 
 pub(crate) fn c_pmove() -> i32 {

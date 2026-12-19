@@ -73,7 +73,7 @@ impl Cg {
             0
         };
         if s.number == self.snap().ps.client_num {
-            let item = BG_ITEMLIST
+            let item = q3_bg::item_list()
                 .iter()
                 .find(|it| it.gi_type == IT_HOLDABLE && it.gi_tag == number)
                 .and_then(|it| it.pickup_name);
@@ -96,7 +96,7 @@ impl Cg {
 
     /// `CG_ItemPickup`.
     fn item_pickup(&mut self, number: usize) {
-        let item = &q3_bg::BG_ITEMLIST[number];
+        let item = &q3_bg::item_list()[number];
         self.cg.item_pickup = number as i32;
         self.cg.item_pickup_time = self.cg.time;
         self.cg.item_pickup_blend_time = self.cg.time;
@@ -141,10 +141,10 @@ impl Cg {
             }
             EV_ITEM_PICKUP | EV_GLOBAL_ITEM_PICKUP => {
                 let index = s.event_parm as usize;
-                if !(1..BG_NUM_ITEMS).contains(&index) {
+                if !(1..q3_bg::num_items()).contains(&index) {
                     return Ok(());
                 }
-                let item = &BG_ITEMLIST[index];
+                let item = &q3_bg::item_list()[index];
                 let sound =
                     if event == EV_ITEM_PICKUP && matches!(item.gi_type, IT_POWERUP | IT_TEAM) {
                         media.n_health_sound
