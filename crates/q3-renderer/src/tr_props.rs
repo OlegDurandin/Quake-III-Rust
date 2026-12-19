@@ -31,9 +31,9 @@ pub struct PropDef {
     pub scale: f32,
 }
 
-/// Every `misc_prop` of an entity string, in order. Entities without a
-/// model are skipped.
-pub fn parse_props(entities: &str) -> Vec<PropDef> {
+/// The entities of an entity string: each one's key/value pairs, in
+/// order (brush models' brushes are not in the BSP's string).
+pub fn parse_entities(entities: &str) -> Vec<Vec<(String, String)>> {
     let mut out = Vec::new();
     let mut p = Parser::new("entities", entities);
     loop {
@@ -53,18 +53,36 @@ pub fn parse_props(entities: &str) -> Vec<PropDef> {
             let v = p.parse_ext(false);
             keys.push((k.to_owned(), v.to_owned()));
         }
-        let get = |name: &str| keys.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
+        out.push(keys);
+    }
+    out
+}
+
+/// The value of `key` (any case) among an entity's pairs.
+pub fn entity_value<'a>(keys: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    keys.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())
+}
+
+/// Three numbers of a key such as `origin` (missing ones 0).
+pub fn entity_vec3(v: Option<&str>) -> [f32; 3] {
+    let mut r = [0f32; 3];
+    for (o, s) in r.iter_mut().zip(v.unwrap_or("").split_whitespace()) {
+        *o = s.parse().unwrap_or(0.0);
+    }
+    r
+}
+
+/// Every `misc_prop` of an entity string, in order. Entities without a
+/// model are skipped.
+pub fn parse_props(entities: &str) -> Vec<PropDef> {
+    let mut out = Vec::new();
+    for keys in parse_entities(entities) {
+        let get = |name: &str| entity_value(&keys, name);
         if !get("classname").is_some_and(|c| c.eq_ignore_ascii_case("misc_prop")) {
             continue;
         }
         let Some(model) = get("model").filter(|m| !m.is_empty()) else { continue };
-        let vec3 = |v: Option<&str>| {
-            let mut r = [0f32; 3];
-            for (o, s) in r.iter_mut().zip(v.unwrap_or("").split_whitespace()) {
-                *o = s.parse().unwrap_or(0.0);
-            }
-            r
-        };
+        let vec3 = entity_vec3;
         let mut angles = vec3(get("angles"));
         if get("angles").is_none() {
             angles[1] = get("angle").and_then(|a| a.parse().ok()).unwrap_or(0.0);

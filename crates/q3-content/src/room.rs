@@ -166,6 +166,10 @@ pub fn map_text() -> String {
     for (x, y) in [(512.0, 200.0), (512.0, 570.0)] {
         entity(&mut out, &[("classname", s("light")), ("origin", format!("{x} {y} 140")), ("light", s("200")), ("_color", s("0.7 0.8 1"))]);
     }
+    // GPU particles: dust in the sunbeam under the skylight, sparks
+    // falling from a broken fitting over the stage
+    entity(&mut out, &[("classname", s("fx_particles")), ("kind", s("dust")), ("origin", s("560 384 150")), ("radius", s("130")), ("count", s("600"))]);
+    entity(&mut out, &[("classname", s("fx_particles")), ("kind", s("sparks")), ("origin", s("930 220 316")), ("count", s("120")), ("period", s("2.5"))]);
     // crates in the south-west corner, barrels in the north-east
     let prop = |out: &mut String, model: &str, o: [f32; 3], yaw: f32| {
         entity(out, &[("classname", s("misc_prop")), ("model", format!("models/refroom/{model}.glb")), ("origin", format!("{} {} {}", o[0], o[1], o[2])), ("angle", format!("{yaw}"))]);

@@ -28,6 +28,7 @@ pub mod ao;
 pub mod fog;
 pub mod gi;
 pub mod gloss;
+pub mod particles;
 pub mod pbr;
 pub mod shadows;
 pub mod tonemap;
@@ -47,6 +48,7 @@ use q3_renderer_wgpu::pipelines::{SPECULAR_STUB, ShaderPatch};
 use q3_renderer_wgpu::{WgpuBackend, WgpuTessSink};
 use fog::{FogScatter, FogSettings};
 use gi::{GiMode, GiSettings, GiStage, WorldMesh};
+use particles::{Emitter, ParticleSettings, Particles};
 use q3_renderer_wgpu::view_stage::{ViewFrame, ViewStage};
 use tonemap::{Operator, ToneFactory, ToneSettings};
 
@@ -62,6 +64,9 @@ pub fn create(window: Box<dyn SurfaceWindow>) -> TrRenderer {
         fog: Rc::new(Cell::new(FogSettings::default())),
         gi: Rc::new(Cell::new(GiSettings::default())),
         world: Rc::new(RefCell::new(None)),
+        particles: Rc::new(Cell::new(ParticleSettings::default())),
+        emitters: Rc::new(RefCell::new(Rc::new(Vec::new()))),
+        world_name: None,
         cvars: None,
     };
     TrRenderer::with_backend(Box::new(backend), Box::new(NextTessSink { base: WgpuTessSink::new(frame) }))
@@ -80,6 +85,12 @@ pub struct NextBackend {
     /// with its pass.
     gi: Rc<Cell<GiSettings>>,
     world: Rc<RefCell<Option<Rc<WorldMesh>>>>,
+    /// The particles' settings and the world's emitters, shared with
+    /// their pass (stage 4).
+    particles: Rc<Cell<ParticleSettings>>,
+    emitters: Rc<RefCell<Rc<Vec<Emitter>>>>,
+    /// The world the emitters were read from.
+    world_name: Option<String>,
     /// The renderer's own cvars, registered by `init`.
     cvars: Option<NextCvars>,
 }
@@ -101,6 +112,8 @@ struct NextCvars {
     /// clear air's density.
     fog_scatter: CvarRef,
     fog_haze: CvarRef,
+    /// `r_particles`: the GPU particles of the map's `fx_particles`.
+    particles: CvarRef,
 }
 
 /// `r_pbr` (archived, latched: the lit pipelines are made in `R_Init`):
@@ -152,10 +165,15 @@ impl NextBackend {
     /// Takes the world's triangles for the GI when the map changes (only
     /// while `r_gi` is on).
     fn update_world(&mut self, tr: &TrRenderer) {
+        let name = tr.tr.world.as_ref().map(|w| w.name.as_str());
+        if name != self.world_name.as_deref() {
+            self.world_name = name.map(str::to_owned);
+            let e = tr.tr.world.as_ref().map(|w| particles::parse_emitters(&w.entity_string)).unwrap_or_default();
+            *self.emitters.borrow_mut() = Rc::new(e);
+        }
         if self.gi.get().mode == GiMode::Off {
             return;
         }
-        let name = tr.tr.world.as_ref().map(|w| w.name.as_str());
         let current = self.world.borrow().as_ref().map(|m| m.name.clone());
         if name != current.as_deref() {
             *self.world.borrow_mut() = gi::world_mesh(tr).map(Rc::new);
@@ -174,6 +192,7 @@ impl NextBackend {
             let finite = |v: f32, max: f32| if v.is_finite() { v.clamp(0.0, max) } else { 0.0 };
             self.fog.set(FogSettings { strength: finite(c.fog_scatter.value(), 16.0), haze: finite(c.fog_haze.value(), 0.1) });
             self.gi.set(GiSettings { mode: GiMode::from_cvar(c.gi.integer()), strength: finite(c.gi_strength.value(), 16.0) });
+            self.particles.set(ParticleSettings { enabled: c.particles.integer() != 0 });
         }
     }
 }
@@ -188,15 +207,20 @@ impl Backend for NextBackend {
             fog_haze: com.cvars.get("r_fogHaze", "0.0005", flags::ARCHIVE),
             gi: com.cvars.get("r_gi", "1", flags::ARCHIVE),
             gi_strength: com.cvars.get("r_giStrength", "1", flags::ARCHIVE),
+            particles: com.cvars.get("r_particles", "1", flags::ARCHIVE),
         });
         self.read_cvars();
         self.base.set_shader_patches(shader_patches(com));
         self.base.request_features(gi::FEATURES);
-        let stages: Vec<Box<dyn ViewStage>> = vec![Box::new(GiStage::new(self.gi.clone(), self.world.clone())), Box::new(FogScatter::new(self.fog.clone()))];
+        let stages: Vec<Box<dyn ViewStage>> = vec![
+            Box::new(GiStage::new(self.gi.clone(), self.world.clone())),
+            Box::new(FogScatter::new(self.fog.clone())),
+            Box::new(Particles::new(self.particles.clone(), self.emitters.clone())),
+        ];
         self.base.set_view_stage(Some(Box::new(Stages(stages))));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI, GPU particles; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn wants_material_maps(&self) -> bool {
