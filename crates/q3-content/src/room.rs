@@ -170,6 +170,12 @@ pub fn map_text() -> String {
     // falling from a broken fitting over the stage
     entity(&mut out, &[("classname", s("fx_particles")), ("kind", s("dust")), ("origin", s("560 384 150")), ("radius", s("130")), ("count", s("600"))]);
     entity(&mut out, &[("classname", s("fx_particles")), ("kind", s("sparks")), ("origin", s("930 220 316")), ("count", s("120")), ("period", s("2.5"))]);
+    // decals: warning stripes before the stage's step, a scorch mark by
+    // the barrels, grime on the floor and the wall by the crates
+    entity(&mut out, &[("classname", s("fx_decal")), ("kind", s("stripes")), ("origin", s("840 384 0")), ("size", s("40 256 24"))]);
+    entity(&mut out, &[("classname", s("fx_decal")), ("kind", s("scorch")), ("origin", s("660 620 0")), ("size", s("120 120 24")), ("angle", s("20"))]);
+    entity(&mut out, &[("classname", s("fx_decal")), ("kind", s("grime")), ("origin", s("120 120 0")), ("size", s("200 200 24"))]);
+    entity(&mut out, &[("classname", s("fx_decal")), ("kind", s("grime")), ("origin", s("0 180 40")), ("size", s("160 96 24")), ("angles", s("-90 0 0")), ("strength", s("0.8"))]);
     // crates in the south-west corner, barrels in the north-east
     let prop = |out: &mut String, model: &str, o: [f32; 3], yaw: f32| {
         entity(out, &[("classname", s("misc_prop")), ("model", format!("models/refroom/{model}.glb")), ("origin", format!("{} {} {}", o[0], o[1], o[2])), ("angle", format!("{yaw}"))]);

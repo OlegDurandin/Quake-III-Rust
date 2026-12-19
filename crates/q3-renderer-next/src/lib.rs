@@ -25,6 +25,7 @@
 //!    (`r_ssrGloss`).
 
 pub mod ao;
+pub mod decals;
 pub mod fog;
 pub mod gi;
 pub mod gloss;
@@ -48,6 +49,7 @@ use q3_renderer_wgpu::pipelines::{SPECULAR_STUB, ShaderPatch};
 use q3_renderer_wgpu::{WgpuBackend, WgpuTessSink};
 use fog::{FogScatter, FogSettings};
 use gi::{GiMode, GiSettings, GiStage, WorldMesh};
+use decals::{Decal, DecalSettings, Decals};
 use particles::{Emitter, ParticleSettings, Particles};
 use q3_renderer_wgpu::view_stage::{ViewFrame, ViewStage};
 use tonemap::{Operator, ToneFactory, ToneSettings};
@@ -66,6 +68,8 @@ pub fn create(window: Box<dyn SurfaceWindow>) -> TrRenderer {
         world: Rc::new(RefCell::new(None)),
         particles: Rc::new(Cell::new(ParticleSettings::default())),
         emitters: Rc::new(RefCell::new(Rc::new(Vec::new()))),
+        decal_settings: Rc::new(Cell::new(DecalSettings::default())),
+        decals: Rc::new(RefCell::new(Rc::new(Vec::new()))),
         world_name: None,
         cvars: None,
     };
@@ -89,7 +93,10 @@ pub struct NextBackend {
     /// their pass (stage 4).
     particles: Rc<Cell<ParticleSettings>>,
     emitters: Rc<RefCell<Rc<Vec<Emitter>>>>,
-    /// The world the emitters were read from.
+    /// The decals' settings and the world's decals (stage 4).
+    decal_settings: Rc<Cell<DecalSettings>>,
+    decals: Rc<RefCell<Rc<Vec<Decal>>>>,
+    /// The world the emitters and decals were read from.
     world_name: Option<String>,
     /// The renderer's own cvars, registered by `init`.
     cvars: Option<NextCvars>,
@@ -114,6 +121,8 @@ struct NextCvars {
     fog_haze: CvarRef,
     /// `r_particles`: the GPU particles of the map's `fx_particles`.
     particles: CvarRef,
+    /// `r_decals`: the projected decals of the map's `fx_decal`.
+    decals: CvarRef,
 }
 
 /// `r_pbr` (archived, latched: the lit pipelines are made in `R_Init`):
@@ -170,6 +179,8 @@ impl NextBackend {
             self.world_name = name.map(str::to_owned);
             let e = tr.tr.world.as_ref().map(|w| particles::parse_emitters(&w.entity_string)).unwrap_or_default();
             *self.emitters.borrow_mut() = Rc::new(e);
+            let d = tr.tr.world.as_ref().map(|w| decals::parse_decals(&w.entity_string)).unwrap_or_default();
+            *self.decals.borrow_mut() = Rc::new(d);
         }
         if self.gi.get().mode == GiMode::Off {
             return;
@@ -193,6 +204,7 @@ impl NextBackend {
             self.fog.set(FogSettings { strength: finite(c.fog_scatter.value(), 16.0), haze: finite(c.fog_haze.value(), 0.1) });
             self.gi.set(GiSettings { mode: GiMode::from_cvar(c.gi.integer()), strength: finite(c.gi_strength.value(), 16.0) });
             self.particles.set(ParticleSettings { enabled: c.particles.integer() != 0 });
+            self.decal_settings.set(DecalSettings { enabled: c.decals.integer() != 0 });
         }
     }
 }
@@ -208,11 +220,13 @@ impl Backend for NextBackend {
             gi: com.cvars.get("r_gi", "1", flags::ARCHIVE),
             gi_strength: com.cvars.get("r_giStrength", "1", flags::ARCHIVE),
             particles: com.cvars.get("r_particles", "1", flags::ARCHIVE),
+            decals: com.cvars.get("r_decals", "1", flags::ARCHIVE),
         });
         self.read_cvars();
         self.base.set_shader_patches(shader_patches(com));
         self.base.request_features(gi::FEATURES);
         let stages: Vec<Box<dyn ViewStage>> = vec![
+            Box::new(Decals::new(self.decal_settings.clone(), self.decals.clone())),
             Box::new(GiStage::new(self.gi.clone(), self.world.clone())),
             Box::new(FogScatter::new(self.fog.clone())),
             Box::new(Particles::new(self.particles.clone(), self.emitters.clone())),
@@ -220,7 +234,7 @@ impl Backend for NextBackend {
         self.base.set_view_stage(Some(Box::new(Stages(stages))));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI, GPU particles; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI, GPU particles, decals; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn wants_material_maps(&self) -> bool {
