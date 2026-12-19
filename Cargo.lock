@@ -1707,6 +1707,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "q3-content"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "q3-gltf",
+ "q3-map",
+]
+
+[[package]]
 name = "q3-game"
 version = "0.1.0"
 dependencies = [

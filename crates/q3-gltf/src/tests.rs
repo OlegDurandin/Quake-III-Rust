@@ -142,3 +142,14 @@ fn node_transforms_apply() {
     // the normal still faces up
     assert!((p.normals[0][2] - 1.0).abs() < 1e-6);
 }
+
+#[test]
+fn primitives_keep_the_file_order() {
+    let a = Primitive { material: None, ..quad() };
+    let mut b = a.clone();
+    b.positions.iter_mut().for_each(|p| p[2] = 32.0);
+    let file = glb("t", &[a, b], &[], &[]);
+    let m = load(&file, &mut |_| None, 1.0).unwrap();
+    assert!(m.primitives[0].positions[0][2].abs() < 1e-4);
+    assert!((m.primitives[1].positions[0][2] - 32.0).abs() < 1e-3);
+}

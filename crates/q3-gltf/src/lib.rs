@@ -191,7 +191,8 @@ pub fn load(bytes: &[u8], read: &mut dyn FnMut(&str) -> Option<Vec<u8>>, scale: 
             document.nodes().filter(|n| !children.contains(&n.index())).collect()
         }
     };
-    let mut stack: Vec<(gltf::Node, [[f32; 4]; 4])> = roots.into_iter().map(|n| (n, IDENTITY)).collect();
+    // depth first, in the file's order (the stack pops the last pushed)
+    let mut stack: Vec<(gltf::Node, [[f32; 4]; 4])> = roots.into_iter().rev().map(|n| (n, IDENTITY)).collect();
     let mut seen = 0usize;
     while let Some((node, parent)) = stack.pop() {
         // a node graph with a cycle is invalid glTF: stop rather than loop
@@ -208,7 +209,7 @@ pub fn load(bytes: &[u8], read: &mut dyn FnMut(&str) -> Option<Vec<u8>>, scale: 
                 model.primitives.push(primitive(&p, &buffers, m, scale * UNITS_PER_METRE)?);
             }
         }
-        stack.extend(node.children().map(|c| (c, m)));
+        stack.extend(node.children().collect::<Vec<_>>().into_iter().rev().map(|c| (c, m)));
     }
     Ok(model)
 }

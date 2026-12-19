@@ -1,0 +1,55 @@
+**English** · [Русский](ASSETS.ru.md)
+
+# Assets
+
+Every image, model, map and sound of the new content, with its source and
+licence. The rule: no Quake III asset or trademark goes into our content;
+each one is either original or CC0, and is listed here before it is
+committed or built.
+
+## Where the content comes from
+
+So far all of it is **original, made in code**: the functions below
+compute every texel and vertex, and nothing is copied from an image,
+model or map. The crate is [`q3-content`](crates/q3-content).
+`cargo run --release -p q3-content --bin refroom -- target/refroom` writes
+the files under `target/refroom/quake3/baseq3/`. The generated files are
+not checked in; the code is the source. Like the rest of the repository,
+the code and its output are under GPL-2.0-or-later.
+
+| Files | Made by | Licence |
+|---|---|---|
+| `textures/refroom/concrete.tga`, `_n.png`, `_orm.png` | `materials::concrete`: value-noise blotches, grain and pits | original, GPL-2.0-or-later |
+| `textures/refroom/plaster.*` | `materials::plaster`: noise clouds, trowelled relief | original, GPL-2.0-or-later |
+| `textures/refroom/tiles.*` | `materials::tiles`: 4 x 4 glazed tiles, recessed grout | original, GPL-2.0-or-later |
+| `textures/refroom/metal_panel.*` | `materials::metal_panel`: brushed steel, seams, rivets | original, GPL-2.0-or-later |
+| `textures/refroom/wood.*` | `materials::wood`: planks, grain, gaps | original, GPL-2.0-or-later |
+| `textures/refroom/painted_metal.*` | `materials::painted_metal`: worn red paint, ribs | original, GPL-2.0-or-later |
+| `env/refroom/sky_*.tga` | `room::sky_images`: a sky gradient | original, GPL-2.0-or-later |
+| `models/refroom/crate.glb` | `props::crate_box` (wood maps embedded) | original, GPL-2.0-or-later |
+| `models/refroom/barrel.glb` | `props::barrel`: a lathe profile (painted metal) | original, GPL-2.0-or-later |
+| `models/refroom/lamp.glb` | `props::lamp`: shade, cord, bulb (`materials::enamel`) | original, GPL-2.0-or-later |
+| `models/refroom/sphere_d0..4.glb`, `sphere_m0..4.glb` | `props::sphere`: material spheres (factors only) | original, GPL-2.0-or-later |
+| `scripts/refroom.shader` | `room::shader_text`: the sky and the lamp bulb | original, GPL-2.0-or-later |
+| `maps/refroom.map`, `.bsp` | `room::map_text`, compiled by the Rust q3map (BSP, vis, light) | original, GPL-2.0-or-later |
+
+## Tools the content goes through
+
+These are code libraries, not assets: the `gltf` crate (MIT or Apache-2.0)
+reads glTF, and the `png` crate (MIT or Apache-2.0) reads and writes PNG.
+
+## Not ours yet
+
+The reference room is played on top of the retail `baseq3`, which still
+supplies the game's own files: player models, weapons, items, the HUD,
+sounds and menus. Those are not part of the room and are not
+redistributed. Stage 5 replaces them with an original game.
+
+## Adding an asset
+
+1. Make it, or take it only from a CC0 source (for example Poly Haven,
+   ambientCG or Kenney).
+2. Add a row above: the files, the source URL or the generating function,
+   the author and the licence.
+3. Keep third-party CC0 files under `assets/<source>/` with the licence
+   text next to them.

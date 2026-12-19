@@ -82,8 +82,9 @@ impl TrRenderer {
         let mut lo = [f32::MAX; 3];
         let mut hi = [f32::MIN; 3];
         let mut radius = 0f32;
-        let max_verts = SHADER_MAX_VERTEXES.min(MD3_MAX_VERTS);
-        let max_tris = (SHADER_MAX_INDEXES / 3).min(MD3_MAX_TRIANGLES);
+        // RB_CHECKOVERFLOW fails at the maximum itself, so one under it
+        let max_verts = (SHADER_MAX_VERTEXES - 1).min(MD3_MAX_VERTS);
+        let max_tris = ((SHADER_MAX_INDEXES - 1) / 3).min(MD3_MAX_TRIANGLES);
         let limit = i16::MAX as f32 * MD3_XYZ_SCALE as f32;
         let mut clamped = false;
         'prims: for p in &model.primitives {
