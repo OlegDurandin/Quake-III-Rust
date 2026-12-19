@@ -56,7 +56,7 @@ pub fn create_renderer(cvars: &mut Cvars, shared: SharedWindow, config: Option<&
         // as a command-line +set would
         cvars.set("cl_renderer", &r);
     }
-    let renderer = cvars.get("cl_renderer", "wgpu", flags::ARCHIVE | flags::LATCH).string().clone();
+    let renderer = cvars.get("cl_renderer", "next", flags::ARCHIVE | flags::LATCH).string().clone();
     if renderer.eq_ignore_ascii_case("gl") {
         com_printf!("cl_renderer: gl\n");
         return (Box::new(q3_renderer::TrRenderer::new(Box::new(PlatformWindow::new(shared)))), None);
