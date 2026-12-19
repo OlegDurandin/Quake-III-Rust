@@ -118,6 +118,34 @@ pub fn lit_shadow_wgsl() -> String {
     LIT_WGSL.replace(DLIGHT_SHADOW_STUB, DLIGHT_SHADOW_WGSL)
 }
 
+/// The `specular` function of lit.wgsl (normalised Blinn-Phong, see
+/// [`crate::lighting::specular`]), which another back end may replace
+/// ([`PipelineCache::with_specular`]): `fn specular(n: vec3<f32>, l:
+/// vec3<f32>, v: vec3<f32>, lum: f32) -> f32`, the highlight of light `l`
+/// seen from `v` on normal `n` (unit vectors) for a texel of luminance
+/// `lum`, times N·L; it may use the override constant `SPECULAR_SCALE`.
+pub const SPECULAR_STUB: &str = r#"// lighting::specular: normalised Blinn-Phong, gloss from the luminance.
+fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 {
+    let n_l = dot(n, l);
+    let h = normalize(l + v + vec3<f32>(0.0, 0.0, 1e-6));
+    let g = clamp(lum, 0.0, 1.0);
+    let s = 8.0 + 40.0 * g;
+    let gloss = SPECULAR_SCALE * g;
+    return select(0.0, gloss * (s + 8.0) / 25.132741 * pow(max(dot(n, h), 0.0), s) * n_l, n_l > 0.0);
+}
+
+"#;
+
+/// lit.wgsl, with the dlight shadow lookup if `shadow`, and `specular` in
+/// place of [`SPECULAR_STUB`] if given.
+pub fn lit_source(shadow: bool, specular: Option<&str>) -> String {
+    let src = if shadow { lit_shadow_wgsl() } else { LIT_WGSL.to_owned() };
+    match specular {
+        Some(f) => src.replace(SPECULAR_STUB, f),
+        None => src,
+    }
+}
+
 /// The `GLS_*` bits that select pipeline state; [`PipelineKey::new`]
 /// masks the rest away.
 pub const PIPELINE_STATE_BITS: u32 = GLS_SRCBLEND_BITS
@@ -626,13 +654,21 @@ pub struct PipelineCache {
 
 impl PipelineCache {
     pub fn new(device: &wgpu::Device, polygon_offset: PolygonOffset) -> PipelineCache {
+        PipelineCache::with_specular(device, polygon_offset, None)
+    }
+
+    /// [`PipelineCache::new`] with `specular` in place of the lit passes'
+    /// Blinn-Phong ([`SPECULAR_STUB`]): how `q3-renderer-next` puts in its
+    /// own BRDF.
+    pub fn with_specular(device: &wgpu::Device, polygon_offset: PolygonOffset, specular: Option<&str>) -> PipelineCache {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("q3 stage"),
             source: wgpu::ShaderSource::Wgsl(STAGE_WGSL.into()),
         });
-        let lit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit"), source: wgpu::ShaderSource::Wgsl(LIT_WGSL.into()) });
-        let lit_shadow_module =
-            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit dlight shadow"), source: wgpu::ShaderSource::Wgsl(lit_shadow_wgsl().into()) });
+        let lit_module =
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit"), source: wgpu::ShaderSource::Wgsl(lit_source(false, specular).into()) });
+        let lit_shadow_module = device
+            .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit dlight shadow"), source: wgpu::ShaderSource::Wgsl(lit_source(true, specular).into()) });
         let shadow_module =
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 sun shadow"), source: wgpu::ShaderSource::Wgsl(SHADOW_WGSL.into()) });
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1049,6 +1085,18 @@ impl SamplerCache {
 
 #[cfg(test)]
 mod tests {
+    /// The replaceable `specular` is lit.wgsl's text, so a replacement
+    /// lands (once, in both lit modules).
+    #[test]
+    fn specular_stub_is_in_lit_wgsl() {
+        assert_eq!(LIT_WGSL.matches(SPECULAR_STUB).count(), 1);
+        for shadow in [false, true] {
+            let src = lit_source(shadow, Some("fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 { return 0.0; }\n"));
+            assert!(!src.contains(SPECULAR_STUB) && src.contains("{ return 0.0; }"));
+        }
+        assert_eq!(lit_source(true, None), lit_shadow_wgsl());
+    }
+
     use super::*;
     use q3_renderer::qgl;
 

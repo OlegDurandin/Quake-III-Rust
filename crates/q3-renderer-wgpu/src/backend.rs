@@ -217,6 +217,9 @@ pub struct WgpuBackend {
     /// Replaces the present pass of both post chains (our extension point
     /// for `q3-renderer-next`; `None` in the wgpu renderer).
     present_stage: Option<Rc<dyn PresentStageFactory>>,
+    /// The lit passes' `specular` function in place of Blinn-Phong
+    /// ([`crate::pipelines::SPECULAR_STUB`]), from another back end.
+    lit_specular: Option<String>,
 }
 
 impl WgpuBackend {
@@ -244,6 +247,7 @@ impl WgpuBackend {
             surface_retry: None,
             headroom: (1.0, None),
             present_stage: None,
+            lit_specular: None,
         }
     }
 
@@ -254,6 +258,14 @@ impl WgpuBackend {
     pub fn set_present_stage(&mut self, factory: Rc<dyn PresentStageFactory>) {
         self.present_stage = Some(factory);
         self.install_present_stage();
+    }
+
+    /// Replaces the lit passes' Blinn-Phong with `specular`
+    /// ([`crate::pipelines::SPECULAR_STUB`] says what it must be), or puts
+    /// it back with `None`. Takes effect when the pipelines are next made
+    /// (`R_Init`, `vid_restart`): call it before `init`.
+    pub fn set_lit_specular(&mut self, specular: Option<String>) {
+        self.lit_specular = specular;
     }
 
     /// Puts the factory's stages into the post chains, if both exist.
@@ -1353,7 +1365,7 @@ impl Backend for WgpuBackend {
         // our extension: the modern lighting's cvars (latched ones apply here)
         crate::lighting::register(&mut com.cvars);
         let offset = PolygonOffset { factor: tr.cvars.r_offset_factor.value(), units: tr.cvars.r_offset_units.value() };
-        self.pipelines = Some(PipelineCache::new(&gpu.device, offset));
+        self.pipelines = Some(PipelineCache::with_specular(&gpu.device, offset, self.lit_specular.as_deref()));
         self.gpu = Some(gpu);
         self.create_gfx(tr);
         Ok(())
