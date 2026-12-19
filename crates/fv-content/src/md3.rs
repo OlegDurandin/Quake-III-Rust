@@ -346,8 +346,8 @@ impl Mesh {
     /// Moves the mesh by `d`.
     pub fn translate(&mut self, d: [f32; 3]) {
         for v in &mut self.verts {
-            for k in 0..3 {
-                v.pos[k] += d[k];
+            for (p, d) in v.pos.iter_mut().zip(d) {
+                *p += d;
             }
         }
     }
