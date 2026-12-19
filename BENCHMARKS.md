@@ -217,3 +217,25 @@ The script refuses to run on battery (macOS lowers the clocks);
 not results. The stage 0 baseline in AUDIT.md 1.1 was taken without the
 warm-up run and spread from 118 to 215 FPS at `r_quality 2`; the results
 of this script are added here at each step of stage 3.
+
+### After stage 3 (2026-12-19, AC power, 3 runs)
+
+| renderer | r_quality | median fps | min | max |
+|---|---|---:|---:|---:|
+| wgpu | 0 | 813 | 802 | 842 |
+| wgpu | 1 | 778 | 759 | 784 |
+| wgpu | 2 | 261 | 260 | 264 |
+| wgpu | 3 | 169 | 167 | 170 |
+| next | 0 | 839 | 826 | 845 |
+| next | 1 | 799 | 788 | 804 |
+| next | 2 | 201 | 199 | 201 |
+| next | 3 | 139 | 138 | 139 |
+
+At levels 0 and 1 the steps of `next` cost nothing (TAA is off, and
+the passes that need it are skipped). At level 2 they cost 23% against
+`wgpu`, about 1.1 ms a frame. That is the sum of the per-step costs
+measured with each step's cvar off and on: PCSS shadows ~3%, motion
+vectors ~3%, the fog's in-scattering ~2%, GTAO ~3.5%, and the dynamic
+lights' GI ~12% (`demo four` is full of rockets and plasma; the GI runs
+only near dynamic lights). Level 3 adds glossy reflections (~2%).
+The worst cell, `next` at `r_quality 3`, is 2.3 times the 60 FPS target.
