@@ -26,6 +26,7 @@
 
 pub mod ao;
 pub mod fog;
+pub mod gi;
 pub mod gloss;
 pub mod pbr;
 pub mod shadows;
@@ -45,6 +46,8 @@ use q3_renderer_wgpu::frame::Frame;
 use q3_renderer_wgpu::pipelines::{SPECULAR_STUB, ShaderPatch};
 use q3_renderer_wgpu::{WgpuBackend, WgpuTessSink};
 use fog::{FogScatter, FogSettings};
+use gi::{GiMode, GiSettings, GiStage, WorldMesh};
+use q3_renderer_wgpu::view_stage::{ViewFrame, ViewStage};
 use tonemap::{Operator, ToneFactory, ToneSettings};
 
 /// The new renderer drawing into `window`, not yet started (the client's
@@ -53,7 +56,14 @@ use tonemap::{Operator, ToneFactory, ToneSettings};
 pub fn create(window: Box<dyn SurfaceWindow>) -> TrRenderer {
     let frame = Rc::new(RefCell::new(Frame::new(q3_renderer_wgpu::backend::initial_targets())));
     let base = WgpuBackend::new(window, frame.clone());
-    let backend = NextBackend { base, tone: Rc::new(Cell::new(ToneSettings::default())), fog: Rc::new(Cell::new(FogSettings::default())), cvars: None };
+    let backend = NextBackend {
+        base,
+        tone: Rc::new(Cell::new(ToneSettings::default())),
+        fog: Rc::new(Cell::new(FogSettings::default())),
+        gi: Rc::new(Cell::new(GiSettings::default())),
+        world: Rc::new(RefCell::new(None)),
+        cvars: None,
+    };
     TrRenderer::with_backend(Box::new(backend), Box::new(NextTessSink { base: WgpuTessSink::new(frame) }))
 }
 
@@ -66,12 +76,21 @@ pub struct NextBackend {
     tone: Rc<Cell<ToneSettings>>,
     /// The volumetric fog's settings, shared with its pass.
     fog: Rc<Cell<FogSettings>>,
+    /// The dynamic lights' GI settings and the world's triangles, shared
+    /// with its pass.
+    gi: Rc<Cell<GiSettings>>,
+    world: Rc<RefCell<Option<Rc<WorldMesh>>>>,
     /// The renderer's own cvars, registered by `init`.
     cvars: Option<NextCvars>,
 }
 
 /// The cvars of `cl_renderer next` (archived; read every frame).
 struct NextCvars {
+    /// `r_gi`: the dynamic lights' bounce: 0 off, 1 ray queries where the
+    /// device has them (default), 2 the depth-buffer march.
+    gi: CvarRef,
+    /// `r_giStrength`: its strength.
+    gi_strength: CvarRef,
     /// `r_toneMap`: 0 retail's curve, 1 neutral (default), 2 ACES.
     tone_map: CvarRef,
     /// `r_exposure`: stops of exposure before the curve.
@@ -118,7 +137,31 @@ fn shader_patches(com: &mut Common) -> Vec<ShaderPatch> {
     p
 }
 
+/// Several passes over the main view, in order.
+struct Stages(Vec<Box<dyn ViewStage>>);
+
+impl ViewStage for Stages {
+    fn apply(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: &ViewFrame) {
+        for s in &mut self.0 {
+            s.apply(device, encoder, frame);
+        }
+    }
+}
+
 impl NextBackend {
+    /// Takes the world's triangles for the GI when the map changes (only
+    /// while `r_gi` is on).
+    fn update_world(&mut self, tr: &TrRenderer) {
+        if self.gi.get().mode == GiMode::Off {
+            return;
+        }
+        let name = tr.tr.world.as_ref().map(|w| w.name.as_str());
+        let current = self.world.borrow().as_ref().map(|m| m.name.clone());
+        if name != current.as_deref() {
+            *self.world.borrow_mut() = gi::world_mesh(tr).map(Rc::new);
+        }
+    }
+
     /// The settings of this frame, from the cvars.
     fn read_cvars(&mut self) {
         if let Some(c) = &self.cvars {
@@ -130,6 +173,7 @@ impl NextBackend {
             self.base.set_motion_vectors(c.taa_motion.integer() != 0);
             let finite = |v: f32, max: f32| if v.is_finite() { v.clamp(0.0, max) } else { 0.0 };
             self.fog.set(FogSettings { strength: finite(c.fog_scatter.value(), 16.0), haze: finite(c.fog_haze.value(), 0.1) });
+            self.gi.set(GiSettings { mode: GiMode::from_cvar(c.gi.integer()), strength: finite(c.gi_strength.value(), 16.0) });
         }
     }
 }
@@ -142,13 +186,17 @@ impl Backend for NextBackend {
             taa_motion: com.cvars.get("r_taaMotion", "1", flags::ARCHIVE),
             fog_scatter: com.cvars.get("r_fogScatter", "1", flags::ARCHIVE),
             fog_haze: com.cvars.get("r_fogHaze", "0.0005", flags::ARCHIVE),
+            gi: com.cvars.get("r_gi", "1", flags::ARCHIVE),
+            gi_strength: com.cvars.get("r_giStrength", "1", flags::ARCHIVE),
         });
         self.read_cvars();
         self.base.set_shader_patches(shader_patches(com));
-        self.base.set_view_stage(Some(Box::new(FogScatter::new(self.fog.clone()))));
+        self.base.request_features(gi::FEATURES);
+        let stages: Vec<Box<dyn ViewStage>> = vec![Box::new(GiStage::new(self.gi.clone(), self.world.clone())), Box::new(FogScatter::new(self.fog.clone()))];
+        self.base.set_view_stage(Some(Box::new(Stages(stages))));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
@@ -159,6 +207,7 @@ impl Backend for NextBackend {
     }
     fn execute(&mut self, tr: &mut TrRenderer, com: &mut Common, cmds: &[RenderCommand]) -> Q3Result<()> {
         self.read_cvars();
+        self.update_world(tr);
         self.base.execute(tr, com, cmds)
     }
     fn set_present(&mut self, params: PresentParams) {

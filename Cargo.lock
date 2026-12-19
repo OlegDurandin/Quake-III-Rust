@@ -1648,6 +1648,7 @@ name = "q3-renderer-next"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "naga",
  "q3-common",
  "q3-renderer",
  "q3-renderer-wgpu",

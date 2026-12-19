@@ -12,3 +12,7 @@ q3-renderer.workspace = true
 q3-renderer-wgpu.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
+
+[dev-dependencies]
+# the GI shaders' validation test (the version wgpu uses)
+naga = { version = "30.0.2", features = ["wgsl-in"] }
