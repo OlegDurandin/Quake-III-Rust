@@ -21,10 +21,12 @@
 //! 5. Volumetric fog ([`fog`]): dynamic lights scatter in the air and in
 //!    the map's fog volumes (`r_fogScatter`, `r_fogHaze`).
 //! 6. GTAO ([`ao`]) in place of the hemisphere kernel of `r_ssao`
-//!    (`r_gtao`).
+//!    (`r_gtao`), and glossy reflections ([`gloss`]) for `r_ssr`
+//!    (`r_ssrGloss`).
 
 pub mod ao;
 pub mod fog;
+pub mod gloss;
 pub mod pbr;
 pub mod shadows;
 pub mod tonemap;
@@ -109,6 +111,10 @@ fn shader_patches(com: &mut Common) -> Vec<ShaderPatch> {
     if com.cvars.get("r_gtao", "1", flags::ARCHIVE | flags::LATCH).integer() != 0 {
         p.push(ao::patch());
     }
+    // r_ssrGloss (archived, latched): 1 (default) glossy, 0 mirror
+    if com.cvars.get("r_ssrGloss", "1", flags::ARCHIVE | flags::LATCH).integer() != 0 {
+        p.push(gloss::patch());
+    }
     p
 }
 
@@ -142,7 +148,7 @@ impl Backend for NextBackend {
         self.base.set_view_stage(Some(Box::new(FogScatter::new(self.fog.clone()))));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
