@@ -66,7 +66,7 @@ use crate::pipelines::{
     TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
 };
 use crate::post::volumetric::SunShafts;
-use crate::post::{CameraSettings, PostChain, PostSettings, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, ViewInputs, VolumetricSettings, taa};
+use crate::post::{CameraSettings, PostChain, PostSettings, PresentStageFactory, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, ViewInputs, VolumetricSettings, taa};
 use crate::volumetric::SunMap;
 use crate::reflect::{MaskDraw, ReflectMask};
 use crate::shadowmap::ShadowTarget;
@@ -214,6 +214,9 @@ pub struct WgpuBackend {
     /// `r_hdr`: the display's headroom, polled about once a second
     /// ([`Gpu::headroom`]), and when.
     headroom: (f32, Option<Instant>),
+    /// Replaces the present pass of both post chains (our extension point
+    /// for `q3-renderer-next`; `None` in the wgpu renderer).
+    present_stage: Option<Rc<dyn PresentStageFactory>>,
 }
 
 impl WgpuBackend {
@@ -240,6 +243,25 @@ impl WgpuBackend {
             screenshots: Vec::new(),
             surface_retry: None,
             headroom: (1.0, None),
+            present_stage: None,
+        }
+    }
+
+    /// Draws the present step of every frame (and of screenshots) with
+    /// stages made by `factory` in place of the built-in pass, from now and
+    /// after each restart of the device. The wgpu renderer never calls
+    /// this; `q3-renderer-next` does.
+    pub fn set_present_stage(&mut self, factory: Rc<dyn PresentStageFactory>) {
+        self.present_stage = Some(factory);
+        self.install_present_stage();
+    }
+
+    /// Puts the factory's stages into the post chains, if both exist.
+    fn install_present_stage(&mut self) {
+        let (Some(factory), Some(gpu), Some(gfx)) = (&self.present_stage, &self.gpu, &mut self.gfx) else { return };
+        for chain in [&mut gfx.post_surface, &mut gfx.post_readback] {
+            let stage = factory.create(&gpu.device, chain.output_format());
+            chain.set_present_stage(Some(stage));
         }
     }
 
@@ -312,6 +334,7 @@ impl WgpuBackend {
         });
         self.frame_start = true;
         self.depth_clear = true;
+        self.install_present_stage();
     }
 
     /// The settings read at each run of the queue: `r_textureMode`,

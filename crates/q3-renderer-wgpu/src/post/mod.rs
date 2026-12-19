@@ -233,8 +233,45 @@ impl Default for PostSettings {
     }
 }
 
+/// Where a [`PresentStage`] writes: an intermediate of the present chain
+/// (FXAA or sharpening follow) or the output.
+pub struct PresentTarget<'a> {
+    pub view: &'a wgpu::TextureView,
+    /// The view's format: [`intermediate_format`] of the output, or the
+    /// output format itself.
+    pub format: wgpu::TextureFormat,
+    /// The format is sRGB: hand it decoded values (as `finish` in
+    /// common.wgsl does), so it stores the display value.
+    pub srgb_out: bool,
+}
+
+/// A replacement for the present pass (scene to display values), our
+/// extension point for `q3-renderer-next` (DECISIONS.md, D2). Without one
+/// the chain uses its own pass, unchanged.
+pub trait PresentStage {
+    /// Draws `scene` (sampled through `sampler`, bilinear and clamped)
+    /// into `target`, covering it.
+    fn apply(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        sampler: &wgpu::Sampler,
+        scene: &wgpu::TextureView,
+        target: PresentTarget<'_>,
+        s: &PostSettings,
+    );
+}
+
+/// Makes a [`PresentStage`] for a chain whose output has `output_format`
+/// (the surface's, or the readback copy's for screenshots).
+pub trait PresentStageFactory {
+    fn create(&self, device: &wgpu::Device, output_format: wgpu::TextureFormat) -> Box<dyn PresentStage>;
+}
+
 /// The compiled passes and the targets sized for the frame.
 pub struct PostChain {
+    /// Replaces `present` when set ([`PostChain::set_present_stage`]).
+    present_stage: Option<Box<dyn PresentStage>>,
     present: present::PresentPass,
     bloom: bloom::BloomPass,
     ssao: ssao::SsaoPass,
@@ -271,6 +308,7 @@ impl PostChain {
             ..Default::default()
         });
         PostChain {
+            present_stage: None,
             present: present::PresentPass::new(device, output_format),
             bloom: bloom::BloomPass::new(device),
             ssao: ssao::SsaoPass::new(device),
@@ -286,6 +324,31 @@ impl PostChain {
             inter_size: (0, 0),
             output_format,
         }
+    }
+
+    /// Draws the present step with `stage` in place of the built-in pass
+    /// (`None`: the built-in pass again).
+    pub fn set_present_stage(&mut self, stage: Option<Box<dyn PresentStage>>) {
+        self.present_stage = stage;
+    }
+
+    /// The output format the chain was made for.
+    pub fn output_format(&self) -> wgpu::TextureFormat {
+        self.output_format
+    }
+
+    /// The present step into `dest`: the installed [`PresentStage`] or the
+    /// built-in pass.
+    fn apply_present(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::TextureView, dest: Dest, s: &PostSettings) {
+        let Some(stage) = &self.present_stage else {
+            self.present.apply(device, encoder, &self.sampler, scene, dest, s);
+            return;
+        };
+        let target = match dest {
+            Dest::Inter(view) => PresentTarget { view, format: intermediate_format(self.output_format), srgb_out: false },
+            Dest::Output(view) => PresentTarget { view, format: self.output_format, srgb_out: self.output_format.is_srgb() },
+        };
+        stage.apply(device, encoder, &self.sampler, scene, target, s);
     }
 
     /// (Re)creates the scene-sized targets for a `width` x `height` scene.
@@ -452,13 +515,14 @@ impl PostChain {
     ) {
         let sharpen = s.sharpen > 0.0;
         if !s.fxaa && !sharpen {
-            self.present.apply(device, encoder, &self.sampler, scene, Dest::Output(target), s);
+            self.apply_present(device, encoder, scene, Dest::Output(target), s);
             return;
         }
         let size = target.texture().size();
         self.resize_inter(device, (size.width.max(1), size.height.max(1)));
         let [(_, i0), (_, i1)] = self.inter.as_ref().expect("resized");
-        self.present.apply(device, encoder, &self.sampler, scene, Dest::Inter(i0), s);
+        let i0: &wgpu::TextureView = i0;
+        self.apply_present(device, encoder, scene, Dest::Inter(i0), s);
         match (s.fxaa, sharpen) {
             (true, true) => {
                 self.fxaa.apply(device, encoder, &self.sampler, i0, self.inter_size, Dest::Inter(i1), s.hdr_peak);
@@ -519,7 +583,10 @@ fn clip_viewport([x, y, w, h]: [u32; 4], size: (u32, u32)) -> Option<[u32; 4]> {
     (w > 0 && h > 0).then_some([x, y, w, h])
 }
 
-const COMMON_WGSL: &str = include_str!("../shaders/post/common.wgsl");
+/// The vertex stage and helpers every post pass shares (`VsOut`,
+/// `vs_main`, `luma`, `finish`); public for the passes of
+/// `q3-renderer-next`.
+pub const COMMON_WGSL: &str = include_str!("../shaders/post/common.wgsl");
 
 /// A pass's shader: [`COMMON_WGSL`] (vertex stage and helpers) and `src`.
 fn module(device: &wgpu::Device, label: &str, src: &str) -> wgpu::ShaderModule {
