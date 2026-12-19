@@ -20,11 +20,30 @@ on this machine. Statements marked "not verified" still need checking.
 | `quake3 +set dedicated 1` without data | ran: exits with `Com_Init failed: Couldn't load default.cfg` (expected) |
 | Map tools on an original map | ran: a generated box room (`.map` → `q3map` bsp/vis/light → `bspc` aas) compiles without retail data |
 | Client (`cl_renderer wgpu`) on that map, no retail data | ran: **panic** `renderer used before R_Init` (see 4.1) |
-| Game with retail data, FPS at 1440p | **not verified**: needs the retail paks (the user is supplying them) |
+| Retail data (added 2026-12-18) | `../Quake-III-Arena/build/baseq3`: pak0–8 and built QVMs. The C source tree and `../ioq3` are still absent |
+| `cargo test --workspace` with data | ran: 655 passed, 0 failed, 3 ignored. Data-gated tests now do work (e.g. `tests/retail.rs` 0.00 → 0.33 s, cgame 0.04 → 3.15 s). The long demo parity tests are not part of the default run |
+| Game, wgpu, `timedemo` of `demo four`, 2560×1440 on the built-in display | ran, see 1.1 |
 
-Tests that need retail data skip silently (the CLAUDE.md rule), so the
-655 green tests do not exercise demo playback, game parity or rendering
-on this machine. After the data arrives the suite must be run again.
+Tests that need retail data skip silently (the CLAUDE.md rule) and
+count as passed, so the number is the same with and without data.
+
+### 1.1 Baseline FPS at the target resolution
+
+`r_mode -1`, `r_customwidth 1280`, `r_customheight 720` (points) on the
+2× Retina built-in display: the log shows `scene 2560x1440`. Windowed,
+`r_swapInterval 0`, `com_maxfps 0`, `timedemo 1`, `demo four` (1260
+frames), a fresh profile, renderer wgpu.
+
+| `r_quality` | Runs, fps | Median |
+|---|---|---:|
+| 0 (retail picture) | 822, 875, 887 | 875 |
+| 2 (default) | 215, 118, 149, 120 | ~135 |
+| 3 | 123, 161, 152 | 152 |
+
+The spread between runs is large (118–215 at level 2) and level 3 is
+not slower than level 2. The cause is not known yet (window placement,
+GPU clocks, other load). Stage 2 adds a benchmark script with warm-up,
+more runs and a fixed window. Every run is above the 60 FPS target.
 
 ## 2. License
 
@@ -212,12 +231,11 @@ build.
 
 Reviews by the user: after stage 2, after stage 3, after the reference room.
 
-## 8. Questions before stage 1
+## 8. Decisions
 
-1. Build the new renderer as a separate back end next to the current
-   wgpu one (recommended), or develop the current wgpu back end further?
-2. Is the 60 FPS target at 2560×1440 in a window on the external
-   monitor, or 1440p on the internal display at a scaled resolution?
-3. Should stage 1 fixtures be our own generated maps (work without
-   retail data, recommended), plus the retail-based tests when the data
-   is present?
+1. The new renderer is a separate back end next to the current wgpu one
+   (user, 2026-12-18).
+2. The 60 FPS target is 2560×1440 on the built-in display (user,
+   2026-12-18).
+3. Open: stage 1 fixtures on our own generated maps, plus the
+   retail-based tests when the data is present (recommended).
