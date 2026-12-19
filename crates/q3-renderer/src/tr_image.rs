@@ -887,7 +887,7 @@ impl TrRenderer {
     }
 
     /// `R_LoadImage`: loads any of the supported image types as RGBA
-    /// (`.tga` falls back to `.jpg`). `Ok(None)` if the file isn't found;
+    /// (`.tga` falls back to `.jpg`, then to `.png` as in ioq3). `Ok(None)` if the file isn't found;
     /// format errors are ERR_DROP, as in C.
     pub fn r_load_image(&mut self, com: &mut Common, name: &str) -> Q3Result<Option<RawImage>> {
         if name == q3_shared::charset::CYRILLIC_SHADER {
@@ -918,7 +918,17 @@ impl TrRenderer {
             if let Some(buf) = load(com, &alt) {
                 return crate::tr_image_jpg::load_jpg(&alt, &buf).map(Some);
             }
+            // ioq3: png after jpg (no retail file is one)
+            let alt = format!("{}png", &name[..len - 3]);
+            if let Some(buf) = load(com, &alt) {
+                return crate::tr_image_png::load_png(&alt, &buf).map(Some);
+            }
             Ok(None)
+        } else if eq_nocase(ext, ".png") {
+            match load(com, name) {
+                Some(buf) => crate::tr_image_png::load_png(name, &buf).map(Some),
+                None => Ok(None),
+            }
         } else if eq_nocase(ext, ".pcx") {
             Ok(load(com, name).and_then(|buf| crate::tr_image_pcx::load_pcx32(name, &buf)))
         } else if eq_nocase(ext, ".bmp") {

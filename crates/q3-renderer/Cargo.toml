@@ -10,4 +10,5 @@ q3-shared.workspace = true
 q3-common.workspace = true
 q3-client.workspace = true
 jpeg-decoder.workspace = true
+png.workspace = true
 raw-window-handle.workspace = true

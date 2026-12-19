@@ -27,6 +27,7 @@ q3-map = { path = "crates/q3-map" }
 q3-testmaps = { path = "crates/q3-testmaps" }
 miniz_oxide = "0.9"
 jpeg-decoder = { version = "0.3", default-features = false }
+png = "0.18"
 winit = "0.30"
 glutin = "0.32"
 glutin-winit = "0.5"

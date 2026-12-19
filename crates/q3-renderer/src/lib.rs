@@ -18,7 +18,7 @@
 //!
 //! | Group | Modules (C files) | ~C lines |
 //! |-------|-------------------|----------|
-//! | A shaders & images | [`tr_shader`], [`tr_image`], [`tr_image_tga`], [`tr_image_jpg`], [`tr_image_bmp`], [`tr_image_pcx`], [`tr_noise`] | 5600 |
+//! | A shaders & images | [`tr_shader`], [`tr_image`], [`tr_image_tga`], [`tr_image_jpg`], [`tr_image_bmp`], [`tr_image_pcx`], [`tr_image_png`], [`tr_noise`] | 5600 |
 //! | B world | [`tr_bsp`], [`tr_world`], [`tr_curve`], [`tr_light`], [`tr_marks`] | 4000 |
 //! | C front end & API | [`tr_main`], [`tr_scene`], [`tr_cmds`], [`tr_init`] (+ the `Renderer` impl), [`cvars`] | 3550 |
 //! | D back end | [`tr_backend`], [`tr_shade`], [`tr_shade_calc`], [`tr_sky`], [`tr_shadows`] (+ [`qgl`] fixes) | 4900 |
@@ -78,6 +78,7 @@ pub mod tr_font;
 pub mod tr_image;
 pub mod tr_image_bmp;
 pub mod tr_image_jpg;
+pub mod tr_image_png;
 pub mod tr_image_pcx;
 pub mod tr_image_prefetch;
 pub mod tr_image_tga;
