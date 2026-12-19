@@ -522,6 +522,21 @@ small (within run-to-run noise in `tools/parity/compare.sh q3dm17
 "wgpu next"`): it shows on items and lights that are brighter than white.
 It costs nothing measurable (`benchmarks/renderers.sh`).
 
+### Material maps (wgpu and next)
+
+With `r_normalMapping 1` (on from `r_quality 1`) a texture may come with
+material maps next to it, as files: `<name>_n` is a tangent-space normal
+map in glTF's convention (green up the image) and `<name>_orm` holds
+occlusion, roughness and metallic in red, green and blue, as glTF's
+ORM texture. Each loads as `.tga`, `.jpg` or `.png` and is resampled to
+the texture's size. The normal map replaces the generated one; the
+roughness sets the width of the highlights (`r_pbr`: GGX with α the
+roughness squared, at least 0.05; Blinn-Phong otherwise) and F0 is 0.04
+for a dielectric. A metal (metallic over a half) takes F0 1 and highlights
+in its own colour. Occlusion is not used yet. Retail data has no material
+maps, so retail maps look exactly as before. PNG images load too
+(ioquake3's loader).
+
 ## Fixes
 
 - **Multisampling on macOS.** The macOS window (NSOpenGL) did not ask

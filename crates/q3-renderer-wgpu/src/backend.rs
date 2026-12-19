@@ -1442,6 +1442,12 @@ impl Backend for WgpuBackend {
         Ok(())
     }
 
+    /// Material maps are drawn through the normal maps, so only under
+    /// `r_normalMapping`.
+    fn wants_material_maps(&self) -> bool {
+        crate::lighting::settings().normal_mapping
+    }
+
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
         let Some(gpu) = &self.gpu else { return };
         self.textures.upload(&gpu.device, &gpu.queue, index, image, plan);

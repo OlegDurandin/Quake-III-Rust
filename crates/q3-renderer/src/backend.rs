@@ -35,6 +35,13 @@ pub trait Backend {
     /// [`prepare_upload32`](crate::tr_image::prepare_upload32)); `image`
     /// holds the name, wrap mode, mipmap flag and upload size.
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan);
+    /// Our extension (stage 4): whether the back end draws material maps,
+    /// so the front end looks for them next to each mipmapped image
+    /// ([`crate::tr_image::material_map_names`]) and hands them over in
+    /// [`UploadPlan::material`]. No by default.
+    fn wants_material_maps(&self) -> bool {
+        false
+    }
     /// `RE_UploadCinematic` / `RE_StretchRaw`: replaces the pixels of
     /// image `index` (a scratch image) with `width * height` RGBA, unmipped
     /// and clamped; the size may change.

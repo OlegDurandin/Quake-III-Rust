@@ -96,7 +96,11 @@ impl Textures {
             let format = wgpu::TextureFormat::Rgba8Snorm;
             let texture = create_texture_format(device, &format!("{} normals", image.name), width, height, levels, format);
             let (mut w, mut h) = (width as usize, height as usize);
-            let mut map = normalmap::generate(&base.data, w, h, lit.normal_map_strength);
+            let mut map = match plan.material.as_deref().filter(|m| (m.width as usize, m.height as usize) == (w, h)) {
+                // stage 4: the authored normal and material
+                Some(m) => normalmap::from_material(&base.data, m.normal.as_deref(), m.orm.as_deref(), w, h, lit.normal_map_strength),
+                None => normalmap::generate(&base.data, w, h, lit.normal_map_strength),
+            };
             for (i, l) in plan.levels.iter().enumerate() {
                 let (lw, lh) = (l.width.max(1) as usize, l.height.max(1) as usize);
                 if i > 0 {

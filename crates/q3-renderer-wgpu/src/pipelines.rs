@@ -136,7 +136,8 @@ pub struct ShaderPatch {
 pub const SPECULAR_STUB: &str = r#"fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 {
     let n_l = dot(n, l);
     let h = normalize(l + v + vec3<f32>(0.0, 0.0, 1e-6));
-    let g = clamp(lum, 0.0, 1.0);
+    let mat = material(lum);
+    let g = select(clamp(lum, 0.0, 1.0), 1.0 - mat.x, mat.z > 0.0);
     let s = 8.0 + 40.0 * g;
     let gloss = SPECULAR_SCALE * g;
     return select(0.0, gloss * (s + 8.0) / 25.132741 * pow(max(dot(n, h), 0.0), s) * n_l, n_l > 0.0);

@@ -108,11 +108,25 @@ fn deluxe_ratio(ambient: f32, nb_l: f32, ng_l: f32) -> f32 {
     return select(clamp(bumped / flat, 0.5, 1.5), 1.0, bumped == flat);
 }
 
-// lighting::specular: normalised Blinn-Phong, gloss from the luminance.
+// normalmap::decode_material: a normal map's alpha below 0 is an authored
+// material (stage 4's material maps): x the roughness, y the metallic (0
+// or 1), z 1. At or above 0 it is a luminance: all 0.
+fn material(a: f32) -> vec3<f32> {
+    if (a >= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let metal = -a > 0.5;
+    let r = clamp((-a - select(0.02, 0.51, metal)) / 0.47, 0.0, 1.0);
+    return vec3<f32>(r, select(0.0, 1.0, metal), 1.0);
+}
+
+// lighting::specular: normalised Blinn-Phong, gloss from the luminance
+// (or one minus an authored roughness).
 fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 {
     let n_l = dot(n, l);
     let h = normalize(l + v + vec3<f32>(0.0, 0.0, 1e-6));
-    let g = clamp(lum, 0.0, 1.0);
+    let mat = material(lum);
+    let g = select(clamp(lum, 0.0, 1.0), 1.0 - mat.x, mat.z > 0.0);
     let s = 8.0 + 40.0 * g;
     let gloss = SPECULAR_SCALE * g;
     return select(0.0, gloss * (s + 8.0) / 25.132741 * pow(max(dot(n, h), 0.0), s) * n_l, n_l > 0.0);
@@ -220,6 +234,12 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
             spec = lm * ((1.0 - a) * specular(nb, l, v, lum));
         }
         out = vec4<f32>(spec, ratio);
+        // an authored metal: the highlight is the colour of the metal, so
+        // it goes through the blend's multiply by what is on screen (the
+        // lightmap times the albedo) instead of being added
+        if (SPECULAR && material(lum).y > 0.5) {
+            out = vec4<f32>(0.0, 0.0, 0.0, ratio + (1.0 - a) * specular(nb, l, v, lum));
+        }
     } else {
         // the model specular from the entity's light
         let m = textureSample(tex0, samp0, i.tc0);
@@ -232,7 +252,9 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
             lum = luminance(m.rgb);
         }
         let l = normalize(i.light + vec3<f32>(0.0, 0.0, 1e-6));
-        out = vec4<f32>(i.color.rgb * specular(nb, l, v, lum), 0.0);
+        // an authored metal's highlight takes the albedo (unit 1)
+        let tint = mix(vec3<f32>(1.0), textureSample(tex1, samp1, i.tc0).rgb, material(lum).y);
+        out = vec4<f32>(i.color.rgb * tint * specular(nb, l, v, lum), 0.0);
     }
     // GL keeps points with dot(plane, eye) >= 0.
     if (CLIP_PLANE) {

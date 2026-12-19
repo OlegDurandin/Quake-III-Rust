@@ -8,15 +8,20 @@
 //!   includes the `1 / (4 N·L N·V)` of the microfacet model;
 //! - `F`, Schlick's Fresnel.
 //!
-//! Retail's textures carry no material. Until stage 4 brings real
-//! material maps, the material is derived from the texel's luminance as
-//! the wgpu renderer does, and matched to it so the game keeps its look:
+//! Retail's textures carry no material. Without material maps (stage 4)
+//! the material is derived from the texel's luminance as the wgpu
+//! renderer does, and matched to it so the game keeps its look:
 //! - the roughness `α² = 2 / (s + 2)` gives the GGX lobe the width of the
 //!   Blinn-Phong lobe of exponent `s = 8 + 40 · lum` (the usual
 //!   correspondence of the two);
 //! - the reflectance at normal incidence `F0` is the Blinn-Phong gloss
 //!   (`r_specularScale · lum`), so a highlight seen head-on has nearly the
 //!   strength it had (`(s + 2) / (s + 8)` of it, see the tests).
+//!
+//! With material maps ([`specular_material`]) the material is the
+//! authored one: GGX's `α` is the roughness squared (glTF), at least
+//! [`MIN_ALPHA`], and `F0` is 0.04 for a dielectric, 1 for a metal, whose
+//! colour the lit pass multiplies in.
 //!
 //! What changes: GGX has long tails (highlights fade out softly instead
 //! of being cut), the Smith term darkens rough surfaces at grazing angles,
@@ -65,10 +70,41 @@ pub fn specular(n_h: f32, n_l: f32, n_v: f32, v_h: f32, lum: f32, scale: f32) ->
     fresnel(f0, v_h) * ggx(n_h.max(0.0), a2) * smith_visibility(n_l, n_v.max(1e-4), a2) * n_l
 }
 
+/// The smallest GGX `α` of an authored material: a mirror-smooth texel
+/// keeps a highlight of some size (a point light's would be invisible).
+pub const MIN_ALPHA: f32 = 0.05;
+
+/// The highlight times N·L of an authored material (stage 4's material
+/// maps), as the shader computes it.
+pub fn specular_material(n_h: f32, n_l: f32, n_v: f32, v_h: f32, roughness: f32, metallic: f32) -> f32 {
+    if n_l <= 0.0 {
+        return 0.0;
+    }
+    let alpha = (roughness * roughness).max(MIN_ALPHA);
+    let a2 = alpha * alpha;
+    let f0 = 0.04 + (1.0 - 0.04) * metallic;
+    fresnel(f0, v_h) * ggx(n_h.max(0.0), a2) * smith_visibility(n_l, n_v.max(1e-4), a2) * n_l
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use q3_renderer_wgpu::lighting;
+
+    /// Authored materials: rougher is dimmer and wider, a metal reflects
+    /// 25 times what a dielectric does head-on.
+    #[test]
+    fn authored_materials() {
+        let peak = |r| specular_material(1.0, 1.0, 1.0, 1.0, r, 0.0);
+        assert!(peak(0.2) > peak(0.5) && peak(0.5) > peak(0.9));
+        let off = |r| specular_material(0.98, 1.0, 1.0, 1.0, r, 0.0) / peak(r);
+        assert!(off(0.9) > off(0.3));
+        let m = specular_material(1.0, 1.0, 1.0, 1.0, 0.4, 1.0) / specular_material(1.0, 1.0, 1.0, 1.0, 0.4, 0.0);
+        assert!((m - 25.0).abs() < 1e-3, "{m}");
+        assert_eq!(specular_material(1.0, -0.2, 1.0, 1.0, 0.4, 1.0), 0.0);
+        // the shader uses the same constants
+        assert!(SPECULAR_WGSL.contains("max(mat.x * mat.x, 0.05)") && SPECULAR_WGSL.contains("mix(0.04, 1.0, mat.y)"));
+    }
 
     /// GGX is a distribution of normals: its projected integral over the
     /// hemisphere is 1, for every roughness the luminance can give.

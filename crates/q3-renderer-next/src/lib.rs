@@ -199,6 +199,9 @@ impl Backend for NextBackend {
         q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
+    fn wants_material_maps(&self) -> bool {
+        self.base.wants_material_maps()
+    }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
         self.base.upload_image(index, image, plan);
     }

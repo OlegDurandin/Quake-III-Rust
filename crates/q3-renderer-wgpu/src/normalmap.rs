@@ -95,6 +95,59 @@ pub fn generate(rgba: &[u8], width: usize, height: usize, strength: f32) -> Vec<
     out
 }
 
+/// The alpha of an authored material's normal map texel (stage 4):
+/// negative, so the shaders tell it from a generated map's luminance
+/// (`material` in lit.wgsl decodes it). Dielectrics take -0.02 to -0.49,
+/// metals (metallic over a half) -0.51 to -0.98, the roughness along each
+/// range: 63 steps each at snorm8's precision.
+pub fn material_code(roughness: f32, metallic: f32) -> f32 {
+    let r = roughness.clamp(0.0, 1.0);
+    -(if metallic > 0.5 { 0.51 } else { 0.02 } + 0.47 * r)
+}
+
+/// `(roughness, metallic)` of an alpha `a` < 0 ([`material_code`]), as
+/// the shader decodes it; `None` for a generated map's luminance.
+pub fn decode_material(a: f32) -> Option<(f32, f32)> {
+    if a >= 0.0 {
+        return None;
+    }
+    let c = -a;
+    let metal = c > 0.5;
+    let r = ((c - if metal { 0.51 } else { 0.02 }) / 0.47).clamp(0.0, 1.0);
+    Some((r, if metal { 1.0 } else { 0.0 }))
+}
+
+/// The normal map of an image with material maps (stage 4), `Rgba8Snorm`
+/// texels as [`generate`]'s: xyz from the authored normal map (glTF's
+/// convention, green up the image, so its y is negated into the texture
+/// frame's +t), or generated from `rgba` without one; w the
+/// [`material_code`] of the ORM map's roughness (green) and metallic
+/// (blue), or the luminance without one. All three are `width` x `height`.
+pub fn from_material(rgba: &[u8], normal: Option<&[u8]>, orm: Option<&[u8]>, width: usize, height: usize, strength: f32) -> Vec<i8> {
+    let (w, h) = (width.max(1), height.max(1));
+    let mut out = match normal {
+        Some(nm) if nm.len() >= w * h * 4 => {
+            let mut out = vec![0i8; w * h * 4];
+            par_rows(&mut out, w * 4, |y, row| {
+                for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let i = (y * w + x) * 4;
+                    let c = |v: u8| v as f32 / 127.5 - 1.0;
+                    let n = normalize([c(nm[i]), -c(nm[i + 1]), c(nm[i + 2]).max(0.0)]);
+                    px.copy_from_slice(&texel(n, rgba.get(i..i + 4).map_or(0.0, luminance)));
+                }
+            });
+            out
+        }
+        _ => generate(rgba, w, h, strength),
+    };
+    if let Some(orm) = orm.filter(|m| m.len() >= w * h * 4) {
+        for (px, m) in out.as_chunks_mut::<4>().0.iter_mut().zip(orm.as_chunks::<4>().0) {
+            px[3] = snorm(material_code(m[1] as f32 / 255.0, m[2] as f32 / 255.0));
+        }
+    }
+    out
+}
+
 /// Fills `out`, rows of `row_len` items, calling `f(row, items)` for each
 /// row: in bands on every core when there is much to do (high-resolution
 /// textures made normal maps most of a map's load time), else here.
@@ -240,4 +293,61 @@ mod tests {
         assert!(!wants_normal_map_parts("textures/a/b.tga", true, true, true, 64, 64));
         assert!(!wants_normal_map_parts("textures/a/b.tga", true, true, false, 4, 64));
     }
+
+    #[test]
+    fn material_codes_round_trip() {
+        for metal in [0.0, 1.0] {
+            for r in [0.0, 0.3, 0.7, 1.0] {
+                let a = snorm(material_code(r, metal)) as f32 / 127.0;
+                let (dr, dm) = decode_material(a).unwrap();
+                assert_eq!(dm, metal);
+                assert!((dr - r).abs() < 1.0 / 50.0, "{r} {metal}: {dr}");
+            }
+        }
+        // a generated map's luminance, even black, is no material
+        assert_eq!(decode_material(0.0), None);
+        assert_eq!(decode_material(0.6), None);
+    }
+
+    /// An authored normal map (glTF's convention) of a height field gives
+    /// the normals the generator makes from the same height field.
+    #[test]
+    fn authored_normals_match_the_generated_frame() {
+        let (w, h) = (16, 16);
+        // a ramp rising along +s and along +t (down the image)
+        let height = |x: usize, y: usize| (x + y) as f32 / 32.0;
+        let mut grey = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let v = (height(x % 8, y % 8) * 255.0) as u8;
+                grey[(y * w + x) * 4..][..4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let generated = generate(&grey, w, h, 1.0);
+        let g = &generated[(4 * w + 4) * 4..][..4];
+        // the generated normal leans against the slope: -x, -t
+        assert!(g[0] < 0 && g[1] < 0 && g[2] > 0, "{g:?}");
+        // glTF's normal map of the same surface: red -x, green up the
+        // image, which is +t's opposite, so the slope down the image
+        // leans the normal up the image: green above the middle
+        let px = [(-0.3f32 * 127.5 + 127.5) as u8, (0.3f32 * 127.5 + 127.5) as u8, 230, 255];
+        let nm: Vec<u8> = px.iter().copied().cycle().take(w * h * 4).collect();
+        let m = from_material(&grey, Some(&nm), None, w, h, 1.0);
+        assert!(m[0] < 0 && m[1] < 0 && m[2] > 0, "{:?}", &m[..4]);
+        // the luminance stays in w without an ORM map
+        assert!(m[3] >= 0);
+    }
+
+    #[test]
+    fn orm_sets_the_material() {
+        let rgba = vec![200u8; 4 * 4 * 4];
+        let orm: Vec<u8> = [255u8, 128, 255, 255].iter().copied().cycle().take(64).collect();
+        let m = from_material(&rgba, None, Some(&orm), 4, 4, 1.0);
+        let (r, metal) = decode_material(m[3] as f32 / 127.0).unwrap();
+        assert_eq!(metal, 1.0);
+        assert!((r - 0.5).abs() < 0.03, "{r}");
+        // generated normals of a flat image: straight out
+        assert_eq!(&m[..3], &[0, 0, 127]);
+    }
+
 }

@@ -750,7 +750,8 @@ impl WgpuTessSink {
         let base = push_lit_vertices(frame, &self.lit_vertices);
         let indices = batch_indices(tr, frame);
         let k = key(tr, frame, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL, cull, polygon_offset, TexEnv::None).with_lit(lit_key);
-        frame.draw(k, normal.unwrap_or(diffuse), None, indices, base);
+        // unit 1: the albedo, the tint of an authored metal's highlight
+        frame.draw(k, normal.unwrap_or(diffuse), Some(diffuse), indices, base);
     }
 
     /// `RB_FogPass`: blends a fog texture on top of everything else.

@@ -114,6 +114,26 @@ fn gl_wrap_mode(mode: u32) -> u32 {
 // CPU-side texture processing (Upload32 and its helpers)
 // ===========================================================================
 
+/// The material maps resampled to the first mip level of `plan`.
+fn fit_material(maps: [Option<RawImage>; 2], plan: &UploadPlan) -> Q3Result<Option<Box<MaterialMaps>>> {
+    let Some(base) = plan.levels.first() else { return Ok(None) };
+    let (w, h) = (base.width.max(1) as usize, base.height.max(1) as usize);
+    let fit = |m: Option<RawImage>| -> Q3Result<Option<Vec<u8>>> {
+        let Some(m) = m else { return Ok(None) };
+        let (mw, mh) = (m.width.max(1) as usize, m.height.max(1) as usize);
+        if m.data.len() < mw * mh * 4 {
+            return Ok(None);
+        }
+        if (mw, mh) == (w, h) {
+            return Ok(Some(m.data));
+        }
+        resample_texture(&m.data, mw, mh, w, h).map(Some)
+    };
+    let [n, orm] = maps;
+    let (normal, orm) = (fit(n)?, fit(orm)?);
+    Ok((normal.is_some() || orm.is_some()).then(|| Box::new(MaterialMaps { width: w as i32, height: h as i32, normal, orm })))
+}
+
 /// `ResampleTexture`: resamples RGBA `input` to `outwidth * outheight`.
 /// Only filtered properly if the new size is at least half the old one.
 /// ERR_DROP if `outwidth > 2048`, as in C.
@@ -338,6 +358,37 @@ pub struct UploadPlan {
     pub upload_width: i32,
     pub upload_height: i32,
     pub levels: Vec<MipLevel>,
+    /// Our extension (stage 4): the image's material maps, for a back end
+    /// that asks for them ([`crate::Backend::wants_material_maps`]).
+    pub material: Option<Box<MaterialMaps>>,
+}
+
+/// The material maps of a colour image (our extension, stage 4), RGBA at
+/// the size of its first mip level (`levels[0]`), resampled to it if they
+/// were another size. Found next to the colour image by name
+/// ([`material_map_names`]) or given by a glTF material.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MaterialMaps {
+    pub width: i32,
+    pub height: i32,
+    /// A tangent-space normal map as glTF's (`_n`): x in red along +s,
+    /// y in green up the image (against +t), z in blue.
+    pub normal: Option<Vec<u8>>,
+    /// glTF's occlusion-roughness-metallic (`_orm`): occlusion in red,
+    /// roughness in green, metallic in blue.
+    pub orm: Option<Vec<u8>>,
+}
+
+/// The names of the material maps of colour image `name` (with or without
+/// an extension): `<stem>_n.tga` and `<stem>_orm.tga`, which load as
+/// `.jpg` or `.png` too ([`TrRenderer::r_load_image`]). The suffixes are
+/// ioq3 rend2's `_n` and the ORM texture of glTF.
+pub fn material_map_names(name: &str) -> [String; 2] {
+    let stem = match name.rfind('.') {
+        Some(dot) if !name[dot..].contains('/') => &name[..dot],
+        _ => name,
+    };
+    [format!("{stem}_n.tga"), format!("{stem}_orm.tga")]
 }
 
 /// The CPU half of `Upload32`: power of two resampling, picmip, the
@@ -433,6 +484,7 @@ pub fn prepare_upload32(
                 upload_width: scaled_width as i32,
                 upload_height: scaled_height as i32,
                 levels,
+                material: None,
             });
         }
         scaled = data;
@@ -485,7 +537,7 @@ pub fn prepare_upload32(
         }
     }
 
-    Ok(UploadPlan { internal_format, upload_width, upload_height, levels })
+    Ok(UploadPlan { internal_format, upload_width, upload_height, levels, material: None })
 }
 
 // ===========================================================================
@@ -778,6 +830,25 @@ impl TrRenderer {
         allow_picmip: bool,
         wrap_clamp_mode: u32,
     ) -> Q3Result<ImageIndex> {
+        self.r_create_image_with_material(name, pic, width, height, mipmap, allow_picmip, wrap_clamp_mode, None)
+    }
+
+    /// [`Self::r_create_image`] with material maps (our extension, stage
+    /// 4): `normal` and `orm` are RGBA images of any size, resampled to
+    /// the first mip level and handed to the back end in the plan. Ignored
+    /// without a back end, or for lightmaps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn r_create_image_with_material(
+        &mut self,
+        name: &str,
+        pic: &[u8],
+        width: i32,
+        height: i32,
+        mipmap: bool,
+        allow_picmip: bool,
+        wrap_clamp_mode: u32,
+        material: Option<[Option<RawImage>; 2]>,
+    ) -> Q3Result<ImageIndex> {
         if name.len() >= MAX_QPATH {
             drop_error!("R_CreateImage: \"{name}\" is too long");
         }
@@ -790,7 +861,7 @@ impl TrRenderer {
             // our extension: planned with the decoding when the image was
             // prefetched (same pixels, same parameters)
             let ready = (mipmap && allow_picmip && !is_lightmap).then(|| self.image_mod.prefetched_plans.remove(name)).flatten();
-            let plan = match ready {
+            let mut plan = match ready {
                 Some(plan) => plan,
                 None => prepare_upload32(
                     pic,
@@ -804,6 +875,9 @@ impl TrRenderer {
                     &self.image_mod.intensity_table,
                 )?,
             };
+            if let (Some(maps), false) = (material, is_lightmap) {
+                plan.material = fit_material(maps, &plan)?;
+            }
             self.tr.images.push(Image {
                 name: name.to_owned(),
                 width,
@@ -998,7 +1072,15 @@ impl TrRenderer {
         }
         let Some(pic) = pic else { return Ok(None) };
 
-        self.r_create_image(name, &pic.data, pic.width, pic.height, mipmap, allow_picmip, wrap_clamp_mode)
+        // our extension (stage 4): the material maps next to it
+        let material = if mipmap && allow_picmip && self.backend.as_ref().is_some_and(|b| b.wants_material_maps()) {
+            let [n, orm] = material_map_names(name);
+            let maps = [self.r_load_image(com, &n)?, self.r_load_image(com, &orm)?];
+            maps.iter().any(Option::is_some).then_some(maps)
+        } else {
+            None
+        };
+        self.r_create_image_with_material(name, &pic.data, pic.width, pic.height, mipmap, allow_picmip, wrap_clamp_mode, material)
             .map(Some)
     }
 
