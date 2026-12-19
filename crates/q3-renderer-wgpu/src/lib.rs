@@ -53,6 +53,7 @@ pub mod sky;
 pub mod stage;
 pub mod targets;
 pub mod textures;
+pub mod view_stage;
 pub mod volumetric;
 
 pub use backend::WgpuBackend;

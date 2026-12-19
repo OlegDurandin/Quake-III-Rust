@@ -138,6 +138,10 @@ pub struct Frame {
     /// The first of [`Frame::reflect`] not yet given to an
     /// [`Op::EndWorldView`].
     pub reflect_start: u32,
+    /// The main world view's dynamic lights and the world's fog volumes,
+    /// for a [`crate::view_stage::ViewStage`] (our extension).
+    pub main_lights: Vec<crate::view_stage::ViewLight>,
+    pub main_fogs: Vec<crate::view_stage::ViewFog>,
     /// `r_volumetric` is on: views ask for the world's sun map (our
     /// extension, [`crate::volumetric`]).
     pub volumetric: bool,
@@ -167,6 +171,8 @@ impl Frame {
             batch_indices: None,
             shadow: ShadowRecording::default(),
             dlight: DlightRecording::default(),
+            main_lights: Vec::new(),
+            main_fogs: Vec::new(),
             motion: Default::default(),
             ssr: false,
             reflect: Vec::new(),
@@ -197,6 +203,8 @@ impl Frame {
         self.motion.clear();
         self.reflect.clear();
         self.reflect_start = 0;
+        self.main_lights.clear();
+        self.main_fogs.clear();
     }
 
     /// `glLoadMatrixf` / the projection / `glClipPlane`: the uniforms of

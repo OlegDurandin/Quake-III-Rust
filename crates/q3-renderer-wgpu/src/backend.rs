@@ -66,6 +66,7 @@ use crate::pipelines::{
     TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
 };
 use crate::motion::MotionPass;
+use crate::view_stage::{ViewFog, ViewFrame, ViewLight, ViewStage};
 use crate::post::volumetric::SunShafts;
 use crate::post::{CameraSettings, PostChain, PostSettings, PresentStageFactory, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, ViewInputs, VolumetricSettings, taa};
 use crate::volumetric::SunMap;
@@ -225,6 +226,8 @@ pub struct WgpuBackend {
     /// back end; the pass is made on first use.
     motion_enabled: bool,
     motion: Option<MotionPass>,
+    /// Another back end's pass over the main view ([`ViewStage`]).
+    view_stage: Option<Box<dyn ViewStage>>,
 }
 
 impl WgpuBackend {
@@ -255,6 +258,7 @@ impl WgpuBackend {
             shader_patches: Vec::new(),
             motion_enabled: false,
             motion: None,
+            view_stage: None,
         }
     }
 
@@ -281,6 +285,12 @@ impl WgpuBackend {
         if !on {
             self.motion = None;
         }
+    }
+
+    /// Installs (or with `None` removes) a pass over the main world view,
+    /// drawn after the view and before the post-processing.
+    pub fn set_view_stage(&mut self, stage: Option<Box<dyn ViewStage>>) {
+        self.view_stage = stage;
     }
 
     /// Puts the factory's stages into the post chains, if both exist.
@@ -802,6 +812,15 @@ impl WgpuBackend {
             tr.rb_end_surface()?;
         }
         let mut f = self.frame.borrow_mut();
+        if taa && self.view_stage.is_some() {
+            let rd = &tr.back_end.refdef;
+            let all = &tr.back_end_data.dlights;
+            let (start, end) = (rd.first_dlight.min(all.len()), (rd.first_dlight + rd.num_dlights).min(all.len()));
+            f.main_lights = all[start..end].iter().map(|d| ViewLight { origin: d.origin.0, radius: d.radius, color: d.color.0, additive: d.additive }).collect();
+            f.main_fogs = tr.tr.world.as_ref().map_or_else(Vec::new, |w| {
+                w.fogs.iter().skip(1).filter(|g| g.parms.depth_for_opaque > 0.0).map(|g| ViewFog { mins: g.bounds[0].0, maxs: g.bounds[1].0, color: g.parms.color.0, depth_for_opaque: g.parms.depth_for_opaque }).collect()
+            });
+        }
         let reflect = (f.reflect_start, f.reflect.len() as u32 - f.reflect_start);
         f.reflect_start = f.reflect.len() as u32;
         f.ops.push(Op::EndWorldView { viewport, projection, view, taa, reflect });
@@ -993,6 +1012,12 @@ impl WgpuBackend {
                             let mask = gfx.post_surface.ssr_mask(device, tw, th);
                             let rm = gfx.reflect_mask.get_or_insert_with(|| ReflectMask::new(device, pipelines));
                             rm.encode(device, encoder, mask, &s.depth_sample_view, &draws, &gfx.uniform_group, gfx.uniform_stride, &gfx.vertices.buffer, &gfx.indices.buffer);
+                        }
+                        if *taa
+                            && let Some(stage) = &mut self.view_stage
+                        {
+                            let f = ViewFrame { scene: &s.color_view, depth: &s.depth_sample_view, viewport: vp, projection, view: *view, lights: &frame.main_lights, fogs: &frame.main_fogs };
+                            stage.apply(device, encoder, &f);
                         }
                         let sun = gfx.sun_map.as_ref().filter(|_| settings.volumetric.is_some()).map(|m| sun_shafts(m, view));
                         let inputs = ViewInputs { reflections: ssr, sun };
