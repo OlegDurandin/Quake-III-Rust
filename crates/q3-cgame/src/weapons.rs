@@ -261,6 +261,10 @@ impl Cg {
         if weapon_num == WP_NONE {
             return Ok(());
         }
+        // Ferrovane leaves some weapon numbers without a weapon
+        if profile::ferrovane() && !q3_bg::fv_items::FV_WEAPONS.contains(&weapon_num) {
+            return Ok(());
+        }
         let item = bg_find_item_for_weapon(weapon_num)?;
         let slot = weapon_num as usize;
         if self.cg_weapons[slot].registered {
