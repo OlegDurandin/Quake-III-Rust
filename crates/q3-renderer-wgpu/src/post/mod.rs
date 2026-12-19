@@ -460,10 +460,11 @@ impl PostChain {
         depth: &wgpu::TextureView,
         viewport: [u32; 4],
         view: &TaaView,
+        motion: Option<&wgpu::TextureView>,
     ) {
         let size = scene.texture().size();
         let Some(vp) = clip_viewport(viewport, (size.width, size.height)) else { return };
-        self.taa.apply(device, encoder, &self.sampler, scene, depth, vp, view);
+        self.taa.apply(device, encoder, &self.sampler, scene, depth, vp, view, motion);
     }
 
     /// The camera's effects ([`camera`]) on the main world view at

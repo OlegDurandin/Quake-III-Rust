@@ -42,6 +42,7 @@ pub mod dlightshadow;
 pub mod flares;
 pub mod frame;
 pub mod lighting;
+pub mod motion;
 pub mod normalmap;
 pub mod pipelines;
 pub mod post;

@@ -65,6 +65,7 @@ use crate::pipelines::{
     DRAW_UNIFORMS_SIZE, DrawUniforms, PipelineCache, PipelineKey, PolygonOffset, SamplerCache, SamplerKey, ShaderPatch, StageVertex, TargetFormats, TexEnv,
     TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
 };
+use crate::motion::MotionPass;
 use crate::post::volumetric::SunShafts;
 use crate::post::{CameraSettings, PostChain, PostSettings, PresentStageFactory, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, ViewInputs, VolumetricSettings, taa};
 use crate::volumetric::SunMap;
@@ -220,6 +221,10 @@ pub struct WgpuBackend {
     /// Replaced functions of the lit and shadow shaders, from another back
     /// end ([`crate::pipelines::ShaderPatch`]).
     shader_patches: Vec<ShaderPatch>,
+    /// Motion vectors for TAA ([`crate::motion`]), turned on by another
+    /// back end; the pass is made on first use.
+    motion_enabled: bool,
+    motion: Option<MotionPass>,
 }
 
 impl WgpuBackend {
@@ -248,6 +253,8 @@ impl WgpuBackend {
             headroom: (1.0, None),
             present_stage: None,
             shader_patches: Vec::new(),
+            motion_enabled: false,
+            motion: None,
         }
     }
 
@@ -265,6 +272,15 @@ impl WgpuBackend {
     /// are next made (`R_Init`, `vid_restart`): call it before `init`.
     pub fn set_shader_patches(&mut self, patches: Vec<ShaderPatch>) {
         self.shader_patches = patches;
+    }
+
+    /// Turns the motion vectors of moving models for `r_taa` on or off
+    /// ([`crate::motion`]); off by default.
+    pub fn set_motion_vectors(&mut self, on: bool) {
+        self.motion_enabled = on;
+        if !on {
+            self.motion = None;
+        }
     }
 
     /// Puts the factory's stages into the post chains, if both exist.
@@ -758,8 +774,17 @@ impl WgpuBackend {
             }
             let projection = gl_projection_to_wgpu(&v.projection_matrix);
             self.taa_view = Some((TaaView::new(&projection, &v.world.model_matrix, v.ori.origin.0, self.taa_frame), refdef.time));
+            let mut f = self.frame.borrow_mut();
+            f.motion.recording = self.motion_enabled && self.post.taa;
+            f.motion.jitter = self.view_jitter.unwrap_or([0.0; 2]);
         }
         let r = self.rb_render_draw_surf_list(tr, first, num);
+        if main {
+            if tr.tess.num_indexes != 0 {
+                tr.rb_end_surface()?;
+            }
+            self.frame.borrow_mut().motion.recording = false;
+        }
         self.view_jitter = None;
         r?;
         if world {
@@ -973,7 +998,13 @@ impl WgpuBackend {
                         let inputs = ViewInputs { reflections: ssr, sun };
                         gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, &inputs, &settings);
                         if let Some((v, _)) = &taa_view {
-                            gfx.post_surface.apply_taa(device, encoder, &s.color_view, &s.depth_sample_view, vp, v);
+                            let motion = if self.motion_enabled {
+                                let m = self.motion.get_or_insert_with(|| MotionPass::new(device));
+                                m.draw(device, encoder, &frame.motion, v, vp, (tw, th), &gfx.vertices.buffer, &gfx.indices.buffer)
+                            } else {
+                                None
+                            };
+                            gfx.post_surface.apply_taa(device, encoder, &s.color_view, &s.depth_sample_view, vp, v, motion);
                         }
                         if let Some((v, time)) = &camera_view {
                             gfx.post_surface.apply_camera(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, (v, *time), &settings);

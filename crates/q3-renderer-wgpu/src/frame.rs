@@ -128,6 +128,9 @@ pub struct Frame {
     pub shadow: ShadowRecording,
     /// Their dlight shadows (our extension).
     pub dlight: DlightRecording,
+    /// Motion vectors of the main view's models (our extension,
+    /// [`crate::motion`]).
+    pub motion: crate::motion::MotionRecording,
     /// `r_ssr` is on: record the reflective surfaces (our extension).
     pub ssr: bool,
     /// The reflective surfaces of the recorded views ([`crate::reflect`]).
@@ -164,6 +167,7 @@ impl Frame {
             batch_indices: None,
             shadow: ShadowRecording::default(),
             dlight: DlightRecording::default(),
+            motion: Default::default(),
             ssr: false,
             reflect: Vec::new(),
             reflect_start: 0,
@@ -190,6 +194,7 @@ impl Frame {
         self.batch_indices = None;
         self.shadow.clear();
         self.dlight.clear();
+        self.motion.clear();
         self.reflect.clear();
         self.reflect_start = 0;
     }

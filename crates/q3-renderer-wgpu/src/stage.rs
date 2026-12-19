@@ -49,6 +49,7 @@ use q3_renderer::{
 use q3_shared::com_printf;
 use q3_shared::math::Vec3;
 use q3_shared::surfaceflags::{SURF_NODLIGHT, SURF_SKY};
+use q3_shared::tr_types::{RF_DEPTHHACK, RF_FIRST_PERSON};
 
 use crate::frame::{Frame, TexBinding};
 use crate::lighting::{self, LightingSettings};
@@ -173,6 +174,29 @@ fn batch_indices(tr: &TrRenderer, frame: &mut Frame) -> (u32, u32) {
     let b = frame.push_indices(&tr.tess.indexes[..n]);
     frame.batch_indices = Some(b);
     b
+}
+
+/// The batch's positions for the motion vectors ([`crate::motion`]): a
+/// depth-writing batch of a scene entity in the main view, not the
+/// first-person weapon.
+fn record_motion(tr: &TrRenderer, frame: &mut Frame) {
+    if !frame.motion.recording || tr.tess.current_stage_iterator == StageIterator::Sky {
+        return;
+    }
+    let EntityRef::Scene(index) = tr.back_end.current_entity else { return };
+    let e = &tr.entity(tr.back_end.current_entity).e;
+    if e.renderfx & (RF_DEPTHHACK | RF_FIRST_PERSON) != 0 {
+        return;
+    }
+    let sh = &tr.tr.shaders[tr.tess.shader];
+    if !sh.stages.first().is_some_and(|s| s.state_bits & GLS_DEPTHMASK_TRUE != 0) || tr.tess.num_indexes == 0 {
+        return;
+    }
+    let entity = frame.motion.entity_slot(index, e);
+    let t = &*tr.tess;
+    let base = frame.push_vertices((0..t.num_vertexes).map(|i| StageVertex { position: [t.xyz[i][0], t.xyz[i][1], t.xyz[i][2]], tc0: [0.0; 2], tc1: [0.0; 2], color: [0; 4] }));
+    let (first_index, index_count) = batch_indices(tr, frame);
+    frame.motion.batches.push(crate::motion::MotionBatch { first_index, index_count, base_vertex: base, entity });
 }
 
 /// The batch's vertexes with the stage's texture coordinates and colours.
@@ -877,6 +901,7 @@ impl TessSink for WgpuTessSink {
         }
         frame.batch_indices = None;
         self.lit = lighting::settings();
+        record_motion(tr, &mut frame);
         let r = match tr.tess.current_stage_iterator {
             StageIterator::Generic => self.stage_iterator_generic(tr, &mut frame),
             StageIterator::Sky => self.stage_iterator_sky(tr, &mut frame),

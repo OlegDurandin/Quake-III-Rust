@@ -740,7 +740,7 @@ fn taa_frames(
     for i in 0..frames {
         let (scene_tex, scene) = g.scene(w, h, &rgb(i));
         let (_depth_tex, d) = g.depth(w, h, &depth(i));
-        g.run(|e| chain.apply_taa(&g.device, e, &scene, &d, [0, 0, w, h], &view(i)));
+        g.run(|e| chain.apply_taa(&g.device, e, &scene, &d, [0, 0, w, h], &view(i), None));
         out = g.read_f16(&scene_tex);
     }
     out
