@@ -83,6 +83,7 @@ mod tests;
 pub use bloom::{LEVELS, gaussian_taps, level_sizes};
 pub use present::{TONEMAP_KNEE, present_curve};
 pub use ssao::{DepthReconstruction, SAMPLES, SSAO_AO_STUB, SSAO_WGSL, gl_to_wgpu_projection, kernel};
+pub use ssr::{SSR_DIR_STUB, SSR_WGSL};
 pub use taa::TaaView;
 
 use wgpu::util::DeviceExt;
@@ -312,7 +313,7 @@ impl PostChain {
             present: present::PresentPass::new(device, output_format),
             bloom: bloom::BloomPass::new(device),
             ssao: ssao::SsaoPass::new(device, &[]),
-            ssr: ssr::SsrPass::new(device),
+            ssr: ssr::SsrPass::new(device, &[]),
             volumetric: volumetric::VolumetricPass::new(device),
             taa: taa::TaaPass::new(device),
             camera: camera::CameraPass::new(device),
@@ -352,12 +353,15 @@ impl PostChain {
     }
 
     /// Rebuilds the passes whose shaders `patches` change (the SSAO's
-    /// `fs_ao`, [`SSAO_AO_STUB`]) with them applied; an empty list puts
-    /// the built-in ones back.
+    /// `fs_ao`, [`SSAO_AO_STUB`]; the reflections' `ssr_dir`,
+    /// [`SSR_DIR_STUB`]) with them applied; an empty list puts the
+    /// built-in ones back.
     pub fn set_patches(&mut self, device: &wgpu::Device, patches: &[crate::pipelines::ShaderPatch]) {
         self.ssao = ssao::SsaoPass::new(device, patches);
+        self.ssr = ssr::SsrPass::new(device, patches);
         if self.size.0 > 0 && self.size.1 > 0 {
             self.ssao.resize(device, self.size.0, self.size.1);
+            self.ssr.resize(device, self.size.0, self.size.1);
         }
     }
 

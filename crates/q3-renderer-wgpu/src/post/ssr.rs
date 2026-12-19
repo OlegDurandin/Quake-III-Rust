@@ -26,6 +26,17 @@
 
 use super::{DepthReconstruction, SsrSettings};
 use bytemuck::{Pod, Zeroable};
+use std::cell::Cell;
+
+/// The pass's shader.
+pub const SSR_WGSL: &str = include_str!("../shaders/post/ssr.wgsl");
+
+/// The direction of the reflection ray, the mirror direction: a
+/// [`crate::pipelines::ShaderPatch`] stub (exact text). Its uniforms'
+/// `misc.w` is a frame counter, 0..63, for a stochastic replacement.
+pub const SSR_DIR_STUB: &str = r#"fn ssr_dir(v: vec3<f32>, n: vec3<f32>, fc: vec2<f32>, f0: f32) -> vec3<f32> {
+	return reflect(v, n);
+}"#;
 
 /// Steps of the march, before the bisection.
 pub const STEPS: u32 = 40;
@@ -47,7 +58,7 @@ struct SsrUniforms {
     proj: [f32; 4],
     /// Off-centre terms, first step, growth.
     off: [f32; 4],
-    /// Reach, steps, show, unused.
+    /// Reach, steps, show, the frame (0..63).
     misc: [f32; 4],
 }
 
@@ -60,11 +71,14 @@ pub(super) struct SsrPass {
     mask: Option<wgpu::TextureView>,
     /// The reflections: colour and weight.
     target: Option<wgpu::TextureView>,
+    /// Counts the applications, for `misc.w`.
+    frame: Cell<u32>,
 }
 
 impl SsrPass {
-    pub(super) fn new(device: &wgpu::Device) -> SsrPass {
-        let module = super::module(device, "post ssr", include_str!("../shaders/post/ssr.wgsl"));
+    /// The pass, its shader with `patches` applied (see [`SSR_DIR_STUB`]).
+    pub(super) fn new(device: &wgpu::Device, patches: &[crate::pipelines::ShaderPatch]) -> SsrPass {
+        let module = super::module(device, "post ssr", &crate::pipelines::patch_source(SSR_WGSL, patches));
         let (trace_bgl, trace_layout) = super::layout(
             device,
             "post ssr",
@@ -95,6 +109,7 @@ impl SsrPass {
             blend_bgl,
             mask: None,
             target: None,
+            frame: Cell::new(0),
         }
     }
 
@@ -133,8 +148,9 @@ impl SsrPass {
             vp: [x as f32, y as f32, w as f32, h as f32],
             proj: [proj.scale[0], proj.scale[1], proj.a, proj.b],
             off: [proj.offset[0], proj.offset[1], first_step(), STEP_GROWTH],
-            misc: [MAX_DISTANCE, STEPS as f32, if s.show { 1.0 } else { 0.0 }, 0.0],
+            misc: [MAX_DISTANCE, STEPS as f32, if s.show { 1.0 } else { 0.0 }, self.frame.get() as f32],
         };
+        self.frame.set((self.frame.get() + 1) % 64);
         let ub = super::uniforms(device, "post ssr", &u);
         let tv = wgpu::BindingResource::TextureView;
         let bg = super::bind_group(

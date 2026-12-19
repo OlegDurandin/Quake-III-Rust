@@ -15,7 +15,8 @@ struct Ssr {
 	proj: vec4<f32>,
 	// off-centre terms of the projection, first step, step growth
 	off: vec4<f32>,
-	// reach, steps, show (1: the reflections alone), unused
+	// reach, steps, show (1: the reflections alone), the frame (0..63,
+	// for noise in a patched `ssr_dir`)
 	misc: vec4<f32>,
 };
 
@@ -89,6 +90,13 @@ fn dither(fc: vec2<f32>) -> f32 {
 	return fract(52.9829189 * fract(dot(fc, vec2<f32>(0.06711056, 0.00583715))));
 }
 
+// The direction of the reflection ray from the view direction `v` off
+// the normal `n` at pixel `fc` of reflectance `f0`: the mirror direction
+// (replaceable, ssr.rs's SSR_DIR_STUB).
+fn ssr_dir(v: vec3<f32>, n: vec3<f32>, fc: vec2<f32>, f0: f32) -> vec3<f32> {
+	return reflect(v, n);
+}
+
 fn show() -> bool {
 	return u.misc.z > 0.5;
 }
@@ -106,7 +114,7 @@ fn fs_trace(in: VsOut) -> @location(0) vec4<f32> {
 	let p = eye_pos(fc, d);
 	let n = normal_at(fc, p);
 	let v = normalize(p);
-	let r = reflect(v, n);
+	let r = ssr_dir(v, n, fc, f0);
 	let cos_t = clamp(-dot(v, n), 0.0, 1.0);
 	// Schlick's curve, rising only to twice the reflectance at grazing
 	// angles: the surfaces are rough, not mirrors
