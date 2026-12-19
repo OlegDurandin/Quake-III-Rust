@@ -704,3 +704,5 @@ impl Ctx<'_> {
 
 #[cfg(test)]
 mod ffa_test;
+#[cfg(test)]
+mod damage_test;

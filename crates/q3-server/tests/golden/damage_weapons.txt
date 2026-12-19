@@ -1,0 +1,10 @@
+# weapon: first hit damage (health + armor), frames to first hit, target speed after it
+1: 50 10 250.0
+2: 7 7 35.0
+3: 100 10 500.0
+4: 100 14 498.0
+5: 100 13 500.0
+6: 8 10 40.0
+7: 100 10 500.0
+8: 20 11 100.0
+9: 100 11 500.0

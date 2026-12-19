@@ -269,7 +269,8 @@ impl MapBuilder {
 /// A compiled test map.
 #[derive(Debug, Clone)]
 pub struct Compiled {
-    /// The `fs_basepath` holding `baseq3/maps/<name>.bsp`.
+    /// The `fs_basepath` holding `baseq3/maps/<name>.bsp` and a
+    /// `baseq3/default.cfg` of our own, enough for the engine's filesystem.
     pub base_path: PathBuf,
     /// The `.bsp` file.
     pub bsp: PathBuf,
@@ -297,6 +298,8 @@ pub fn compile(name: &str, map: &MapBuilder) -> Compiled {
     std::fs::create_dir_all(game.join("scripts")).unwrap();
     std::fs::write(game.join("scripts/testmaps.shader"), SHADERS).unwrap();
     std::fs::write(game.join("scripts/shaderlist.txt"), "testmaps\n").unwrap();
+    // the filesystem checks that the base game has a default.cfg
+    std::fs::write(game.join("default.cfg"), "// q3-testmaps: no settings\n").unwrap();
     let map_path = game.join(format!("maps/{name}.map"));
     std::fs::write(&map_path, map.to_map()).unwrap();
     q3_map::bsp::main(&[map_path.to_string_lossy().into_owned()])

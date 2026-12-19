@@ -1665,6 +1665,7 @@ dependencies = [
  "q3-common",
  "q3-game",
  "q3-shared",
+ "q3-testmaps",
  "q3-vm",
 ]
 

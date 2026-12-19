@@ -18,3 +18,4 @@ q3-game.workspace = true
 
 [dev-dependencies]
 q3-bg.workspace = true
+q3-testmaps.workspace = true
