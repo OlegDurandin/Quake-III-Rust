@@ -89,7 +89,9 @@ pub mod tr_main;
 pub mod tr_marks;
 pub mod tr_mesh;
 pub mod tr_model;
+pub mod tr_model_gltf;
 pub mod tr_model_smooth;
+pub mod tr_props;
 pub mod tr_noise;
 pub mod tr_scene;
 pub mod tr_shade;
@@ -1515,6 +1517,8 @@ pub struct TrRenderer {
     /// Made by [`TrRenderer::with_backend`]: true even while the backend
     /// is taken out.
     pub has_backend: bool,
+    /// Our extension (stage 4): the world's static props ([`tr_props`]).
+    pub props: Vec<RefEntity>,
 }
 
 impl TrRenderer {
@@ -1551,6 +1555,7 @@ impl TrRenderer {
             backend: None,
             tess_sink: None,
             has_backend: false,
+            props: Vec::new(),
         }
     }
 

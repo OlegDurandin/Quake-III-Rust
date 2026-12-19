@@ -30,7 +30,7 @@ const NUM_BEAM_SEGS: usize = 6;
 /// Decodes an MD3 lat/long normal with the sine table (`LerpMeshVertexes`):
 /// X = cos(lat) * sin(long), Y = sin(lat) * sin(long), Z = cos(long).
 #[inline]
-fn decode_md3_normal(sin_table: &[f32; FUNCTABLE_SIZE], normal: i16) -> [f32; 3] {
+pub(crate) fn decode_md3_normal(sin_table: &[f32; FUNCTABLE_SIZE], normal: i16) -> [f32; 3] {
     let n = normal as i32;
     let lat = (((n >> 8) & 0xff) as usize) * (FUNCTABLE_SIZE / 256);
     let lng = ((n & 0xff) as usize) * (FUNCTABLE_SIZE / 256);

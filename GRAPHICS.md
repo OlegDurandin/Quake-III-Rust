@@ -537,6 +537,22 @@ in its own colour. Occlusion is not used yet. Retail data has no material
 maps, so retail maps look exactly as before. PNG images load too
 (ioquake3's loader).
 
+### glTF models and static props (all renderers)
+
+A model name ending in `.glb` or `.gltf` loads a glTF 2.0 file (meshes of
+the default scene with their node transforms, metallic-roughness
+materials, embedded or neighbouring PNG and JPEG images) as a one-frame
+MD3, so it is drawn and lit like any other model. One glTF metre is 32 map
+units, glTF +Y up is Quake +Z, the asset's front (+Z) faces Quake +X. Each
+material becomes the default model shader of its base colour (times its
+factor), with its normal and roughness-metallic textures as the material
+maps above; a shader script named `<model>_<material>` replaces it (for
+blending, glow or two sides). A map places models with `misc_prop`
+entities (`model`, `origin`, `angles` or `angle`, `modelscale`): the
+renderer adds them to every view of the world, lit by the light grid,
+casting the sun and dynamic light shadows. `r_staticProps 0` hides them.
+The game ignores the entity.
+
 ## Fixes
 
 - **Multisampling on macOS.** The macOS window (NSOpenGL) did not ask

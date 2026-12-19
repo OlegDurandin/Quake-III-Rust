@@ -241,6 +241,10 @@ impl TrRenderer {
         if self.tr.world.is_none() && fd.rdflags & RDF_NOWORLDMODEL == 0 {
             drop_error!("R_RenderScene: NULL worldmodel");
         }
+        // our extension: the world's static props join the scene
+        if fd.rdflags & RDF_NOWORLDMODEL == 0 {
+            self.r_add_props()?;
+        }
 
         let rd = &mut self.tr.refdef;
         rd.text = fd.text;

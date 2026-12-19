@@ -1529,7 +1529,9 @@ impl TrRenderer {
         // only set tr.world now that we know the entire level has loaded
         // properly
         self.tr.world = Some(Box::new(result?));
-        Ok(())
+        // our extension: the static props
+        self.r_register_props(com)
+
     }
 
     /// `RE_SetWorldVisData`: the collision model's PVS, used instead of the

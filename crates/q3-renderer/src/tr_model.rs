@@ -594,6 +594,29 @@ impl TrRenderer {
 
         self.tr.models[mi].num_lods = 0;
 
+        // our extension (stage 4): a glTF model, one lod
+        if crate::tr_model_gltf::is_gltf(name) {
+            let md3 = match com.fs.read_file(name) {
+                Some(buf) => self.r_load_gltf(com, &buf, name)?,
+                None => {
+                    com_dprintf!("^3WARNING: RE_RegisterModel: couldn't load {}\n", name);
+                    None
+                }
+            };
+            let m = &mut self.tr.models[mi];
+            return Ok(match md3 {
+                Some(md3) => {
+                    m.num_lods = 1;
+                    m.data = ModelData::Mesh(vec![Rc::new(md3)]);
+                    mi as i32
+                }
+                None => {
+                    m.data = ModelData::Bad;
+                    0
+                }
+            });
+        }
+
         // load the files
         let mut md3s: [Option<Rc<Md3>>; MD3_MAX_LODS] = Default::default();
         let mut num_loaded = 0;

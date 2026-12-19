@@ -1,0 +1,9 @@
+[package]
+name = "q3-gltf"
+description = "glTF 2.0 meshes and PBR materials in Quake III's axes and units, for the renderer and the map compiler (our extension, stage 4)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gltf = { version = "1", default-features = false, features = ["utils", "names"] }
