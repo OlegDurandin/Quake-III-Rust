@@ -496,6 +496,23 @@ was busier than for the numbers above, about 155 fps without them):
 depth of field about 0.7 ms a frame, motion blur and the lens effects
 about 0.3 ms each, all of them about 1.4 ms.
 
+### The new renderer (next)
+
+`cl_renderer next` (latched) is the renderer of the modernisation
+([DECISIONS.md](DECISIONS.md)). It starts as the wgpu renderer and takes
+the frame over one step at a time; every setting of the wgpu renderer
+works in it too. Steps so far:
+
+| Cvar | Default | What it does |
+|---|---|---|
+| `r_toneMap` | `1` | How light above white reaches the screen. `0`: as the wgpu renderer (clip, or the `r_tonemap` shoulder, per colour channel). `1`: by luminance in linear light; everything below about three quarters of full brightness is left exactly as retail shows it, brighter light rolls off smoothly to white (or to the peak of an HDR display) and keeps its hue instead of turning white or yellow. `2`: the ACES curve, scaled so mid grey stays where it was: more contrast, deeper shadows. Takes effect at once. |
+| `r_exposure` | `0` | Exposure in stops before the curve (`1` doubles the light, `-1` halves it), from -8 to 8. Takes effect at once. |
+
+On retail maps with the default overbright the difference from `wgpu` is
+small (within run-to-run noise in `tools/parity/compare.sh q3dm17
+"wgpu next"`): it shows on items and lights that are brighter than white.
+It costs nothing measurable (`benchmarks/renderers.sh`).
+
 ## Fixes
 
 - **Multisampling on macOS.** The macOS window (NSOpenGL) did not ask

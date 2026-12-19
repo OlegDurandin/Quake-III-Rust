@@ -10,3 +10,5 @@ q3-common.workspace = true
 q3-shared.workspace = true
 q3-renderer.workspace = true
 q3-renderer-wgpu.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true

@@ -8,12 +8,17 @@
 //! reflections, GI). The `gl` and `wgpu` renderers stay unchanged for
 //! comparison.
 //!
-//! Stage 2 state: no step taken yet; [`NextBackend`] forwards everything.
+//! Steps taken:
+//! 1. HDR and tone mapping ([`tonemap`]): the present step, by luminance in
+//!    linear light (`r_toneMap`, `r_exposure`).
 
-use std::cell::RefCell;
+pub mod tonemap;
+
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use q3_common::common::Common;
+use q3_common::cvar::{CvarRef, flags};
 use q3_common::error::Q3Result;
 use q3_renderer::backend::{Backend, TessSink};
 use q3_renderer::glimp::{PresentParams, SurfaceWindow};
@@ -21,6 +26,7 @@ use q3_renderer::tr_image::UploadPlan;
 use q3_renderer::{Image, ImageIndex, RenderCommand, TrRenderer};
 use q3_renderer_wgpu::frame::Frame;
 use q3_renderer_wgpu::{WgpuBackend, WgpuTessSink};
+use tonemap::{Operator, ToneFactory, ToneSettings};
 
 /// The new renderer drawing into `window`, not yet started (the client's
 /// `BeginRegistration` runs `R_Init`, which opens the window and makes the
@@ -28,7 +34,8 @@ use q3_renderer_wgpu::{WgpuBackend, WgpuTessSink};
 pub fn create(window: Box<dyn SurfaceWindow>) -> TrRenderer {
     let frame = Rc::new(RefCell::new(Frame::new(q3_renderer_wgpu::backend::initial_targets())));
     let base = WgpuBackend::new(window, frame.clone());
-    TrRenderer::with_backend(Box::new(NextBackend { base }), Box::new(NextTessSink { base: WgpuTessSink::new(frame) }))
+    let backend = NextBackend { base, tone: Rc::new(Cell::new(ToneSettings::default())), cvars: None };
+    TrRenderer::with_backend(Box::new(backend), Box::new(NextTessSink { base: WgpuTessSink::new(frame) }))
 }
 
 /// The back end of `cl_renderer next`: the wgpu back end it is taking
@@ -36,12 +43,43 @@ pub fn create(window: Box<dyn SurfaceWindow>) -> TrRenderer {
 pub struct NextBackend {
     /// The current wgpu back end, which still draws what no step has taken.
     base: WgpuBackend,
+    /// The tone mapping settings, shared with the passes of [`ToneFactory`].
+    tone: Rc<Cell<ToneSettings>>,
+    /// The renderer's own cvars, registered by `init`.
+    cvars: Option<NextCvars>,
+}
+
+/// The cvars of `cl_renderer next` (archived; read every frame).
+struct NextCvars {
+    /// `r_toneMap`: 0 retail's curve, 1 neutral (default), 2 ACES.
+    tone_map: CvarRef,
+    /// `r_exposure`: stops of exposure before the curve.
+    exposure: CvarRef,
+}
+
+impl NextBackend {
+    /// The settings of this frame, from the cvars.
+    fn read_cvars(&mut self) {
+        if let Some(c) = &self.cvars {
+            let ev = c.exposure.value();
+            self.tone.set(ToneSettings {
+                op: Operator::from_cvar(c.tone_map.integer()),
+                exposure_ev: if ev.is_finite() { ev.clamp(-8.0, 8.0) } else { 0.0 },
+            });
+        }
+    }
 }
 
 impl Backend for NextBackend {
     fn init(&mut self, tr: &mut TrRenderer, com: &mut Common) -> Q3Result<()> {
+        self.cvars = Some(NextCvars {
+            tone_map: com.cvars.get("r_toneMap", "1", flags::ARCHIVE),
+            exposure: com.cvars.get("r_exposure", "0", flags::ARCHIVE),
+        });
+        self.read_cvars();
+        self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (stage 2: drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
@@ -51,6 +89,7 @@ impl Backend for NextBackend {
         self.base.update_image(index, width, height, rgba);
     }
     fn execute(&mut self, tr: &mut TrRenderer, com: &mut Common, cmds: &[RenderCommand]) -> Q3Result<()> {
+        self.read_cvars();
         self.base.execute(tr, com, cmds)
     }
     fn set_present(&mut self, params: PresentParams) {

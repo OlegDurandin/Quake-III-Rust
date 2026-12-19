@@ -1647,10 +1647,12 @@ dependencies = [
 name = "q3-renderer-next"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "q3-common",
  "q3-renderer",
  "q3-renderer-wgpu",
  "q3-shared",
+ "wgpu",
 ]
 
 [[package]]
