@@ -209,6 +209,7 @@ to `target/bench/renderers-<date>.csv`.
 ```sh
 bash benchmarks/renderers.sh                    # gl wgpu next × r_quality 0 2 3, 5 runs
 bash benchmarks/renderers.sh "wgpu next" "2" 9  # one cell, more runs
+bash benchmarks/renderers.sh next 2 3 "+set r_softShadows 0"  # with extra cvars
 ```
 
 The script refuses to run on battery (macOS lowers the clocks);

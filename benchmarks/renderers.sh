@@ -1,5 +1,5 @@
 #!/bin/bash
-# renderers.sh [renderers] [qualities] [runs] -- FPS of the renderers at the
+# renderers.sh [renderers] [qualities] [runs] [extra] -- FPS of the renderers at the
 # target resolution of AUDIT.md: 2560x1440 (a 1280x720-point window on a
 # 2x Retina display), `timedemo 1` of the retail `demo four`, vsync and the
 # frame cap off, a fresh profile per run.
@@ -7,6 +7,7 @@
 #   renderers   default "gl wgpu next"
 #   qualities   r_quality levels, default "0 2 3"
 #   runs        measured runs per cell, default 5
+#   extra       cvars for every run, e.g. "+set r_softShadows 0"
 #
 # Each cell gets one warm-up run that is not counted (shader compilation,
 # file cache, GPU clocks), then <runs> measured ones. Prints a Markdown
@@ -15,7 +16,7 @@
 # ../Quake-III-Arena/build and a release build. Run nothing else meanwhile.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-renderers=${1:-gl wgpu next}; qualities=${2:-0 2 3}; runs=${3:-5}
+renderers=${1:-gl wgpu next}; qualities=${2:-0 2 3}; runs=${3:-5}; extra=${4:-}
 base="$root/../Quake-III-Arena/build"
 [[ -f $base/baseq3/pak0.pk3 ]] || { echo "no retail data in $base" >&2; exit 1; }
 # Q3_BENCH_ALLOW_BATTERY=1 only to try the script: on battery macOS lowers
@@ -34,7 +35,7 @@ one() { # renderer quality -> fps
   perl -e 'alarm 300; exec @ARGV' "$bin" +set fs_basepath "$base" +set fs_homepath "$home" \
     +set com_introplayed 1 +set r_fullscreen 0 +set r_mode -1 +set r_customwidth 1280 +set r_customheight 720 \
     +set r_swapInterval 0 +set com_maxfps 0 +set in_mouse 0 +set s_volume 0 \
-    +set cl_renderer "$1" +set r_quality "$2" +set timedemo 1 +set nextdemo quit +demo four > "$home/log" 2>&1 || true
+    +set cl_renderer "$1" +set r_quality "$2" $extra +set timedemo 1 +set nextdemo quit +demo four > "$home/log" 2>&1 || true
   local fps; fps=$(grep -oE '[0-9.]+ fps' "$home/log" | tail -1 | cut -d' ' -f1)
   rm -rf "$home"
   echo "${fps:-NaN}"

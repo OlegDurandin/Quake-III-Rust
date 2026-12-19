@@ -209,6 +209,7 @@ Apple M5. `benchmarks/renderers.sh` измеряет это для трёх ре
 ```sh
 bash benchmarks/renderers.sh                    # gl wgpu next × r_quality 0 2 3, 5 прогонов
 bash benchmarks/renderers.sh "wgpu next" "2" 9  # одна клетка, больше прогонов
+bash benchmarks/renderers.sh next 2 3 "+set r_softShadows 0"  # с дополнительными cvar
 ```
 
 Скрипт отказывается работать от батареи (macOS снижает частоты);

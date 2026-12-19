@@ -118,14 +118,22 @@ pub fn lit_shadow_wgsl() -> String {
     LIT_WGSL.replace(DLIGHT_SHADOW_STUB, DLIGHT_SHADOW_WGSL)
 }
 
-/// The `specular` function of lit.wgsl (normalised Blinn-Phong, see
-/// [`crate::lighting::specular`]), which another back end may replace
-/// ([`PipelineCache::with_specular`]): `fn specular(n: vec3<f32>, l:
-/// vec3<f32>, v: vec3<f32>, lum: f32) -> f32`, the highlight of light `l`
-/// seen from `v` on normal `n` (unit vectors) for a texel of luminance
-/// `lum`, times N·L; it may use the override constant `SPECULAR_SCALE`.
-pub const SPECULAR_STUB: &str = r#"// lighting::specular: normalised Blinn-Phong, gloss from the luminance.
-fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 {
+/// A replacement of one function of the lit and sun shadow shaders, by
+/// which another back end changes the lighting without copying the
+/// shaders ([`PipelineCache::with_patches`]). `stub` is the function's
+/// whole text as in the shader (one of the `*_STUB` constants), `with` the
+/// new function: same name and signature.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShaderPatch {
+    pub stub: &'static str,
+    pub with: String,
+}
+
+/// lit.wgsl's `specular` (normalised Blinn-Phong, see
+/// [`crate::lighting::specular`]): the highlight of light `l` seen from
+/// `v` on normal `n` (unit vectors) for a texel of luminance `lum`, times
+/// N·L; it may use the override constant `SPECULAR_SCALE`.
+pub const SPECULAR_STUB: &str = r#"fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 {
     let n_l = dot(n, l);
     let h = normalize(l + v + vec3<f32>(0.0, 0.0, 1e-6));
     let g = clamp(lum, 0.0, 1.0);
@@ -133,17 +141,62 @@ fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 {
     let gloss = SPECULAR_SCALE * g;
     return select(0.0, gloss * (s + 8.0) / 25.132741 * pow(max(dot(n, h), 0.0), s) * n_l, n_l > 0.0);
 }
-
 "#;
 
-/// lit.wgsl, with the dlight shadow lookup if `shadow`, and `specular` in
-/// place of [`SPECULAR_STUB`] if given.
-pub fn lit_source(shadow: bool, specular: Option<&str>) -> String {
-    let src = if shadow { lit_shadow_wgsl() } else { LIT_WGSL.to_owned() };
-    match specular {
-        Some(f) => src.replace(SPECULAR_STUB, f),
-        None => src,
+/// shadow.wgsl's `pcf`: the sun's shadow filter at map coordinates and
+/// depth `c` of cascade `layer` (1 lit, 0 shadowed). It may read
+/// `shadow_map` (also with `textureLoad`), `shadow_samp` and `cas`.
+pub const SUN_PCF_STUB: &str = r#"fn pcf(c: vec3<f32>, layer: u32) -> f32 {
+    if (c.z >= 1.0 || (cas.drawn & (1u << layer)) == 0u) {
+        return 1.0; // beyond the depth range, or no caster in the cascade
     }
+    let texel = 1.0 / f32(textureDimensions(shadow_map).x);
+    var sum = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let w = f32((2 - abs(x)) * (2 - abs(y)));
+            sum += w * textureSampleCompareLevel(shadow_map, shadow_samp, c.xy + vec2<f32>(f32(x), f32(y)) * texel, i32(layer), c.z);
+        }
+    }
+    return sum / 16.0;
+}
+"#;
+
+/// shadow.wgsl's `margin`: how far (uv) the filter reaches, which a
+/// cascade must hold around a receiver to be picked.
+pub const SUN_MARGIN_STUB: &str = r#"fn margin() -> f32 {
+    return 2.5 / f32(textureDimensions(shadow_map).x);
+}
+"#;
+
+/// dlight_shadow.wgsl's `dlight_pcf`: a dlight shadow's filter (see its
+/// comment). It may read `dl_map`, `dl_samp` and `dls`.
+pub const DLIGHT_PCF_STUB: &str = r#"fn dlight_pcf(uv: vec2<f32>, layer: i32, depth: f32, k: f32) -> f32 {
+    // 3x3 tent of bilinear comparisons, as the sun's pcf
+    let texel = dls.misc.y;
+    var sum = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let w = f32((2 - abs(x)) * (2 - abs(y)));
+            sum += w * textureSampleCompareLevel(dl_map, dl_samp, uv + vec2<f32>(f32(x), f32(y)) * texel, layer, depth);
+        }
+    }
+    return sum / 16.0;
+}
+"#;
+
+/// `src` with `patches` applied (those whose stub it holds).
+pub fn patch_source(src: &str, patches: &[ShaderPatch]) -> String {
+    let mut out = src.to_owned();
+    for p in patches {
+        out = out.replace(p.stub, &p.with);
+    }
+    out
+}
+
+/// lit.wgsl, with the dlight shadow lookup if `shadow`, patched.
+pub fn lit_source(shadow: bool, patches: &[ShaderPatch]) -> String {
+    patch_source(&if shadow { lit_shadow_wgsl() } else { LIT_WGSL.to_owned() }, patches)
 }
 
 /// The `GLS_*` bits that select pipeline state; [`PipelineKey::new`]
@@ -654,23 +707,23 @@ pub struct PipelineCache {
 
 impl PipelineCache {
     pub fn new(device: &wgpu::Device, polygon_offset: PolygonOffset) -> PipelineCache {
-        PipelineCache::with_specular(device, polygon_offset, None)
+        PipelineCache::with_patches(device, polygon_offset, &[])
     }
 
-    /// [`PipelineCache::new`] with `specular` in place of the lit passes'
-    /// Blinn-Phong ([`SPECULAR_STUB`]): how `q3-renderer-next` puts in its
-    /// own BRDF.
-    pub fn with_specular(device: &wgpu::Device, polygon_offset: PolygonOffset, specular: Option<&str>) -> PipelineCache {
+    /// [`PipelineCache::new`] with `patches` applied to the lit and sun
+    /// shadow shaders: how `q3-renderer-next` puts in its own BRDF and
+    /// shadow filters.
+    pub fn with_patches(device: &wgpu::Device, polygon_offset: PolygonOffset, patches: &[ShaderPatch]) -> PipelineCache {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("q3 stage"),
             source: wgpu::ShaderSource::Wgsl(STAGE_WGSL.into()),
         });
         let lit_module =
-            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit"), source: wgpu::ShaderSource::Wgsl(lit_source(false, specular).into()) });
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit"), source: wgpu::ShaderSource::Wgsl(lit_source(false, patches).into()) });
         let lit_shadow_module = device
-            .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit dlight shadow"), source: wgpu::ShaderSource::Wgsl(lit_source(true, specular).into()) });
+            .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit dlight shadow"), source: wgpu::ShaderSource::Wgsl(lit_source(true, patches).into()) });
         let shadow_module =
-            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 sun shadow"), source: wgpu::ShaderSource::Wgsl(SHADOW_WGSL.into()) });
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 sun shadow"), source: wgpu::ShaderSource::Wgsl(patch_source(SHADOW_WGSL, patches).into()) });
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("q3 draw uniforms"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1085,16 +1138,20 @@ impl SamplerCache {
 
 #[cfg(test)]
 mod tests {
-    /// The replaceable `specular` is lit.wgsl's text, so a replacement
-    /// lands (once, in both lit modules).
+    /// Every stub is its shader's text, once, so a patch lands.
     #[test]
-    fn specular_stub_is_in_lit_wgsl() {
+    fn stubs_are_in_the_shaders() {
         assert_eq!(LIT_WGSL.matches(SPECULAR_STUB).count(), 1);
+        assert_eq!(SHADOW_WGSL.matches(SUN_PCF_STUB).count(), 1);
+        assert_eq!(SHADOW_WGSL.matches(SUN_MARGIN_STUB).count(), 1);
+        assert_eq!(DLIGHT_SHADOW_WGSL.matches(DLIGHT_PCF_STUB).count(), 1);
+        let p = [ShaderPatch { stub: SPECULAR_STUB, with: "fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 { return 0.0; }\n".into() }];
         for shadow in [false, true] {
-            let src = lit_source(shadow, Some("fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 { return 0.0; }\n"));
+            let src = lit_source(shadow, &p);
             assert!(!src.contains(SPECULAR_STUB) && src.contains("{ return 0.0; }"));
         }
-        assert_eq!(lit_source(true, None), lit_shadow_wgsl());
+        assert_eq!(lit_source(true, &[]), lit_shadow_wgsl());
+        assert!(lit_shadow_wgsl().contains(DLIGHT_PCF_STUB));
     }
 
     use super::*;

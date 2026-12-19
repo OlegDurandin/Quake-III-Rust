@@ -44,6 +44,22 @@ fn dlight_cube(d: vec3<f32>, k: f32) -> vec4<f32> {
     return vec4<f32>(face, 0.5 + 0.5 * uv.x / ma, 0.5 - 0.5 * uv.y / ma, k * (1.0 - DL_NEAR / ma));
 }
 
+// The filter of a dlight shadow: `uv` and `depth` the receiver's in
+// layer `layer`, `k` its light's far / (far - NEAR) (the depth of a point
+// at distance `ma` along the face's axis is k * (1 - NEAR / ma)).
+fn dlight_pcf(uv: vec2<f32>, layer: i32, depth: f32, k: f32) -> f32 {
+    // 3x3 tent of bilinear comparisons, as the sun's pcf
+    let texel = dls.misc.y;
+    var sum = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let w = f32((2 - abs(x)) * (2 - abs(y)));
+            sum += w * textureSampleCompareLevel(dl_map, dl_samp, uv + vec2<f32>(f32(x), f32(y)) * texel, layer, depth);
+        }
+    }
+    return sum / 16.0;
+}
+
 fn dlight_shadow(l: vec3<f32>, n: vec3<f32>, slot: f32) -> f32 {
     let s = i32(round(slot));
     if (s < 0 || s > 3) {
@@ -65,15 +81,5 @@ fn dlight_shadow(l: vec3<f32>, n: vec3<f32>, slot: f32) -> f32 {
     if (c.w >= 1.0 || (u32(info.z) & (1u << face)) == 0u) {
         return 1.0; // beyond the far plane, or no caster in the face
     }
-    let layer = s * 6 + i32(face);
-    // 3x3 tent of bilinear comparisons, as the sun's pcf
-    let texel = dls.misc.y;
-    var sum = 0.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let w = f32((2 - abs(x)) * (2 - abs(y)));
-            sum += w * textureSampleCompareLevel(dl_map, dl_samp, c.yz + vec2<f32>(f32(x), f32(y)) * texel, layer, c.w);
-        }
-    }
-    return sum / 16.0;
+    return dlight_pcf(c.yz, s * 6 + i32(face), c.w, info.y);
 }
