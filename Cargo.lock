@@ -532,6 +532,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrovane"
+version = "0.1.0"
+dependencies = [
+ "fv-ui",
+ "q3-bg",
+ "q3-cgame",
+ "q3-common",
+ "quake3",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -603,6 +614,14 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "fv-ui"
+version = "0.1.0"
+dependencies = [
+ "q3-common",
+ "q3-ui",
 ]
 
 [[package]]

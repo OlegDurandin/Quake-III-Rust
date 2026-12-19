@@ -1,0 +1,98 @@
+**English** · [Русский](GAME.ru.md)
+
+# Ferrovane
+
+Stage 5 of the renderer replacement ([AUDIT.md](AUDIT.md)): an original
+game on the engine of this repository. It has its own name, setting,
+characters, weapons, level, sound, music and menus. It ships none of the
+Quake III data and none of its names. The engine (GPL code) is the only
+part it shares with the port.
+
+*Ferrovane* is a working title (a made-up word: *ferro* + *vane*; no game
+of that name was found in a web search on 2026-12-19). It lives in one
+place in the code (`ferrovane::GAME_NAME`), so it is cheap to change.
+
+## Concept
+
+A decommissioned automatic foundry at the top of a wind tower: the Vane.
+Its maintenance drones still run the old combat trials in the casting
+halls. The player is a drone pilot who joins the trials. It is an arena
+match: one player against drone opponents (bots), first to the frag limit.
+
+The look is industrial: concrete, scorched steel, warm molten light
+against cold daylight from the vents. The materials, lights, particles
+and decals are the ones from stage 4.
+
+## What is new and what is kept
+
+| Part | Ferrovane | Kept from the engine |
+|---|---|---|
+| Name, window, version, icon | own | — |
+| Data directory | `ferrovane/` instead of `baseq3/` (`com_basegame`, ioq3) | the pk3 filesystem |
+| Movement physics | unchanged | `q3-bg` pmove, locked by the stage 1 tests |
+| Weapons | own roster of six (below): names, models, sounds, effects, tuning; a few own behaviours | the weapon code paths (hitscan, projectile, beam, melee) |
+| Items | own health, armour, ammo and one power-up | item pickup code |
+| Opponents | four drone characters: own models, names, bot personalities and bot data files | the bot AI (`q3-botlib`, `ai_*`) |
+| Level | one original arena made in code, compiled by our q3map and bspc | q3map, bspc |
+| Sound and music | synthesized in code | the mixer |
+| Menus | a new, small native ui module | the ui module interface |
+| HUD | own art and fonts at the paths the cgame loads | the cgame HUD code |
+
+The rules of Ferrovane are a **profile** (`q3_bg::profile`). The
+`quake3` binary keeps the baseq3 profile, so every stage 1 golden test
+still checks the original behaviour unchanged. The `ferrovane` binary
+selects the Ferrovane profile at start-up, and the game and cgame read
+weapon and item data through it. This departs from AUDIT.md, which
+planned new models and sounds on the existing nine weapons. A reskin of
+the original roster would not be an original game, so the roster is our
+own.
+
+## Weapons
+
+| Slot | Name | Kind | Idea |
+|---|---|---|---|
+| 1 | Rivet Punch | melee | a pneumatic fist; short reach, strong knock-back |
+| 2 | Pulse Carbine | hitscan | the start weapon; steady, accurate, light damage |
+| 3 | Scatter Coil | pellets | a flat horizontal fan of pellets, wide at range |
+| 4 | Slag Lobber | projectile | a slow glob of molten metal under gravity; it bursts on a drone or after a short fuse |
+| 5 | Arc Welder | beam | a short, hot beam; damage every frame it touches |
+| 6 | Coil Lance | hitscan | a slow, heavy piercing shot that passes through drones |
+
+Weapons use engine slots internally; the player sees only these six.
+
+## Opponents
+
+Four maintenance drones with their own models and personalities (bot
+characteristics written for this game). Each has its own preferred weapon,
+aim and aggression:
+
+- **Tallow**: cautious, keeps distance, likes the Coil Lance.
+- **Gauge**: steady all-rounder.
+- **Rook**: aggressive, rushes in with the Scatter Coil.
+- **Cinder**: erratic and fast, loves the Slag Lobber.
+
+## Content and licences
+
+Everything is made in code in `crates/fv-content` (procedural textures,
+models, sounds, music, fonts, level) and listed in [ASSETS.md](ASSETS.md).
+The built game is `ferrovane` plus the `ferrovane/` data directory; it
+reads no file from the retail paks. `tools/ferrovane/check.sh` checks it
+before a release: the game runs with an empty retail directory, and the
+binary and data hold no Quake names.
+
+## Steps
+
+Each step is a small commit; `cargo test` and clippy after each.
+
+1. Profile switch, `com_basegame`, the `ferrovane` binary: own name,
+   window title, version, no master servers.
+2. Own data directory: `default.cfg`, a dot-matrix font for the console
+   and HUD, and HUD art. The game starts with no retail data.
+3. Menus: the `fv-ui` module (main menu, match set-up, settings, in-game
+   menu, connect screen).
+4. Weapons and items: the Ferrovane profile in bg, game and cgame;
+   weapon models and effects.
+5. Opponents: drone models with animation, bot data files, AAS.
+6. Sound and music, synthesized.
+7. The arena level.
+8. Packaging (`.app`, icon), the trademark check, screenshots and FPS.

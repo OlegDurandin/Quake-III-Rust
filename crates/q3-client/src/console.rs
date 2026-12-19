@@ -27,8 +27,6 @@ pub const DEFAULT_CONSOLE_WIDTH: i32 = 78;
 pub const SCREEN_WIDTH: i32 = 640;
 /// The virtual screen height (`SCREEN_HEIGHT`).
 pub const SCREEN_HEIGHT: i32 = 480;
-/// `Q3_VERSION`, drawn in the corner of the console.
-pub const Q3_VERSION: &str = "Q3 1.32b";
 /// `PM_INTERMISSION` (bg_public.h).
 const PM_INTERMISSION: i32 = 5;
 /// `COLOR_WHITE` as a color index.
@@ -574,8 +572,9 @@ impl ClCtx<'_> {
 
         // the version number
         self.cl.re.set_color(Some(G_COLOR_TABLE[1]));
-        let n = Q3_VERSION.len() as i32;
-        for (x, c) in Q3_VERSION.bytes().enumerate() {
+        let version = q3_common::product::get().console_version;
+        let n = version.len() as i32;
+        for (x, c) in version.bytes().enumerate() {
             self.scr_draw_small_char(
                 vid_width - (n - x as i32) * SMALLCHAR_WIDTH,
                 lines - (SMALLCHAR_HEIGHT + SMALLCHAR_HEIGHT / 2),

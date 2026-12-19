@@ -16,6 +16,7 @@
 pub mod items;
 pub mod misc;
 pub mod pmove;
+pub mod profile;
 mod slidemove;
 
 pub use items::{BG_ITEMLIST, BG_NUM_ITEMS, GItem};

@@ -1,0 +1,10 @@
+[package]
+name = "fv-ui"
+description = "Ferrovane's menus: a native ui module for the engine (GAME.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-ui.workspace = true
+q3-common.workspace = true
