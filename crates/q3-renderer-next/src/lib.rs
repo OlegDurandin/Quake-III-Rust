@@ -13,8 +13,11 @@
 //!    linear light (`r_toneMap`, `r_exposure`).
 //! 2. PBR ([`pbr`]): Cook-Torrance (GGX, Smith, Schlick) in place of the
 //!    Blinn-Phong highlights of `r_specular` (`r_pbr`).
+//! 3. Soft shadows ([`shadows`]): PCSS for the sun and dynamic light
+//!    shadows of `r_sunShadows` and `r_dlightShadows` (`r_softShadows`).
 
 pub mod pbr;
+pub mod shadows;
 pub mod tonemap;
 
 use std::cell::{Cell, RefCell};
@@ -28,6 +31,7 @@ use q3_renderer::glimp::{PresentParams, SurfaceWindow};
 use q3_renderer::tr_image::UploadPlan;
 use q3_renderer::{Image, ImageIndex, RenderCommand, TrRenderer};
 use q3_renderer_wgpu::frame::Frame;
+use q3_renderer_wgpu::pipelines::{SPECULAR_STUB, ShaderPatch};
 use q3_renderer_wgpu::{WgpuBackend, WgpuTessSink};
 use tonemap::{Operator, ToneFactory, ToneSettings};
 
@@ -67,6 +71,25 @@ fn pbr_enabled(com: &mut Common) -> bool {
     com.cvars.get("r_pbr", "1", flags::ARCHIVE | flags::LATCH).integer() != 0
 }
 
+/// `r_softShadows` (archived, latched): 1 (default) the PCSS of
+/// [`shadows`], 0 the wgpu renderer's 3x3 tent.
+fn soft_shadows_enabled(com: &mut Common) -> bool {
+    com.cvars.get("r_softShadows", "1", flags::ARCHIVE | flags::LATCH).integer() != 0
+}
+
+/// The functions `next` puts into the wgpu renderer's lit and shadow
+/// shaders, by its latched cvars.
+fn shader_patches(com: &mut Common) -> Vec<ShaderPatch> {
+    let mut p = Vec::new();
+    if pbr_enabled(com) {
+        p.push(ShaderPatch { stub: SPECULAR_STUB, with: pbr::SPECULAR_WGSL.to_owned() });
+    }
+    if soft_shadows_enabled(com) {
+        p.extend(shadows::patches());
+    }
+    p
+}
+
 impl NextBackend {
     /// The settings of this frame, from the cvars.
     fn read_cvars(&mut self) {
@@ -87,10 +110,10 @@ impl Backend for NextBackend {
             exposure: com.cvars.get("r_exposure", "0", flags::ARCHIVE),
         });
         self.read_cvars();
-        self.base.set_lit_specular(pbr_enabled(com).then(|| pbr::SPECULAR_WGSL.to_owned()));
+        self.base.set_shader_patches(shader_patches(com));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping, PBR; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {

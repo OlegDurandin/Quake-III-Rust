@@ -1,6 +1,6 @@
 //! Physically based specular (stage 3, step 2): the BRDF that replaces the
 //! Blinn-Phong of the wgpu renderer's lit passes (`r_specular`) through
-//! [`q3_renderer_wgpu::WgpuBackend::set_lit_specular`].
+//! [`q3_renderer_wgpu::WgpuBackend::set_shader_patches`].
 //!
 //! Cook-Torrance: `F · D · V · N·L` with
 //! - `D`, the GGX (Trowbridge-Reitz) distribution of the microfacets;
