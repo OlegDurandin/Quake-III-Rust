@@ -33,8 +33,10 @@ const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 
 /// The renderer for the client, on the window shared with the input code
 /// (`shared`). `cl_renderer` (our extension, latched) picks it: "gl" is
-/// the OpenGL renderer on [`PlatformWindow`]; anything else (the default
-/// "wgpu") is `q3-renderer-wgpu` on a window without a GL context.
+/// the OpenGL renderer on [`PlatformWindow`]; "next" is the new renderer
+/// `q3-renderer-next` (DECISIONS.md, D2); anything else (the default
+/// "wgpu") is `q3-renderer-wgpu`. Both of these draw on a window without
+/// a GL context.
 ///
 /// The renderer calls `set_mode` itself from `BeginRegistration`
 /// (`GLimp_Init`), which runs inside the event loop, and presents from
@@ -58,6 +60,10 @@ pub fn create_renderer(cvars: &mut Cvars, shared: SharedWindow, config: Option<&
     if renderer.eq_ignore_ascii_case("gl") {
         com_printf!("cl_renderer: gl\n");
         return (Box::new(q3_renderer::TrRenderer::new(Box::new(PlatformWindow::new(shared)))), None);
+    }
+    if renderer.eq_ignore_ascii_case("next") {
+        com_printf!("cl_renderer: next\n");
+        return (Box::new(q3_renderer_next::create(Box::new(SurfacePlatformWindow::new(shared)))), None);
     }
     (Box::new(q3_renderer_wgpu::create(Box::new(SurfacePlatformWindow::new(shared)))), None)
 }

@@ -19,6 +19,7 @@ q3-client.workspace = true
 q3-platform.workspace = true
 q3-renderer.workspace = true
 q3-renderer-wgpu.workspace = true
+q3-renderer-next.workspace = true
 q3-sound.workspace = true
 
 [dev-dependencies]

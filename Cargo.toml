@@ -17,6 +17,7 @@ q3-server = { path = "crates/q3-server" }
 q3-client = { path = "crates/q3-client" }
 q3-renderer = { path = "crates/q3-renderer" }
 q3-renderer-wgpu = { path = "crates/q3-renderer-wgpu" }
+q3-renderer-next = { path = "crates/q3-renderer-next" }
 q3-platform = { path = "crates/q3-platform" }
 q3-sound = { path = "crates/q3-sound" }
 q3-cgame = { path = "crates/q3-cgame" }

@@ -1644,6 +1644,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "q3-renderer-next"
+version = "0.1.0"
+dependencies = [
+ "q3-common",
+ "q3-renderer",
+ "q3-renderer-wgpu",
+ "q3-shared",
+]
+
+[[package]]
 name = "q3-renderer-wgpu"
 version = "0.1.0"
 dependencies = [
@@ -1720,6 +1730,7 @@ dependencies = [
  "q3-common",
  "q3-platform",
  "q3-renderer",
+ "q3-renderer-next",
  "q3-renderer-wgpu",
  "q3-server",
  "q3-shared",
