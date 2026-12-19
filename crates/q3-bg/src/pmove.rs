@@ -1296,6 +1296,7 @@ impl<E: PmoveEnv + ?Sized> Pm<'_, '_, E> {
         self.add_event(EV_FIRE_WEAPON);
 
         let mut add_time = match self.pm.ps.weapon {
+            w if crate::profile::ferrovane() => crate::fv_items::fv_refire(w),
             WP_LIGHTNING => 50,
             WP_SHOTGUN => 1000,
             WP_MACHINEGUN => 100,

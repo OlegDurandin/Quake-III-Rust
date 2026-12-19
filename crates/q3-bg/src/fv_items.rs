@@ -8,10 +8,12 @@
 
 use crate::items::GItem;
 use crate::*;
+use q3_shared::math::{Vec3, perpendicular_vector, q_crandom};
 
 /// The weapons in the order the player sees them (keys 1..6).
 pub const FV_WEAPONS: [i32; 6] = [WP_GAUNTLET, WP_MACHINEGUN, WP_SHOTGUN, WP_GRENADE_LAUNCHER, WP_LIGHTNING, WP_RAILGUN];
 
+#[allow(clippy::too_many_arguments)]
 const fn item(
     classname: &'static str,
     sound: &'static str,
@@ -66,6 +68,62 @@ pub static FV_ITEMLIST: [GItem; 20] = [
     GItem::NULL,
 ];
 
+/// The time between shots of `weapon`, in milliseconds (`PM_Weapon`'s
+/// `addTime` for the Ferrovane weapons).
+pub fn fv_refire(weapon: i32) -> i32 {
+    match weapon {
+        WP_GAUNTLET => 450,          // Rivet Punch
+        WP_MACHINEGUN => 110,        // Pulse Carbine
+        WP_SHOTGUN => 950,           // Scatter Coil
+        WP_GRENADE_LAUNCHER => 700,  // Slag Lobber
+        WP_LIGHTNING => 50,          // Arc Welder
+        WP_RAILGUN => 1400,          // Coil Lance
+        _ => 400,
+    }
+}
+
+/// The Arc Welder's reach: a short beam.
+pub const FV_ARC_RANGE: i32 = 400;
+/// The Arc Welder's damage a 50 ms shot.
+pub const FV_ARC_DAMAGE: i32 = 7;
+/// The Rivet Punch's reach and damage; it also throws the target back.
+pub const FV_PUNCH_RANGE: f32 = 44.0;
+pub const FV_PUNCH_DAMAGE: i32 = 35;
+pub const FV_PUNCH_KNOCK: f32 = 420.0;
+/// The Pulse Carbine: nearly no spread, light damage.
+pub const FV_CARBINE_SPREAD: f32 = 40.0;
+pub const FV_CARBINE_DAMAGE: i32 = 10;
+/// The Coil Lance's damage to each drone it passes through.
+pub const FV_LANCE_DAMAGE: i32 = 90;
+/// The Scatter Coil's pellets and their damage.
+pub const FV_SCATTER_PELLETS: usize = 9;
+pub const FV_SCATTER_DAMAGE: i32 = 9;
+/// Half the fan's width and the jitter, in the units of the shotgun spread
+/// (a sideways offset at 8192 × 16 units).
+const FV_SCATTER_FAN: f32 = 1100.0 * 16.0;
+const FV_SCATTER_JITTER: f32 = 90.0 * 16.0;
+
+/// The end points of the Scatter Coil's pellets fired from `origin` along
+/// `origin2` (the snapped forward vector the blast event carries): a flat
+/// fan, level with the horizon, with a little jitter from `seed`. The
+/// game traces them and the cgame draws their impacts, so both call this.
+pub fn fv_scatter_ends(origin: Vec3, origin2: Vec3, seed: i32) -> [Vec3; FV_SCATTER_PELLETS] {
+    let (forward, _) = origin2.normalized();
+    let mut right = forward.cross(Vec3::new(0.0, 0.0, 1.0));
+    if right.length() < 0.01 {
+        right = perpendicular_vector(forward);
+    }
+    let (right, _) = right.normalized();
+    let up = right.cross(forward);
+    let mut seed = seed;
+    std::array::from_fn(|i| {
+        let t = i as f32 / (FV_SCATTER_PELLETS - 1) as f32 * 2.0 - 1.0;
+        let r = t * FV_SCATTER_FAN + q_crandom(&mut seed) * FV_SCATTER_JITTER;
+        let u = q_crandom(&mut seed) * FV_SCATTER_JITTER;
+        origin.ma(8192.0 * 16.0, forward).ma(r, right).ma(u, up)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +151,29 @@ mod tests {
         for ammo in FV_ITEMLIST.iter().filter(|i| i.gi_type == IT_AMMO) {
             assert!(FV_WEAPONS.contains(&ammo.gi_tag), "{:?}", ammo.classname);
         }
+    }
+
+    #[test]
+    fn scatter_fan_is_flat_and_wide() {
+        let origin = Vec3::new(0.0, 0.0, 64.0);
+        let ends = fv_scatter_ends(origin, Vec3::new(4096.0, 0.0, 0.0), 77);
+        // level with the horizon: far wider than tall
+        let ys: Vec<f32> = ends.iter().map(|e| e[1]).collect();
+        let zs: Vec<f32> = ends.iter().map(|e| e[2] - origin[2]).collect();
+        let width = ys.iter().cloned().fold(f32::MIN, f32::max) - ys.iter().cloned().fold(f32::MAX, f32::min);
+        let height = zs.iter().cloned().fold(f32::MIN, f32::max) - zs.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(width > height * 5.0, "{width} {height}");
+        // the same seed, the same fan (game and cgame agree)
+        assert_eq!(ends, fv_scatter_ends(origin, Vec3::new(4096.0, 0.0, 0.0), 77));
+        // looking straight up still gives a fan
+        let up = fv_scatter_ends(origin, Vec3::new(0.0, 0.0, 4096.0), 3);
+        assert!(up.iter().all(|e| (0..3).all(|k| e[k].is_finite())));
+    }
+
+    #[test]
+    fn refire_times_differ_by_weapon() {
+        assert_eq!(fv_refire(WP_LIGHTNING), 50);
+        assert!(fv_refire(WP_RAILGUN) > fv_refire(WP_SHOTGUN));
     }
 
     #[test]

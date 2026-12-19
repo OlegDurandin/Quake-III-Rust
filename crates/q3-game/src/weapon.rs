@@ -79,7 +79,9 @@ pub fn check_gauntlet_attack(g: &mut Game, imp: &mut dyn GameImport, ent: usize)
     let muzzle = calc_muzzle_point(g, imp, ent, forward, right, up);
     g.weapon.muzzle = muzzle;
 
-    let end = muzzle.ma(32., forward);
+    let fv = q3_bg::profile::ferrovane();
+    let reach = if fv { q3_bg::fv_items::FV_PUNCH_RANGE } else { 32. };
+    let end = muzzle.ma(reach, forward);
     let ent_number = imp.gentity(ent).s.number;
     let tr = imp.trace(muzzle, Vec3::ZERO, Vec3::ZERO, end, ent_number, MASK_SHOT);
     if tr.surface_flags & SURF_NOIMPACT != 0 {
@@ -110,7 +112,8 @@ pub fn check_gauntlet_attack(g: &mut Game, imp: &mut dyn GameImport, ent: usize)
         g.weapon.quad_factor = 1.;
     }
 
-    let damage = (50. * g.weapon.quad_factor) as i32;
+    let base = if fv { q3_bg::fv_items::FV_PUNCH_DAMAGE } else { 50 };
+    let damage = (base as f32 * g.weapon.quad_factor) as i32;
     crate::combat::g_damage(
         g,
         imp,
@@ -123,6 +126,13 @@ pub fn check_gauntlet_attack(g: &mut Game, imp: &mut dyn GameImport, ent: usize)
         0,
         MOD_GAUNTLET,
     )?;
+    // Ferrovane's Rivet Punch also throws the target back and up
+    if fv && let Some(c) = g.ents[trace_ent].client {
+        let push = q3_bg::fv_items::FV_PUNCH_KNOCK;
+        let ps = imp.player_state_mut(c);
+        ps.velocity = ps.velocity.ma(push, forward);
+        ps.velocity[2] += push * 0.4;
+    }
     Ok(true)
 }
 
@@ -196,7 +206,7 @@ pub fn bfg_fire(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Result<
 
 /// `m->damage *= s_quadFactor; m->splashDamage *= s_quadFactor;` of the
 /// projectile weapons.
-fn scale_missile_damage(g: &mut Game, m: usize) {
+pub(crate) fn scale_missile_damage(g: &mut Game, m: usize) {
     let q = g.weapon.quad_factor;
     let e = &mut g.ents[m];
     e.damage = (e.damage as f32 * q) as i32;
@@ -209,6 +219,11 @@ fn scale_missile_damage(g: &mut Game, m: usize) {
 /// that kills still counts. The C loop only repeats for the MISSIONPACK
 /// invulnerability bounce, so a single trace is made here.
 pub fn shotgun_pellet(g: &mut Game, imp: &mut dyn GameImport, start: Vec3, end: Vec3, ent: usize) -> Q3Result<bool> {
+    pellet_with_damage(g, imp, start, end, ent, DEFAULT_SHOTGUN_DAMAGE)
+}
+
+/// [`shotgun_pellet`] doing `base` damage (before the quad factor).
+pub fn pellet_with_damage(g: &mut Game, imp: &mut dyn GameImport, start: Vec3, end: Vec3, ent: usize, base: i32) -> Q3Result<bool> {
     let passent = imp.gentity(ent).s.number;
     let tr = imp.trace(start, Vec3::ZERO, Vec3::ZERO, end, passent, MASK_SHOT);
     let trace_ent = tr.entity_num as usize;
@@ -219,7 +234,7 @@ pub fn shotgun_pellet(g: &mut Game, imp: &mut dyn GameImport, start: Vec3, end: 
     }
 
     if g.ents[trace_ent].takedamage {
-        let damage = (DEFAULT_SHOTGUN_DAMAGE as f32 * g.weapon.quad_factor) as i32;
+        let damage = (base as f32 * g.weapon.quad_factor) as i32;
         let hit_client = log_accuracy_hit(g, imp, trace_ent, ent);
         let forward = g.weapon.forward;
         crate::combat::g_damage(
@@ -315,7 +330,12 @@ pub fn weapon_plasmagun_fire(g: &mut Game, imp: &mut dyn GameImport, ent: usize)
 /// `weapon_railgun_fire`: goes through up to `MAX_RAIL_HITS` bodies; two
 /// hits in a row give the "impressive" award.
 pub fn weapon_railgun_fire(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Result<()> {
-    let damage = (100. * g.weapon.quad_factor) as i32;
+    rail_with_damage(g, imp, ent, 100)
+}
+
+/// [`weapon_railgun_fire`] doing `base` damage (before the quad factor).
+pub fn rail_with_damage(g: &mut Game, imp: &mut dyn GameImport, ent: usize, base: i32) -> Q3Result<()> {
+    let damage = (base as f32 * g.weapon.quad_factor) as i32;
     let State { forward, right, up, muzzle, .. } = g.weapon;
     let end = muzzle.ma(8192., forward);
 
@@ -458,11 +478,17 @@ pub fn weapon_hook_think(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> 
 /// that kills still counts. The C loop only repeats for the MISSIONPACK
 /// invulnerability bounce, so a single trace is made here.
 pub fn weapon_lightning_fire(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Result<()> {
-    let damage = (8. * g.weapon.quad_factor) as i32;
+    beam_fire(g, imp, ent, LIGHTNING_RANGE, 8)
+}
+
+/// [`weapon_lightning_fire`] with the beam's `range` and `base` damage
+/// (before the quad factor).
+pub fn beam_fire(g: &mut Game, imp: &mut dyn GameImport, ent: usize, range: i32, base: i32) -> Q3Result<()> {
+    let damage = (base as f32 * g.weapon.quad_factor) as i32;
     let State { forward, muzzle, .. } = g.weapon;
 
     let passent = imp.gentity(ent).s.number;
-    let end = muzzle.ma(LIGHTNING_RANGE as f32, forward);
+    let end = muzzle.ma(range as f32, forward);
     let tr = imp.trace(muzzle, Vec3::ZERO, Vec3::ZERO, end, passent, MASK_SHOT);
 
     if tr.entity_num == ENTITYNUM_NONE {
@@ -587,6 +613,9 @@ pub fn fire_weapon(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Resu
     g.weapon.muzzle = calc_muzzle_point_origin(g, imp, ent, old_origin, forward, right, up);
 
     // fire the specific weapon
+    if q3_bg::profile::ferrovane() {
+        return crate::fv_weapon::fire(g, imp, ent, weapon);
+    }
     match weapon {
         WP_GAUNTLET => weapon_gauntlet(g, imp, ent),
         WP_LIGHTNING => weapon_lightning_fire(g, imp, ent)?,

@@ -115,6 +115,7 @@ mod team;
 mod trigger;
 mod utils;
 mod weapon;
+mod fv_weapon;
 #[path = "main.rs"]
 mod main;
 pub use game::Game;
