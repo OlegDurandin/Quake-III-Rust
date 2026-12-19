@@ -18,7 +18,10 @@
 //! 4. TAA with motion vectors (`r_taaMotion`): moving models take their
 //!    history from where they were, not from where a static point would
 //!    have been (q3-renderer-wgpu's `motion`, turned on here).
+//! 5. Volumetric fog ([`fog`]): dynamic lights scatter in the air and in
+//!    the map's fog volumes (`r_fogScatter`, `r_fogHaze`).
 
+pub mod fog;
 pub mod pbr;
 pub mod shadows;
 pub mod tonemap;
@@ -36,6 +39,7 @@ use q3_renderer::{Image, ImageIndex, RenderCommand, TrRenderer};
 use q3_renderer_wgpu::frame::Frame;
 use q3_renderer_wgpu::pipelines::{SPECULAR_STUB, ShaderPatch};
 use q3_renderer_wgpu::{WgpuBackend, WgpuTessSink};
+use fog::{FogScatter, FogSettings};
 use tonemap::{Operator, ToneFactory, ToneSettings};
 
 /// The new renderer drawing into `window`, not yet started (the client's
@@ -44,7 +48,7 @@ use tonemap::{Operator, ToneFactory, ToneSettings};
 pub fn create(window: Box<dyn SurfaceWindow>) -> TrRenderer {
     let frame = Rc::new(RefCell::new(Frame::new(q3_renderer_wgpu::backend::initial_targets())));
     let base = WgpuBackend::new(window, frame.clone());
-    let backend = NextBackend { base, tone: Rc::new(Cell::new(ToneSettings::default())), cvars: None };
+    let backend = NextBackend { base, tone: Rc::new(Cell::new(ToneSettings::default())), fog: Rc::new(Cell::new(FogSettings::default())), cvars: None };
     TrRenderer::with_backend(Box::new(backend), Box::new(NextTessSink { base: WgpuTessSink::new(frame) }))
 }
 
@@ -55,6 +59,8 @@ pub struct NextBackend {
     base: WgpuBackend,
     /// The tone mapping settings, shared with the passes of [`ToneFactory`].
     tone: Rc<Cell<ToneSettings>>,
+    /// The volumetric fog's settings, shared with its pass.
+    fog: Rc<Cell<FogSettings>>,
     /// The renderer's own cvars, registered by `init`.
     cvars: Option<NextCvars>,
 }
@@ -67,6 +73,10 @@ struct NextCvars {
     exposure: CvarRef,
     /// `r_taaMotion`: motion vectors of moving models for `r_taa`.
     taa_motion: CvarRef,
+    /// `r_fogScatter`, `r_fogHaze`: the volumetric fog's strength and the
+    /// clear air's density.
+    fog_scatter: CvarRef,
+    fog_haze: CvarRef,
 }
 
 /// `r_pbr` (archived, latched: the lit pipelines are made in `R_Init`):
@@ -105,6 +115,8 @@ impl NextBackend {
                 exposure_ev: if ev.is_finite() { ev.clamp(-8.0, 8.0) } else { 0.0 },
             });
             self.base.set_motion_vectors(c.taa_motion.integer() != 0);
+            let finite = |v: f32, max: f32| if v.is_finite() { v.clamp(0.0, max) } else { 0.0 };
+            self.fog.set(FogSettings { strength: finite(c.fog_scatter.value(), 16.0), haze: finite(c.fog_haze.value(), 0.1) });
         }
     }
 }
@@ -115,12 +127,15 @@ impl Backend for NextBackend {
             tone_map: com.cvars.get("r_toneMap", "1", flags::ARCHIVE),
             exposure: com.cvars.get("r_exposure", "0", flags::ARCHIVE),
             taa_motion: com.cvars.get("r_taaMotion", "1", flags::ARCHIVE),
+            fog_scatter: com.cvars.get("r_fogScatter", "1", flags::ARCHIVE),
+            fog_haze: com.cvars.get("r_fogHaze", "0.0005", flags::ARCHIVE),
         });
         self.read_cvars();
         self.base.set_shader_patches(shader_patches(com));
+        self.base.set_view_stage(Some(Box::new(FogScatter::new(self.fog.clone()))));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
