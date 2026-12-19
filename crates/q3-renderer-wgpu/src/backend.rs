@@ -228,6 +228,9 @@ pub struct WgpuBackend {
     motion: Option<MotionPass>,
     /// Another back end's pass over the main view ([`ViewStage`]).
     view_stage: Option<Box<dyn ViewStage>>,
+    /// Device features another back end would use if the adapter has
+    /// them (`EXPERIMENTAL_RAY_QUERY` for next's `r_gi`).
+    optional_features: wgpu::Features,
 }
 
 impl WgpuBackend {
@@ -259,6 +262,7 @@ impl WgpuBackend {
             motion_enabled: false,
             motion: None,
             view_stage: None,
+            optional_features: wgpu::Features::empty(),
         }
     }
 
@@ -285,6 +289,13 @@ impl WgpuBackend {
         if !on {
             self.motion = None;
         }
+    }
+
+    /// Asks for `features` on the device where the adapter has them; call
+    /// before [`Backend::init`]. A [`ViewStage`] sees what it got in
+    /// `device.features()`.
+    pub fn request_features(&mut self, features: wgpu::Features) {
+        self.optional_features = features;
     }
 
     /// Installs (or with `None` removes) a pass over the main world view,
@@ -1400,7 +1411,7 @@ impl Backend for WgpuBackend {
 
         let interval = tr.cvars.r_swap_interval.integer();
         tr.cvars.r_swap_interval.set_modified(false);
-        let gpu = match Gpu::new(handle, ctx.width.max(1) as u32, ctx.height.max(1) as u32, interval, tr.cvars.r_hdr.integer() != 0) {
+        let gpu = match Gpu::new(handle, ctx.width.max(1) as u32, ctx.height.max(1) as u32, interval, tr.cvars.r_hdr.integer() != 0, self.optional_features) {
             Ok(gpu) => gpu,
             Err(e) => fatal_error!("GLimp_Init() - wgpu: {}", e),
         };

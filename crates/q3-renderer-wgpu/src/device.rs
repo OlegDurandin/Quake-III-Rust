@@ -67,8 +67,9 @@ pub struct Gpu {
 impl Gpu {
     /// The device for `window`, its surface configured at `width` x
     /// `height` pixels, extended range if `hdr` asks and the surface has
-    /// it. An error string if wgpu can't drive the window.
-    pub fn new(window: Arc<dyn SurfaceHandle>, width: u32, height: u32, swap_interval: i32, hdr: bool) -> Result<Gpu, String> {
+    /// it, with those of `optional` features the adapter has. An error
+    /// string if wgpu can't drive the window.
+    pub fn new(window: Arc<dyn SurfaceHandle>, width: u32, height: u32, swap_interval: i32, hdr: bool, optional: wgpu::Features) -> Result<Gpu, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -77,12 +78,24 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
+        let wanted = adapter.features() & optional;
+        let experimental = if wanted.intersects(wgpu::Features::all_experimental_mask()) {
+            // SAFETY: wgpu's experimental features (here only
+            // EXPERIMENTAL_RAY_QUERY, asked for by next's r_gi) may misbehave
+            // if misused; the caller asked for them by name and the adapter
+            // has them. Nothing else is opted in: without such a request
+            // the token stays disabled.
+            unsafe { wgpu::ExperimentalFeatures::enabled() }
+        } else {
+            wgpu::ExperimentalFeatures::disabled()
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("q3"),
+            experimental_features: experimental,
             // r_showtris draws lines where the device can; the sample
             // counts beyond WebGPU's 1 and 4 (r_ext_multisample 2, 8) need
             // the adapter's own format features (targets::sample_count)
-            required_features: adapter.features() & (wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
+            required_features: adapter.features() & (wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | optional),
             required_limits: adapter.limits(),
             ..Default::default()
         }))
