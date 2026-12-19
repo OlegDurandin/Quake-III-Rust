@@ -194,3 +194,25 @@ The cells show FPS / 1% low FPS / worst frame in ms. Each figure is the median o
 On `four` in a 1280×960 window, the FPS difference from C was -7.3% and the worst Rust frame was 22.04 ms. The target limits are −5% and 11 ms. [Settings check and C and Rust profiles](PERFORMANCE.md#macos-presentation-and-the-frame-time-tail-m2-pro).
 
 Diagnostics of rare long frames include ten repeats each of four at two resolutions with an external event loop, direct CGL swap, identity gamma and a fixed 60 Hz. [Results and frame time histograms](PERFORMANCE.md#frame-pacing-on-the-built-in-promotion-display).
+
+## Renderers at the target resolution (renderer replacement)
+
+The target of the renderer replacement ([AUDIT.md](AUDIT.md)) is 60 FPS at
+2560×1440 on an Apple M5. `benchmarks/renderers.sh` measures it for the
+three renderers (`gl`, `wgpu`, `next`) and the `r_quality` levels:
+`timedemo 1` of `demo four` in a 1280×720-point window on the 2× Retina
+built-in display, vsync and the frame cap off, a fresh profile per run,
+one warm-up run per cell that is not counted, then five measured runs;
+the table gives the median, minimum and maximum, and the raw numbers go
+to `target/bench/renderers-<date>.csv`.
+
+```sh
+bash benchmarks/renderers.sh                    # gl wgpu next × r_quality 0 2 3, 5 runs
+bash benchmarks/renderers.sh "wgpu next" "2" 9  # one cell, more runs
+```
+
+The script refuses to run on battery (macOS lowers the clocks);
+`Q3_BENCH_ALLOW_BATTERY=1` lets it run to try it, and those numbers are
+not results. The stage 0 baseline in AUDIT.md 1.1 was taken without the
+warm-up run and spread from 118 to 215 FPS at `r_quality 2`; the results
+of this script are added here at each step of stage 3.
