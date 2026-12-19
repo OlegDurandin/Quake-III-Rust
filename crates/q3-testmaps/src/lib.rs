@@ -300,6 +300,7 @@ pub fn compile(name: &str, map: &MapBuilder) -> Compiled {
     std::fs::write(game.join("scripts/shaderlist.txt"), "testmaps\n").unwrap();
     // the filesystem checks that the base game has a default.cfg
     std::fs::write(game.join("default.cfg"), "// q3-testmaps: no settings\n").unwrap();
+    write_test_player(&game);
     let map_path = game.join(format!("maps/{name}.map"));
     std::fs::write(&map_path, map.to_map()).unwrap();
     q3_map::bsp::main(&[map_path.to_string_lossy().into_owned()])
@@ -309,6 +310,30 @@ pub fn compile(name: &str, map: &MapBuilder) -> Compiled {
     let c = Compiled { base_path, bsp };
     cache.insert(name.into(), c.clone());
     c
+}
+
+/// The files the cgame checks for its default player model
+/// (`DEFAULT_MODEL`, a name hard-coded in cg_local.h) before it will run:
+/// the three skins, the animation config and the icon. All of them are
+/// ours and minimal: one-frame animations, one-line skins, a 1x1 icon.
+/// The `.md3` models are not here; the null renderer of the client tests
+/// does not read them.
+fn write_test_player(game: &Path) {
+    let dir = game.join("models/players/sarge");
+    std::fs::create_dir_all(&dir).unwrap();
+    for part in ["lower", "upper", "head"] {
+        std::fs::write(dir.join(format!("{part}_default.skin")), "testmaps_body,textures/testmaps/solid\n").unwrap();
+    }
+    // BOTH_DEATH1 .. LEGS_TURN: first frame, frame count, looping frames, fps
+    let mut cfg = String::from("// q3-testmaps: one frame per animation\nsex m\n");
+    for _ in 0..25 {
+        cfg.push_str("0 1 0 10\n");
+    }
+    std::fs::write(dir.join("animation.cfg"), cfg).unwrap();
+    // an uncompressed 1x1 32-bit TGA
+    let mut tga = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 8];
+    tga.extend_from_slice(&[128, 128, 128, 255]);
+    std::fs::write(dir.join("icon_default.tga"), tga).unwrap();
 }
 
 /// Compares `actual` with the golden file `<dir>/golden/<name>.txt`

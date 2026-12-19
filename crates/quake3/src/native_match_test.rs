@@ -299,7 +299,7 @@ fn engine_with_sound(
     configured_engine(base, home, modes, ctf, false, sound)
 }
 
-fn configured_engine(
+pub(super) fn configured_engine(
     base: &std::path::Path,
     home: &std::path::Path,
     [game, cgame, ui]: [&str; 3],

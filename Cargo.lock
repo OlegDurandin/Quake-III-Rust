@@ -1724,6 +1724,7 @@ dependencies = [
  "q3-server",
  "q3-shared",
  "q3-sound",
+ "q3-testmaps",
  "q3-ui",
 ]
 

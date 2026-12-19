@@ -754,3 +754,5 @@ mod tests {
 
 #[cfg(test)]
 mod native_match_test;
+#[cfg(test)]
+mod demo_lock_test;
