@@ -15,6 +15,9 @@
 //!    Blinn-Phong highlights of `r_specular` (`r_pbr`).
 //! 3. Soft shadows ([`shadows`]): PCSS for the sun and dynamic light
 //!    shadows of `r_sunShadows` and `r_dlightShadows` (`r_softShadows`).
+//! 4. TAA with motion vectors (`r_taaMotion`): moving models take their
+//!    history from where they were, not from where a static point would
+//!    have been (q3-renderer-wgpu's `motion`, turned on here).
 
 pub mod pbr;
 pub mod shadows;
@@ -62,6 +65,8 @@ struct NextCvars {
     tone_map: CvarRef,
     /// `r_exposure`: stops of exposure before the curve.
     exposure: CvarRef,
+    /// `r_taaMotion`: motion vectors of moving models for `r_taa`.
+    taa_motion: CvarRef,
 }
 
 /// `r_pbr` (archived, latched: the lit pipelines are made in `R_Init`):
@@ -99,6 +104,7 @@ impl NextBackend {
                 op: Operator::from_cvar(c.tone_map.integer()),
                 exposure_ev: if ev.is_finite() { ev.clamp(-8.0, 8.0) } else { 0.0 },
             });
+            self.base.set_motion_vectors(c.taa_motion.integer() != 0);
         }
     }
 }
@@ -108,12 +114,13 @@ impl Backend for NextBackend {
         self.cvars = Some(NextCvars {
             tone_map: com.cvars.get("r_toneMap", "1", flags::ARCHIVE),
             exposure: com.cvars.get("r_exposure", "0", flags::ARCHIVE),
+            taa_motion: com.cvars.get("r_taaMotion", "1", flags::ARCHIVE),
         });
         self.read_cvars();
         self.base.set_shader_patches(shader_patches(com));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {

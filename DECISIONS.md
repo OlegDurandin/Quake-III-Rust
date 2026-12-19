@@ -94,3 +94,26 @@ only on those items.)
   lines that drift apart, with every fix needed twice.
 - Changing `q3-renderer-wgpu` in place: the old picture would be lost
   for comparison, which the task requires keeping.
+
+## D3. Steps inside the frame: opt-in modules of the wgpu back end
+
+Most stage 3 steps replace a function or a pass the wgpu back end
+already has a seam for: the present step (`PresentStageFactory`), the
+BRDF and the shadow filters (`ShaderPatch`). They live in
+`q3-renderer-next` as code of its own.
+
+Some steps need data only the wgpu back end has while it records and
+executes the frame: the batches of each entity, the order of the passes,
+its vertex and index buffers. TAA's motion vectors are the first. To
+move them into `q3-renderer-next` the frame's recording and execution
+would have to move with them, which is the whole renderer.
+
+**Decision:** such a step is written as a module of `q3-renderer-wgpu`
+that is off unless a back end turns it on (`motion.rs`,
+`WgpuBackend::set_motion_vectors`). `cl_renderer wgpu` never turns it
+on, so its picture is unchanged; `next` does, by its own cvar. When the
+frame moves into `next`, these modules move with it.
+
+What this costs: the line between "old" and "new" code runs through
+`q3-renderer-wgpu` instead of between the crates, and its doc comments
+must say which back end uses a module.
