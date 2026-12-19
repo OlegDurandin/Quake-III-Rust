@@ -216,6 +216,33 @@ impl TrRenderer {
         Ok(())
     }
 
+    /// A quad of four corners in order with one colour, through the
+    /// tessellator: what a [`Backend`](crate::backend::Backend) draws in
+    /// place of the immediate-mode GL of `RB_SurfaceAxis` and
+    /// `RB_SurfaceBeam` (our extension). Dropped with a message if the
+    /// batch can't be flushed, as `RB_AddQuadStampExt`.
+    pub fn backend_quad(&mut self, corners: [Vec3; 4], color: [u8; 4]) {
+        if let Err(e) = self.rb_checkoverflow(4, 6) {
+            com_printf!("backend_quad: {}\n", e);
+            return;
+        }
+        let normal = (corners[1] - corners[0]).cross(corners[3] - corners[0]).normalized().0;
+        let tess = &mut *self.tess;
+        let ndx = tess.num_vertexes;
+        let ni = tess.num_indexes;
+        let n = ndx as u32;
+        tess.indexes[ni..ni + 6].copy_from_slice(&[n, n + 1, n + 2, n, n + 2, n + 3]);
+        let st = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        for (k, c) in corners.iter().enumerate() {
+            tess.xyz[ndx + k] = [c[0], c[1], c[2], 1.0];
+            tess.normal[ndx + k] = [normal[0], normal[1], normal[2], 0.0];
+            tess.tex_coords[ndx + k] = [st[k], st[k]];
+            tess.vertex_colors[ndx + k] = color;
+        }
+        tess.num_vertexes += 4;
+        tess.num_indexes += 6;
+    }
+
     /// `RB_AddQuadStamp`.
     pub fn rb_add_quad_stamp(&mut self, origin: Vec3, left: Vec3, up: Vec3, color: [u8; 4]) {
         self.rb_add_quad_stamp_ext(origin, left, up, color, 0.0, 0.0, 1.0, 1.0);
@@ -677,6 +704,15 @@ impl TrRenderer {
             end_points[i] = start_points[i] + direction;
         }
 
+        if self.has_backend {
+            // no GL: the strip's quads go through the tessellator instead
+            for i in 0..NUM_BEAM_SEGS {
+                let (a, b) = (start_points[i], start_points[(i + 1) % NUM_BEAM_SEGS]);
+                self.backend_quad([a, a + direction, b + direction, b], [255, 0, 0, 255]);
+            }
+            return Ok(());
+        }
+
         self.gl_bind(self.tr.white_image);
         self.gl_state(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE)?;
 
@@ -878,7 +914,27 @@ impl TrRenderer {
     ///
     /// ioq3 fix: sets `GLS_DEFAULT` first (the lines otherwise draw with
     /// whatever blend state the last shader left).
+    ///
+    /// With a [`Backend`](crate::backend::Backend) there is no GL: each
+    /// axis is a 3 unit wide quad facing the camera, through the
+    /// tessellator (our fix; it panicked under wgpu when a model failed to
+    /// load).
     pub fn rb_surface_axis(&mut self) -> Q3Result<()> {
+        if self.has_backend {
+            let eye = self.back_end.ori.view_origin;
+            for (k, color) in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]].into_iter().enumerate() {
+                let mut end = Vec3::ZERO;
+                end[k] = 16.0;
+                let mid = end.scale(0.5);
+                let mut side = end.cross(eye - mid);
+                if side.normalize() == 0.0 {
+                    continue;
+                }
+                let w = side.scale(1.5);
+                self.backend_quad([Vec3::ZERO - w, end - w, end + w, Vec3::ZERO + w], color);
+            }
+            return Ok(());
+        }
         self.gl_bind(self.tr.white_image);
         self.gl_state(GLS_DEFAULT)?;
         let gl = self.gl();
