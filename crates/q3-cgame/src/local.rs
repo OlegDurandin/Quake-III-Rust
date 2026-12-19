@@ -86,6 +86,25 @@ pub const DEFAULT_MODEL: &str = "sarge";
 pub const DEFAULT_TEAM_MODEL: &str = "sarge";
 pub const DEFAULT_TEAM_HEAD: &str = "sarge";
 
+/// Ferrovane's player model (GAME.md): the maintenance drone, made by
+/// `fv-content`; its skins colour the pilot and each opponent.
+pub const FV_DEFAULT_MODEL: &str = "drone";
+
+/// [`DEFAULT_MODEL`] of the running profile.
+pub fn default_model() -> &'static str {
+    if q3_bg::profile::ferrovane() { FV_DEFAULT_MODEL } else { DEFAULT_MODEL }
+}
+
+/// [`DEFAULT_TEAM_MODEL`] of the running profile.
+pub fn default_team_model() -> &'static str {
+    if q3_bg::profile::ferrovane() { FV_DEFAULT_MODEL } else { DEFAULT_TEAM_MODEL }
+}
+
+/// [`DEFAULT_TEAM_HEAD`] of the running profile.
+pub fn default_team_head() -> &'static str {
+    if q3_bg::profile::ferrovane() { FV_DEFAULT_MODEL } else { DEFAULT_TEAM_HEAD }
+}
+
 pub const DEFAULT_REDTEAM_NAME: &str = "Stroggs";
 pub const DEFAULT_BLUETEAM_NAME: &str = "Pagans";
 

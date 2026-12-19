@@ -40,10 +40,10 @@ impl Cg {
 
         self.force_model_modification_count = self.cv.cg_force_model.modification_count;
 
-        imp.cvar_register(None, "model", DEFAULT_MODEL, CVAR_USERINFO | CVAR_ARCHIVE)?;
-        imp.cvar_register(None, "headmodel", DEFAULT_MODEL, CVAR_USERINFO | CVAR_ARCHIVE)?;
-        imp.cvar_register(None, "team_model", DEFAULT_TEAM_MODEL, CVAR_USERINFO | CVAR_ARCHIVE)?;
-        imp.cvar_register(None, "team_headmodel", DEFAULT_TEAM_HEAD, CVAR_USERINFO | CVAR_ARCHIVE)?;
+        imp.cvar_register(None, "model", default_model(), CVAR_USERINFO | CVAR_ARCHIVE)?;
+        imp.cvar_register(None, "headmodel", default_model(), CVAR_USERINFO | CVAR_ARCHIVE)?;
+        imp.cvar_register(None, "team_model", default_team_model(), CVAR_USERINFO | CVAR_ARCHIVE)?;
+        imp.cvar_register(None, "team_headmodel", default_team_head(), CVAR_USERINFO | CVAR_ARCHIVE)?;
         Ok(())
     }
 

@@ -3,6 +3,7 @@
 //! is listed in ASSETS.md.
 
 pub mod font;
+pub mod md3;
 
 use std::path::Path;
 
