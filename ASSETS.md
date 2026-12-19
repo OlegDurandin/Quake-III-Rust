@@ -45,7 +45,8 @@ by the crate [`fv-content`](crates/fv-content):
 | `default.cfg` | `DEFAULT_CFG`: key bindings and settings written for the game | original, GPL-2.0-or-later |
 | `gfx/2d/bigchars.tga` | `font::sheet`: our own 5×9 dot-matrix glyphs, square lamp dots | original, GPL-2.0-or-later |
 | `gfx/fv/console.tga`, `glow.tga` | `console_image`, `glow_image`: steel panels, rivets, furnace glow | original, GPL-2.0-or-later |
-| `scripts/fv_engine.shader` | `SHADERS`: the console, the character sheet, white | original, GPL-2.0-or-later |
+| `gfx/fv/menuback.tga` | `menuback_image`: a casting hall in silhouette against the pour's glow | original, GPL-2.0-or-later |
+| `scripts/fv_engine.shader` | `SHADERS`: the console, the menu background, the character sheet, white | original, GPL-2.0-or-later |
 
 ## Tools the content goes through
 

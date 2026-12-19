@@ -83,6 +83,23 @@ gfx/2d/bigchars
 \t}
 }
 
+// the menus' background: the casting hall in silhouette
+fv/menuback
+{
+\tnopicmip
+\tnomipmaps
+\t{
+\t\tmap gfx/fv/menuback.tga
+\t\trgbgen identity
+\t}
+\t{
+\t\tmap gfx/fv/glow.tga
+\t\tblendfunc GL_ONE GL_ONE
+\t\ttcmod scroll 0.004 -0.02
+\t\trgbgen wave sin 0.35 0.1 0 0.07
+\t}
+}
+
 // the console: dark steel with a slow drift of furnace glow
 console
 {
@@ -120,6 +137,38 @@ pub fn console_image() -> Rgba {
     })
 }
 
+/// The menus' background: a casting hall in silhouette. Girders and a
+/// gantry crane stand dark against the glow of the pour at the bottom and
+/// cold daylight from roof vents at the top.
+pub fn menuback_image() -> Rgba {
+    Rgba::from_fn(1024, 512, |u, v| {
+        // the air: cold at the top, molten orange at the floor
+        let heat = ((v - 0.45) / 0.55).clamp(0.0, 1.0).powf(1.8);
+        let haze = noise::fbm(u * 2.0, v, 6, 4, 31) * 0.05;
+        let mut c = [0.05 + 0.02 * (1.0 - v) + haze, 0.06 + 0.02 * (1.0 - v) + haze, 0.08 + 0.03 * (1.0 - v) + haze];
+        c[0] += heat * 0.75;
+        c[1] += heat * 0.28;
+        c[2] += heat * 0.05;
+        // roof vents: pale shafts slanting down from the top
+        for (x0, w) in [(0.18f32, 0.035f32), (0.47, 0.03), (0.78, 0.04)] {
+            let x = u - x0 - (0.12 * v);
+            let shaft = (1.0 - (x / w).abs()).clamp(0.0, 1.0) * (1.0 - v * 1.4).clamp(0.0, 1.0) * 0.12;
+            c[0] += shaft * 0.8;
+            c[1] += shaft * 0.9;
+            c[2] += shaft;
+        }
+        // silhouettes: columns, a crane girder and its hook
+        let column = [0.06f32, 0.3, 0.62, 0.92].iter().any(|&x| (u - x).abs() < 0.018 + 0.006 * v);
+        let girder = (0.16..0.2).contains(&v) || ((0.2..0.235).contains(&v) && ((u * 40.0).fract() < 0.18));
+        let hook = (u - 0.4).abs() < 0.003 && (0.2..0.52).contains(&v) || ((u - 0.4).abs() < 0.02 && (0.52..0.56).contains(&v));
+        let floor = v > 0.93 - 0.02 * (u * 9.0).sin().abs();
+        if column || girder || hook || floor {
+            c = [0.015, 0.014, 0.016];
+        }
+        [c[0], c[1], c[2], 1.0]
+    })
+}
+
 /// The glow that drifts over the console: soft orange blots, black
 /// elsewhere (it is added).
 pub fn glow_image() -> Rgba {
@@ -148,6 +197,7 @@ pub fn build(game: &Path) -> std::io::Result<()> {
     write(game, "gfx/2d/bigchars.tga", &font::sheet(512).tga())?;
     write(game, "gfx/fv/console.tga", &console_image().tga())?;
     write(game, "gfx/fv/glow.tga", &glow_image().tga())?;
+    write(game, "gfx/fv/menuback.tga", &menuback_image().tga())?;
     Ok(())
 }
 

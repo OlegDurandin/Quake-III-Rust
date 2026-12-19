@@ -46,7 +46,8 @@
 | `default.cfg` | `DEFAULT_CFG`: привязки клавиш и настройки, написанные для игры | оригинал, GPL-2.0-or-later |
 | `gfx/2d/bigchars.tga` | `font::sheet`: свои матричные глифы 5×9, квадратные точки-лампы | оригинал, GPL-2.0-or-later |
 | `gfx/fv/console.tga`, `glow.tga` | `console_image`, `glow_image`: стальные панели, заклёпки, отсвет печи | оригинал, GPL-2.0-or-later |
-| `scripts/fv_engine.shader` | `SHADERS`: консоль, лист символов, white | оригинал, GPL-2.0-or-later |
+| `gfx/fv/menuback.tga` | `menuback_image`: силуэт литейного цеха на фоне отсвета расплава | оригинал, GPL-2.0-or-later |
+| `scripts/fv_engine.shader` | `SHADERS`: консоль, фон меню, лист символов, white | оригинал, GPL-2.0-or-later |
 
 ## Через какие инструменты проходит контент
 

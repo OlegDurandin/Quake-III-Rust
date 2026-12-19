@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 q3-ui.workspace = true
 q3-common.workspace = true
+q3-shared.workspace = true
