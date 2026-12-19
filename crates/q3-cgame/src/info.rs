@@ -45,7 +45,7 @@ impl Cg {
                 ))?;
             }
             if icon == 0 {
-                icon = imp.r_register_shader_no_mip("models/players/sarge/icon_default.tga")?;
+                icon = imp.r_register_shader_no_mip(&format!("models/players/{}/icon_default.tga", default_model()))?;
             }
             if icon != 0 {
                 self.draw.loading_client_icons.push(icon);

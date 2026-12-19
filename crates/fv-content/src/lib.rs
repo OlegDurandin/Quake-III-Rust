@@ -2,6 +2,7 @@
 //! `ferrovane/` directory. Nothing is taken from another game; every file
 //! is listed in ASSETS.md.
 
+pub mod drone;
 pub mod font;
 pub mod md3;
 
@@ -189,16 +190,35 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
 
+/// The drone's files under `models/players/drone`.
+fn build_drone(game: &Path) -> std::io::Result<()> {
+    let dir = format!("models/players/{}", drone::MODEL);
+    write(game, &format!("{dir}/lower.md3"), &drone::lower().to_md3())?;
+    write(game, &format!("{dir}/upper.md3"), &drone::upper().to_md3())?;
+    write(game, &format!("{dir}/head.md3"), &drone::head().to_md3())?;
+    write(game, &format!("{dir}/animation.cfg"), drone::animation_cfg().as_bytes())?;
+    for (skin, paint) in drone::SKINS {
+        for part in ["lower", "upper", "head"] {
+            write(game, &format!("{dir}/{part}_{skin}.skin"), drone::skin_file(part, skin).as_bytes())?;
+        }
+        write(game, &format!("{dir}/body_{skin}.tga"), &drone::body_texture(paint).tga())?;
+        write(game, &format!("{dir}/icon_{skin}.tga"), &drone::icon(skin).tga())?;
+    }
+    write(game, "scripts/fv_drone.shader", drone::lens_shaders().as_bytes())?;
+    Ok(())
+}
+
 /// Writes the game's data into `game` (the `ferrovane/` directory under a
 /// base path).
 pub fn build(game: &Path) -> std::io::Result<()> {
     write(game, "default.cfg", DEFAULT_CFG.as_bytes())?;
     write(game, "scripts/fv_engine.shader", SHADERS.as_bytes())?;
-    write(game, "scripts/shaderlist.txt", b"fv_engine\n")?;
+    write(game, "scripts/shaderlist.txt", b"fv_engine\nfv_drone\n")?;
     write(game, "gfx/2d/bigchars.tga", &font::sheet(512).tga())?;
     write(game, "gfx/fv/console.tga", &console_image().tga())?;
     write(game, "gfx/fv/glow.tga", &glow_image().tga())?;
     write(game, "gfx/fv/menuback.tga", &menuback_image().tga())?;
+    build_drone(game)?;
     Ok(())
 }
 

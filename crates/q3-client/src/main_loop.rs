@@ -217,8 +217,9 @@ impl ClientCvars {
         cv.get("name", "UnnamedPlayer", USERINFO | ARCHIVE);
         cv.get("rate", "3000", USERINFO | ARCHIVE);
         cv.get("snaps", "20", USERINFO | ARCHIVE);
-        cv.get("model", "sarge", USERINFO | ARCHIVE);
-        cv.get("headmodel", "sarge", USERINFO | ARCHIVE);
+        let model = q3_common::product::get().default_model;
+        cv.get("model", model, USERINFO | ARCHIVE);
+        cv.get("headmodel", model, USERINFO | ARCHIVE);
         cv.get("team_model", "james", USERINFO | ARCHIVE);
         cv.get("team_headmodel", "*james", USERINFO | ARCHIVE);
         cv.get("g_redTeam", "Stroggs", SERVERINFO | ARCHIVE);

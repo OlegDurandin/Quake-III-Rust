@@ -17,6 +17,7 @@ pub const PRODUCT: Product = Product {
     master_servers: false,
     config_file: "ferrovane.cfg",
     home_dir: GAME_NAME,
+    default_model: "drone",
 };
 
 /// The engine set up as Ferrovane.

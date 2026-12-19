@@ -29,6 +29,9 @@ pub struct Product {
     /// (`Sys_DefaultHomePath`): under `Library/Application Support` on
     /// macOS, a dot directory elsewhere.
     pub home_dir: &'static str,
+    /// The player model the `model` and `headmodel` cvars start with
+    /// (`DEFAULT_MODEL`).
+    pub default_model: &'static str,
 }
 
 /// The original game's values.
@@ -39,6 +42,7 @@ pub const ORIGINAL: Product = Product {
     master_servers: true,
     config_file: "q3config.cfg",
     home_dir: "Quake3",
+    default_model: "sarge",
 };
 
 static PRODUCT: OnceLock<Product> = OnceLock::new();
