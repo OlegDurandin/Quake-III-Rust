@@ -11,7 +11,10 @@
 //! Steps taken:
 //! 1. HDR and tone mapping ([`tonemap`]): the present step, by luminance in
 //!    linear light (`r_toneMap`, `r_exposure`).
+//! 2. PBR ([`pbr`]): Cook-Torrance (GGX, Smith, Schlick) in place of the
+//!    Blinn-Phong highlights of `r_specular` (`r_pbr`).
 
+pub mod pbr;
 pub mod tonemap;
 
 use std::cell::{Cell, RefCell};
@@ -57,6 +60,13 @@ struct NextCvars {
     exposure: CvarRef,
 }
 
+/// `r_pbr` (archived, latched: the lit pipelines are made in `R_Init`):
+/// 1 (default) the physically based specular of [`pbr`], 0 the wgpu
+/// renderer's Blinn-Phong.
+fn pbr_enabled(com: &mut Common) -> bool {
+    com.cvars.get("r_pbr", "1", flags::ARCHIVE | flags::LATCH).integer() != 0
+}
+
 impl NextBackend {
     /// The settings of this frame, from the cvars.
     fn read_cvars(&mut self) {
@@ -77,9 +87,10 @@ impl Backend for NextBackend {
             exposure: com.cvars.get("r_exposure", "0", flags::ARCHIVE),
         });
         self.read_cvars();
+        self.base.set_lit_specular(pbr_enabled(com).then(|| pbr::SPECULAR_WGSL.to_owned()));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {

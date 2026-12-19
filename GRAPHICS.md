@@ -505,7 +505,8 @@ works in it too. Steps so far:
 
 | Cvar | Default | What it does |
 |---|---|---|
-| `r_toneMap` | `1` | How light above white reaches the screen. `0`: as the wgpu renderer (clip, or the `r_tonemap` shoulder, per colour channel). `1`: by luminance in linear light; everything below about three quarters of full brightness is left exactly as retail shows it, brighter light rolls off smoothly to white (or to the peak of an HDR display) and keeps its hue instead of turning white or yellow. `2`: the ACES curve, scaled so mid grey stays where it was: more contrast, deeper shadows. Takes effect at once. |
+| `r_toneMap` | `1` | How light above white reaches the screen. `0`: as the wgpu renderer (clip, or the `r_tonemap` shoulder, per colour channel). `1`: in linear light, after Khronos' "PBR Neutral" (without its toe, so the darks stay retail's): while every channel is below 0.76 of the peak (about 0.89 on screen) nothing changes; above it the brightest channel rolls off smoothly to white (or to the peak of an HDR display) and the colour keeps its hue and nearly all its saturation, so glowing orange stays orange instead of being clipped to yellow. `2`: the ACES curve, scaled so mid grey stays where it was: more contrast, deeper shadows. Takes effect at once. |
+| `r_pbr` | `1` | With `r_specular 1` (as in `r_quality 2` and `3`): physically based highlights, Cook-Torrance with GGX, height-correlated Smith and Schlick's Fresnel, instead of Blinn-Phong. The material is still guessed from the texture's brightness, matched to the old highlights: same width, nearly the same strength head-on (60 to 88%); what is new is the soft GGX tail and the Fresnel rise at grazing angles. `0`: the wgpu Blinn-Phong. After `vid_restart`. |
 | `r_exposure` | `0` | Exposure in stops before the curve (`1` doubles the light, `-1` halves it), from -8 to 8. Takes effect at once. |
 
 On retail maps with the default overbright the difference from `wgpu` is

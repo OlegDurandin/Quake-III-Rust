@@ -9,10 +9,9 @@
 // light), exposed, mapped, and encoded again.
 //
 //   op 0  retail: the clip, or the `r_tonemap` shoulder, in display values
-//   op 1  neutral: luminance is left alone below `knee` and rolls off to
-//         the peak above it; the colour keeps its hue, and a channel that
-//         would pass the peak is pulled towards the grey of equal
-//         luminance instead of being cut
+//   op 1  neutral: nothing changes while every channel is below `knee`
+//         of the peak; above it the largest channel rolls off to the peak
+//         and the colour keeps its hue and nearly all its saturation
 //   op 2  ACES (Narkowicz's fit), with `norm` keeping mid grey in place
 
 struct Tone {
@@ -29,6 +28,8 @@ struct Tone {
 	knee: f32,
 	norm: f32,
 };
+
+const NEUTRAL_DESATURATION: f32 = 0.15;
 
 @group(0) @binding(0) var<uniform> u: Tone;
 @group(0) @binding(1) var scene: texture_2d<f32>;
@@ -50,19 +51,22 @@ fn lum(l: vec3<f32>) -> f32 {
 	return dot(l, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// The compression of Khronos' "PBR Neutral" (without its toe, so the
+// darks stay retail's): the largest channel rolls off above `knee`, the
+// colour is scaled with it (hue and saturation kept) and only slightly
+// desaturated by how much was taken off, so overbright coloured light
+// stays coloured instead of turning white.
 fn neutral(l: vec3<f32>, peak: f32) -> vec3<f32> {
-	let y = lum(l);
-	if (y <= u.knee) {
-		return min(l, vec3<f32>(peak));
+	let m = max(l.r, max(l.g, l.b));
+	let k = u.knee * peak;
+	if (m <= k) {
+		return l;
 	}
-	let r = peak - u.knee;
-	let y2 = u.knee + r * (1.0 - exp(-(y - u.knee) / r));
-	var c = l * (y2 / y);
-	let m = max(c.r, max(c.g, c.b));
-	if (m > peak) {
-		c = vec3<f32>(y2) + (c - vec3<f32>(y2)) * ((peak - y2) / (m - y2));
-	}
-	return c;
+	let d = peak - k;
+	let m2 = peak - d * d / (m + d - k);
+	let c = l * (m2 / m);
+	let g = 1.0 - 1.0 / (NEUTRAL_DESATURATION * (m - m2) + 1.0);
+	return mix(c, vec3<f32>(m2), g);
 }
 
 fn aces(l: vec3<f32>, peak: f32) -> vec3<f32> {

@@ -29,10 +29,13 @@ use bytemuck::{Pod, Zeroable};
 use q3_renderer_wgpu::post::{COMMON_WGSL, PostSettings, PresentStage, PresentStageFactory, PresentTarget, TONEMAP_KNEE, intermediate_format};
 use wgpu::util::DeviceExt;
 
-/// Linear luminance below which the neutral operator changes nothing:
-/// about 0.74 in display values, where retail's `r_tonemap` shoulder
-/// starts (0.75).
-pub const NEUTRAL_KNEE: f32 = 0.5;
+/// The fraction of the (linear) peak below which the neutral operator
+/// changes nothing: Khronos' 0.76, about 0.89 in display values.
+pub const NEUTRAL_KNEE: f32 = 0.76;
+
+/// How much the neutral operator desaturates what it compresses
+/// (Khronos' value).
+pub const NEUTRAL_DESATURATION: f32 = 0.15;
 
 /// The operators of `r_toneMap`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,15 +80,17 @@ pub fn encode(l: f32) -> f32 {
     if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }
 }
 
-/// The neutral curve on a grey of linear luminance `y`, rolling off to
-/// `peak` (linear).
-pub fn neutral(y: f32, peak: f32) -> f32 {
-    let k = NEUTRAL_KNEE;
-    if y <= k {
-        return y.min(peak);
+/// The neutral operator on linear `rgb`, rolling off to `peak` (linear).
+pub fn neutral(rgb: [f32; 3], peak: f32) -> [f32; 3] {
+    let m = rgb[0].max(rgb[1]).max(rgb[2]);
+    let k = NEUTRAL_KNEE * peak;
+    if m <= k {
+        return rgb;
     }
-    let r = peak - k;
-    k + r * (1.0 - (-(y - k) / r).exp())
+    let d = peak - k;
+    let m2 = peak - d * d / (m + d - k);
+    let g = 1.0 - 1.0 / (NEUTRAL_DESATURATION * (m - m2) + 1.0);
+    rgb.map(|c| c * (m2 / m) * (1.0 - g) + m2 * g)
 }
 
 /// Narkowicz's ACES fit on one channel of linear light, rolling off to
@@ -122,7 +127,7 @@ pub fn curve(c: f32, s: &PostSettings, t: &ToneSettings) -> f32 {
                 d.min(peak)
             }
         }
-        Operator::Neutral => encode(neutral(decode(d) * exposure, decode(peak))),
+        Operator::Neutral => encode(neutral([decode(d) * exposure; 3], decode(peak))[0]),
         Operator::Aces => {
             let lpeak = decode(peak);
             encode(aces(decode(d) * exposure * aces_norm(lpeak), lpeak))
@@ -340,6 +345,19 @@ mod tests {
             last = ours;
         }
         assert!(curve(4.0, &s, &t) > 0.99, "white is reached");
+    }
+
+    /// Overbright coloured light keeps its colour: hue order and most of
+    /// its saturation (retail's clip would turn this orange yellow).
+    #[test]
+    fn neutral_keeps_colour() {
+        let out = neutral([3.0, 1.2, 0.1], 1.0);
+        assert!(out[0] <= 1.0 && out[0] > out[1] && out[1] > out[2], "{out:?}");
+        let sat = |c: [f32; 3]| 1.0 - c[2] / c[0];
+        assert!(sat(out) > 0.7, "{out:?}");
+        assert!((out[1] / out[0] - 0.4).abs() < 0.15, "hue kept: {out:?}");
+        // below the knee nothing moves
+        assert_eq!(neutral([0.7, 0.3, 0.1], 1.0), [0.7, 0.3, 0.1]);
     }
 
     /// ACES keeps mid grey where it was, at SDR and with an HDR peak.
