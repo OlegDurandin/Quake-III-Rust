@@ -33,6 +33,7 @@ compatible so original assets, servers and clients interoperate.
 | `q3-game` | game/g_*.c, game/ai_*.c | Native baseq3 server game (`vm_game 0`). Server tests exercise frags and obituaries with all nine baseq3 weapons on q3dm6, respawn, fraglimit, grenade bounces and fuse, trigger and button driven doors on q3dm7, and riding a bobbing platform on q3dm19. The retail QVM client follows a native timelimit match from q3dm6 intermission into q3dm7. The retail QVM client captures on q3ctf1. Two-slot server tests cover flag recovery and capturelimit, TDM fraglimit, votes, team sessions across map changes, spectator follow and duel admission. Tests cover paired doors on q3dm2, rotation on q3dm11, pendulums on q3dm15 and a train on a two-corner test route. Native bots use retail character and weight files and AAS navigation. Sarge and Xaero play to fraglimit on q3tourney3, and a lone Sarge captures on q3ctf1. Remaining parity work includes the original bot decision states, chat and orders, single-player awards and podium, and broader comparisons of match rules against the retail QVM. Deterministic retail differential replays cover nine scenarios, two repeats per backend, full entity and player state, snapshots, reliable commands and logs. See [measurements and remaining differences](crates/q3-game/PARITY.md). The q3dm17 frame 417 temporary event slot difference comes from ioquake3 moving the teleport effect before spawn think. |
 | `q3-cgame`, `q3-ui` | cgame/, q3_ui/                 | phase 2: native Rust modules |
 | `q3-map` | q3map/, code/bspc/, common/ | q3map done: the BSP stage, `-vis` and `-light` produce files byte-identical to the C q3map (clang -O2, arm64) on rq3dm1-3 through the whole bsp → vis → light -extra chain (vis compared with single-threaded C: multi-threaded C vis is nondeterministic on rq3dm2, Rust reproduces the serial result on all cores). On rq3dm3 Rust lights 4x (plain) / 3.8x (-extra) faster than C on 10 cores; 12-core full vis takes 9.6 s (previously 20.3 s) against 9.7 s for C, with identical BSPs. Not ported: terrain.c, lightv.c, soundv.c, GL debug views. [Light/vis parity](crates/q3-map/src/light/PARITY.md). bspc (`-bsp2aas`, one thread) reproduces the complete GPL AAS on rq3dm1–3 and q3dm17. q3dm1, q3dm6 and q3ctf1 match a diagnostic C build that skips repeated ancestor planes. Retail q3ctf1 pak0 clustering is reproduced by enabling face flooding on the original area graph. [AAS lump comparisons and C function inventory](crates/q3-map/src/aas/PARITY.md). Reachability and clustering come from `q3-botlib`. Shared foundation: `bspfile`, `polylib` (plus bspc's l_poly variants), `mathlib`, `scriplib`, `imagelib`, `threads`, `cmdlib`; `vec_t` is float as in the C tools. Original maps live in a separate repository. |
+| `q3-testmaps` | — (our extension) | done: the behaviour lock of the renderer replacement (AUDIT.md, stage 1). Our own test maps generated in code (`tm_move`: stairs, a 24 block, a walkable and a steep ramp, water, a crouch tunnel, a slick pad; `tm_arena`: lava, slime, jump pad, teleporter, nodamage pad) and compiled by the q3map BSP stage, with a minimal `default.cfg` and default-player files of our own, so no retail data is needed. Golden files fix movement (Pmove at 8/16/3 msec, strafe jumping), collision (3000 traces, point contents), damage (nine weapons, armor, rocket jump, splash, falling, lava, slime, triggers, telefrag; in `q3-server`) and demo record/playback (in `quake3`). `Q3_BLESS=1` rewrites them, on purpose only. |
 
 Conventions:
 - `Com_Error` → `Result<T, ComError>` propagated with `?`.
@@ -78,6 +79,23 @@ pure handshake with the GPL C server, and the C client entered a Rust
 dedicated server using the same protocol.
 
 ## Verification
+
+### Behaviour lock
+
+Before the renderer is replaced, the physics and game logic are frozen
+by golden tests that need no retail data (`q3-testmaps`, see the table).
+Each test prints the state after every frame and compares it with a
+file in `tests/golden/`; assertions next to it name what the numbers
+mean (run speed 320, jump height, strafe jumping, step height, weapon
+damage, armor). A change to movement, collision, damage or demos fails
+a test and names the first frame that differs. To accept an intended
+change, rerun with `Q3_BLESS=1` and review the diff of the golden files.
+
+```sh
+cargo test -p q3-testmaps                      # movement, collision
+cargo test -p q3-server damage_test            # damage, hazards, triggers
+cargo test -p quake3 --bin quake3 demo_lock    # demo record and playback
+```
 
 For baseq3 client parity, the two `retail_four` tests replay the same retail demo through the QVM and Rust modules. They check snapshot progression, listener position and orientation, loop and announcer events, and one-shot events by sample, owner, channel and frame. The audio comparison groups numbered footstep, machinegun and ricochet variants by sound family and excludes random tracer and fragment bounce events. Raw traces retain each sample name. The stereo test runs the real mixer on a clocked memory device and checks that two QVM runs yield identical PCM. Set `Q3_DEMO_TRACE_DIR` to an absolute directory to save both event traces, listener poses and stereo WAV files. The tests use the PK3 installation in the adjacent `Quake-III-Arena/build` tree.
 
