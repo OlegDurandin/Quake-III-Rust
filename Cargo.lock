@@ -1682,6 +1682,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "q3-testmaps"
+version = "0.1.0"
+dependencies = [
+ "q3-bg",
+ "q3-common",
+ "q3-map",
+ "q3-shared",
+]
+
+[[package]]
 name = "q3-ui"
 version = "0.1.0"
 dependencies = [
