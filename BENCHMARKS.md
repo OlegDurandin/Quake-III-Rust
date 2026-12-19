@@ -239,3 +239,39 @@ vectors ~3%, the fog's in-scattering ~2%, GTAO ~3.5%, and the dynamic
 lights' GI ~12% (`demo four` is full of rockets and plasma; the GI runs
 only near dynamic lights). Level 3 adds glossy reflections (~2%).
 The worst cell, `next` at `r_quality 3`, is 2.3 times the 60 FPS target.
+
+## Reference room (stage 4)
+
+`benchmarks/room.sh` measures the reference room of stage 4
+([ASSETS.md](ASSETS.md); built by `refroom` into `target/refroom`) in the
+same way: `timedemo 1` of a demo that stands 4 seconds at each of the five
+camera points of `tools/parity/views/refroom.txt`, played twice a run (the
+faster play counts), 2560×1440, vsync and the frame cap off. macOS now and
+then holds a fresh window to the display's 120 Hz for the whole run; when
+another run of the same cell is clearly faster, runs at 115–125 FPS are
+left out and counted as "held".
+
+```sh
+bash benchmarks/room.sh                  # wgpu next × r_quality 0 2 3, 5 runs
+bash benchmarks/room.sh next 2 5 "+set r_particles 0 +set r_decals 0"
+```
+
+### After stage 4 (2026-12-19, AC power, 5 runs)
+
+| renderer | r_quality | median fps | min | max | held |
+|---|---|---:|---:|---:|---:|
+| wgpu | 0 | 855 | 803 | 886 | 0 |
+| wgpu | 2 | 443 | 442 | 444 | 0 |
+| wgpu | 3 | 274 | 274 | 275 | 0 |
+| next | 0 | 818 | 804 | 828 | 0 |
+| next | 2 | 393 | 393 | 394 | 0 |
+| next | 3 | 252 | 243 | 252 | 0 |
+
+The room's content (material maps, glTF props, GPU particles, decals)
+costs `next` 11% against `wgpu` at `r_quality 2` and 8% at 3; the worst
+cell is 4.2 times the 60 FPS target. The same five camera points, at
+`r_quality 2` unless noted — top: `wgpu` at `r_quality 0`; middle: `next`
+with `r_particles 0 r_decals 0 r_staticProps 0`; bottom: `next` with
+everything on:
+
+![Reference room, five camera points](benchmarks/room.png)
