@@ -1152,6 +1152,7 @@ mod tests {
         }
         assert_eq!(lit_source(true, &[]), lit_shadow_wgsl());
         assert!(lit_shadow_wgsl().contains(DLIGHT_PCF_STUB));
+        assert_eq!(crate::post::SSAO_WGSL.matches(crate::post::SSAO_AO_STUB).count(), 1);
     }
 
     use super::*;

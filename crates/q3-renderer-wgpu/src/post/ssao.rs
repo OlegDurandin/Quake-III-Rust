@@ -21,6 +21,57 @@
 use super::SsaoSettings;
 use bytemuck::{Pod, Zeroable};
 
+/// The pass's shader.
+pub const SSAO_WGSL: &str = include_str!("../shaders/post/ssao.wgsl");
+
+/// ssao.wgsl's `fs_ao` (the hemisphere kernel), which another back end may
+/// replace ([`crate::pipelines::ShaderPatch`], `PostChain::set_patches`):
+/// it writes the visibility (1 unoccluded) of the pixel `in.pos` in all
+/// channels, from the helpers above it (`depth_at`, `eye_pos`, `eye_z`,
+/// `skipped`) and the uniforms (`u.off.z` the radius in units, `u.off.w`
+/// the intensity).
+pub const SSAO_AO_STUB: &str = r#"fn fs_ao(in: VsOut) -> @location(0) vec4<f32> {
+	let fc = in.pos.xy;
+	let d = depth_at(fc);
+	let p = eye_pos(fc, d);
+	// derivatives before any branch: they need uniform control flow
+	var n = normalize(cross(dpdx(p), dpdy(p)));
+	if (dot(n, p) > 0.0) {
+		n = -n;
+	}
+	if (skipped(d)) {
+		return vec4<f32>(1.0);
+	}
+	let radius = u.off.z;
+	let q = floor(fc) % vec2<f32>(4.0);
+	let a = (q.x * 4.0 + q.y + 0.5) * (6.2831853 / 16.0);
+	let r = vec3<f32>(cos(a), sin(a), 0.0);
+	var t = r - n * dot(r, n);
+	if (dot(t, t) > 1e-4) {
+		t = normalize(t);
+	} else {
+		t = normalize(cross(n, vec3<f32>(0.0, 0.0, 1.0)) + vec3<f32>(1e-3, 0.0, 0.0));
+	}
+	let b = cross(n, t);
+	var occ = 0.0;
+	for (var i = 0; i < 16; i++) {
+		let k = u.kernel[i].xyz;
+		let s = p + (t * k.x + b * k.y + n * k.z) * radius;
+		let ndc = vec2<f32>(u.proj.x * s.x + u.off.x * s.z, u.proj.y * s.y + u.off.y * s.z) / -s.z;
+		let sfc = u.vp.xy + vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * u.vp.zw;
+		let sd = depth_at(sfc);
+		if (sd < 0.3) {
+			continue;
+		}
+		let sz = eye_z(sd);
+		let range = smoothstep(0.0, 1.0, radius / abs(p.z - sz));
+		occ += select(0.0, 1.0, sz >= s.z + 0.02 * radius) * range;
+	}
+	let ao = clamp(1.0 - u.off.w * occ / 16.0, 0.0, 1.0);
+	return vec4<f32>(ao, ao, ao, 1.0);
+}
+"#;
+
 /// Occlusion samples per pixel.
 pub const SAMPLES: usize = 16;
 
@@ -118,8 +169,8 @@ pub(super) struct SsaoPass {
 }
 
 impl SsaoPass {
-    pub(super) fn new(device: &wgpu::Device) -> SsaoPass {
-        let module = super::module(device, "post ssao", include_str!("../shaders/post/ssao.wgsl"));
+    pub(super) fn new(device: &wgpu::Device, patches: &[crate::pipelines::ShaderPatch]) -> SsaoPass {
+        let module = super::module(device, "post ssao", &crate::pipelines::patch_source(SSAO_WGSL, patches));
         let depth = super::texture_entry(1, wgpu::TextureSampleType::Depth);
         let ao_tex = super::texture_entry(2, wgpu::TextureSampleType::Float { filterable: false });
         let (ao_bgl, ao_layout) = super::layout(device, "post ssao", &[super::uniform_entry(0), depth]);

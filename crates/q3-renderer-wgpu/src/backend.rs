@@ -294,11 +294,16 @@ impl WgpuBackend {
     }
 
     /// Puts the factory's stages into the post chains, if both exist.
+    /// Also applies the shader patches to the post chains' passes.
     fn install_present_stage(&mut self) {
-        let (Some(factory), Some(gpu), Some(gfx)) = (&self.present_stage, &self.gpu, &mut self.gfx) else { return };
+        let (Some(gpu), Some(gfx)) = (&self.gpu, &mut self.gfx) else { return };
         for chain in [&mut gfx.post_surface, &mut gfx.post_readback] {
-            let stage = factory.create(&gpu.device, chain.output_format());
-            chain.set_present_stage(Some(stage));
+            if !self.shader_patches.is_empty() {
+                chain.set_patches(&gpu.device, &self.shader_patches);
+            }
+            if let Some(factory) = &self.present_stage {
+                chain.set_present_stage(Some(factory.create(&gpu.device, chain.output_format())));
+            }
         }
     }
 
