@@ -376,8 +376,8 @@ mod tests {
                 for bits in 0..32u32 {
                     // the dlight pass's shadowed variant too
                     let dlight_shadow = bits & 16 != 0 && pass == LitPass::Dlight;
-                    // and the static pass's with the probes' reflection
-                    let env = bits & 16 != 0 && pass == LitPass::Static;
+                    // and the static and model passes' lit by the probes
+                    let env = bits & 16 != 0 && matches!(pass, LitPass::Static | LitPass::ModelSpecular);
                     let lit = LitKey { pass, normal_map: bits & 1 != 0, specular: bits & 2 != 0, deluxe: bits & 4 != 0, specular_scale: 250, dlight_shadow, env };
                     let k = PipelineKey::new(q3_renderer::GLS_DEPTHFUNC_EQUAL, CullType::FrontSided, false, false, TexEnv::None, bits & 8 != 0, targets());
                     cache.get(&device, k.with_lit(lit));

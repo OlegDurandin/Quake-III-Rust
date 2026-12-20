@@ -36,6 +36,10 @@ override CLIP_PLANE: bool = false;
 // probes (env_light)
 const ENV_METAL: f32 = 0.5;
 const ENV_DIELECTRIC: f32 = 1.0;
+// how much of a model's ambient light the probes move around it, and the
+// scale of a model metal's reflection
+const ENV_MODEL_AMBIENT: f32 = 0.5;
+const ENV_MODEL_METAL: f32 = 0.25;
 
 struct DrawUniforms {
     modelview: mat4x4<f32>,
@@ -185,9 +189,19 @@ fn dlight_shadow(l: vec3<f32>, n: vec3<f32>, slot: f32) -> f32 {
 // the direction to the eye `v` and roughness `rough` (0..1), alpha 1; or
 // none (alpha 0). This stub is replaced by env.wgsl in the module of the
 // static pass with reflection probes (pipelines::lit_env_source); keep its
-// text as pipelines.rs's ENV_STUB.
+// text, and env_irradiance's, as pipelines.rs's ENV_STUB.
 fn env_light(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec4<f32> {
     return vec4<f32>(0.0);
+}
+// The light around the normal `n` at `pos` (world space), with the mean
+// luminance of the probe's light in every direction in alpha; or none
+// (all 0).
+fn env_irradiance(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(0.0);
+}
+// Whether the probes are bound (this module is the env one).
+fn env_on() -> bool {
+    return false;
 }
 
 @fragment
@@ -279,20 +293,49 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
             }
         }
     } else {
-        // the model specular from the entity's light
+        // the model specular from the entity's light; with the probes in
+        // world space, the world position in tc1 and light_param
+        // (stage.rs's model_specular)
+        let pos = select(i.pos, vec3<f32>(i.tc1, i.light_param), env_on());
         let m = textureSample(tex0, samp0, i.tc0);
         var nb = ng;
         var lum = 0.0;
         if (NORMAL_MAP) {
-            nb = bumped_normal(ng, i.pos, i.tc0, m.xyz);
+            nb = bumped_normal(ng, pos, i.tc0, m.xyz);
             lum = m.a;
         } else {
             lum = luminance(m.rgb);
         }
         let l = normalize(i.light + vec3<f32>(0.0, 0.0, 1e-6));
         // an authored metal's highlight takes the albedo (unit 1)
-        let tint = mix(vec3<f32>(1.0), textureSample(tex1, samp1, i.tc0).rgb, material(lum).y);
+        let albedo = textureSample(tex1, samp1, i.tc0).rgb;
+        let mat = material(lum);
+        let tint = mix(vec3<f32>(1.0), albedo, mat.y);
         out = vec4<f32>(i.color.rgb * tint * specular(nb, l, v, lum), 0.0);
+        // lit by the reflection probes (in world space then): the light
+        // grid's ambient, which the diffuse stage gave every side alike,
+        // spread by where the probe's light comes from (its mean kept:
+        // what is added on one side is taken on the other), and the
+        // environment's reflection
+        let irr = env_irradiance(pos, nb);
+        if (irr.a > 0.0) {
+            let ambient = i.color.a;
+            let spread = irr.rgb / irr.a - vec3<f32>(1.0);
+            out = vec4<f32>(out.rgb + albedo * ambient * spread * ENV_MODEL_AMBIENT, 0.0);
+            // the probe of the cell may have seen brighter places than
+            // where the model is: its reflection fades with the model's
+            // own light from the grid (ambient and directed)
+            let occ = clamp((ambient + luminance(i.color.rgb)) * 1.5, 0.0, 1.0);
+            let rough = select(0.8 - 0.4 * clamp(lum, 0.0, 1.0), mat.x, mat.z > 0.0);
+            let e = env_light(pos, nb, v, rough);
+            if (mat.y > 0.5) {
+                out = vec4<f32>(out.rgb + albedo * e.rgb * (ENV_MODEL_METAL * occ), 0.0);
+            } else {
+                let nv = clamp(dot(nb, v), 0.0, 1.0);
+                let f = 0.04 + (max(1.0 - rough, 0.04) - 0.04) * pow(1.0 - nv, 5.0);
+                out = vec4<f32>(out.rgb + e.rgb * (f * occ * ENV_DIELECTRIC), 0.0);
+            }
+        }
     }
     // GL keeps points with dot(plane, eye) >= 0.
     if (CLIP_PLANE) {

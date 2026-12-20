@@ -125,7 +125,7 @@ pub fn lit_shadow_wgsl() -> String {
 pub const ENV_WGSL: &str = include_str!("shaders/env.wgsl");
 
 /// The stub of `env_light` in lit.wgsl (no group 3: no reflection).
-pub const ENV_STUB: &str = "fn env_light(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n";
+pub const ENV_STUB: &str = "fn env_light(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n// The light around the normal `n` at `pos` (world space), with the mean\n// luminance of the probe's light in every direction in alpha; or none\n// (all 0).\nfn env_irradiance(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n// Whether the probes are bound (this module is the env one).\nfn env_on() -> bool {\n    return false;\n}\n";
 
 /// [`LIT_WGSL`] with the probes' reflection, patched.
 pub fn lit_env_source(patches: &[ShaderPatch]) -> String {
@@ -342,8 +342,8 @@ pub struct LitKey {
     /// with [`DLIGHT_SHADOW_WGSL`], group 2 the maps
     /// ([`crate::dlightshadow`]).
     pub dlight_shadow: bool,
-    /// The static pass with the environment's reflection from the
-    /// reflection probes: lit.wgsl with [`ENV_WGSL`], group 3 the probes.
+    /// The static or model pass lit by the reflection probes too: lit.wgsl
+    /// with [`ENV_WGSL`], group 3 the probes.
     pub env: bool,
 }
 

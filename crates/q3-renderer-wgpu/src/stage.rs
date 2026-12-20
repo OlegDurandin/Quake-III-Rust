@@ -725,30 +725,60 @@ impl WgpuTessSink {
     /// entity's light direction (`R_SetupEntityLighting`'s `lightDir`,
     /// local) coloured by its directed light, added under
     /// `GLS_DEPTHFUNC_EQUAL`.
+    ///
+    /// With the reflection probes ([`Frame::env`]) the pass also lights
+    /// the model from them (`LitKey::env`, lit.wgsl), in world space, so
+    /// that the probes' cells and boxes apply: `tc1` and `light_param`
+    /// carry the world position, the normal, the light and the view are
+    /// the world's, and `color`'s alpha is the entity's ambient light
+    /// (its luminance, 0..1), which the probes spread around the model by
+    /// direction. The position stays local, drawn by the entity's
+    /// modelview like the stage under it: `GLS_DEPTHFUNC_EQUAL` needs the
+    /// very same depth.
     fn model_specular(&mut self, tr: &mut TrRenderer, frame: &mut Frame, diffuse: TexBinding, cull: CullType, polygon_offset: bool) {
         let ent = *tr.entity(tr.back_end.current_entity);
         let lit = self.lit;
         let normal = normal_binding(tr, &lit, diffuse);
-        let lit_key = lit_key(&lit, LitPass::ModelSpecular, normal.is_some());
+        let env = frame.env && tr.back_end.refdef.probe_layer.is_none();
+        let lit_key = LitKey { env, ..lit_key(&lit, LitPass::ModelSpecular, normal.is_some()) };
         let d = ent.directed_light;
         let c = |v: f32| v.clamp(0.0, 255.0) as u8;
         let color = [c(d[0]), c(d[1]), c(d[2]), 255];
-        let light = [ent.light_dir[0], ent.light_dir[1], ent.light_dir[2]];
-        let view = tr.back_end.ori.view_origin;
+        let ori = tr.back_end.ori;
+        // local to world: a direction, and a point
+        let rotate = |v: [f32; 3]| -> [f32; 3] {
+            let w = ori.axis[0] * v[0] + ori.axis[1] * v[1] + ori.axis[2] * v[2];
+            [w[0], w[1], w[2]]
+        };
+        let place = |v: [f32; 3]| -> [f32; 3] {
+            let r = rotate(v);
+            [ori.origin[0] + r[0], ori.origin[1] + r[1], ori.origin[2] + r[2]]
+        };
+        let local_light = [ent.light_dir[0], ent.light_dir[1], ent.light_dir[2]];
+        let (light, view) = if env {
+            let eye = tr.back_end.view_parms.ori.origin;
+            (rotate(local_light), [eye[0], eye[1], eye[2]])
+        } else {
+            let v = ori.view_origin;
+            (local_light, [v[0], v[1], v[2]])
+        };
+        let a = ent.ambient_light;
+        let ambient = c(0.299 * a[0] + 0.587 * a[1] + 0.114 * a[2]);
+        let color = if env { [color[0], color[1], color[2], ambient] } else { color };
         let nv = tr.tess.num_vertexes;
         let t = &*tr.tess;
         self.lit_vertices.clear();
         self.lit_vertices.extend((0..nv).map(|i| {
-            let p = t.xyz[i];
-            LitVertex {
-                position: [p[0], p[1], p[2]],
-                tc0: t.svars.texcoords[0][i],
-                tc1: [0.0; 2],
-                normal: snorm_normal(t.normal[i]),
-                light,
-                light_param: 0.0,
-                color,
-                view: [view[0], view[1], view[2]],
+            let p = [t.xyz[i][0], t.xyz[i][1], t.xyz[i][2]];
+            let n = t.normal[i];
+            if env {
+                let w = place(p);
+                let wn = rotate([n[0], n[1], n[2]]);
+                // the shader's to_view is view - position: the world's
+                let view = [view[0] - w[0] + p[0], view[1] - w[1] + p[1], view[2] - w[2] + p[2]];
+                LitVertex { position: p, tc0: t.svars.texcoords[0][i], tc1: [w[0], w[1]], normal: snorm_normal([wn[0], wn[1], wn[2], 0.0]), light, light_param: w[2], color, view }
+            } else {
+                LitVertex { position: p, tc0: t.svars.texcoords[0][i], tc1: [0.0; 2], normal: snorm_normal(n), light, light_param: 0.0, color, view }
             }
         }));
         let base = push_lit_vertices(frame, &self.lit_vertices);

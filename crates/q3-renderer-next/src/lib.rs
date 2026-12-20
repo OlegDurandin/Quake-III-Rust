@@ -34,7 +34,8 @@
 //! - reflection probes: cube maps of the world captured at a map's first
 //!   frames, where `r_ssr`'s rays miss (`r_probes`); metals of the
 //!   material maps reflect (`r_ssrMetals`); the lit shader reflects
-//!   them on lightmapped walls and floors, blurred by roughness
+//!   them on lightmapped walls and floors, blurred by roughness, and
+//!   lights the models' ambient and reflections from them
 //!   (`r_envReflect`).
 
 pub mod ao;
