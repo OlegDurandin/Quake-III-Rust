@@ -67,9 +67,10 @@ pub fn normal_name(name: &str) -> String {
     n
 }
 
-/// Whether image `name` repeats: world textures do, model skins don't.
+/// Whether image `name` repeats: world textures do; model skins, sky
+/// boxes and 2D art (menus, HUD, icons, sprites) don't.
 pub fn wraps(name: &str) -> bool {
-    !name.to_ascii_lowercase().starts_with("models/")
+    name.to_ascii_lowercase().starts_with("textures/")
 }
 
 /// The settings of [`normal_map`].
@@ -275,7 +276,7 @@ mod tests {
         assert!(!wants_normals("gfx/2d/crosshaira.tga"));
         assert!(!wants_normals("textures/base_wall/foo_n.tga"));
         assert_eq!(normal_name("textures/base_wall/foo.jpg"), "textures/base_wall/foo_n.tga");
-        assert!(wraps("textures/a/b.tga") && !wraps("models/a/b.tga"));
+        assert!(wraps("textures/a/b.tga") && !wraps("models/a/b.tga") && !wraps("gfx/2d/bigchars.tga") && !wraps("env/xen_rt.tga"));
     }
 
     #[test]

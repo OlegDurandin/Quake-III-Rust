@@ -35,7 +35,8 @@ MoltenVK. It needs its `models/` folder next to it.
   sprites and level shots (`menu/`, `gfx/`, `icons/`, `sprites/`,
   `levelshots/`). It uses `realesrgan-x4plus-anime`, which keeps flat
   colours and hard edges; the level shots use `realesrgan-x4plus`.
-  Write it to its own pack, e.g. `zz_hires_ui.pk3`. The run takes about
+  Write it to its own pack, e.g. `zz_hires_ui.pk3`, and run
+  `hires-match` on it as on the main pack (below). The run takes about
   two minutes, and the pack is about 100 MB.
 
 The full run takes about 20 minutes on an M2 Pro. With the pack, maps load in about 0.6 s instead of 0.16 s.
