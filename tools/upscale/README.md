@@ -104,14 +104,19 @@ target/release/hires-normals --pak "$B/zz_hires.pk3" --out "$B/zz_hires_n.pk3"
 - `--scale 4` says how many times larger the images are than the retail
   ones. Use the same value as `upscale.py --scale`.
 - `--strength 1` scales the depth of the bumps.
+- `--shrink 2` (the default) stores each map at half the size of the
+  upscaled texture, never below the retail size. The normals of each 2x2
+  block are averaged and renormalised, and the renderers enlarge the map
+  bilinearly at load. `--shrink 1` keeps the full size.
 - `--only <text>` limits the run to names containing the text.
 - `--dump <dir>` also writes each map there as a file.
 - Several `--pak` options are allowed. The last pak that has an image
   wins, as in the game.
 
-The run takes about 15 s on an M5 Pro. The pack is about 3 GB, because
-its 1612 maps are uncompressed 24-bit TGAs at the size of the upscaled
-textures.
+The run takes about 15 s on an M5 Pro. The pack is about 750 MB: 1612
+maps as uncompressed 24-bit TGAs. At full size it was 3 GB; on screen
+the half size only softens the finest grain a little, and maps load as
+fast.
 
 Each world texture and model skin gets `<name>_n.tga` next to it. The
 renderers load it as the texture's normal map when `r_normalMapping` is

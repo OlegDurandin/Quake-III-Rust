@@ -186,6 +186,36 @@ pub fn normal_map(rgba: &[u8], w: usize, h: usize, p: &Params) -> Vec<u8> {
     out
 }
 
+/// A normal map ([`normal_map`]'s RGB rows) shrunk `f` times each way:
+/// the normals of each `f` x `f` block averaged and renormalised, so the
+/// bumps finer than the new texels still tilt the light on average (as
+/// a mip level does). Returns the map and its size; the map as it was
+/// unless `f` > 1 divides both sides.
+pub fn shrink_normals(rgb: &[u8], w: usize, h: usize, f: usize) -> (Vec<u8>, usize, usize) {
+    if f <= 1 || !w.is_multiple_of(f) || !h.is_multiple_of(f) {
+        return (rgb[..w * h * 3].to_vec(), w, h);
+    }
+    let (sw, sh) = (w / f, h / f);
+    let dec = |v: u8| v as f32 / 127.5 - 1.0;
+    let mut out = Vec::with_capacity(sw * sh * 3);
+    for y in 0..sh {
+        for x in 0..sw {
+            let mut n = [0f32; 3];
+            for dy in 0..f {
+                for dx in 0..f {
+                    let p = &rgb[((y * f + dy) * w + x * f + dx) * 3..][..3];
+                    for c in 0..3 {
+                        n[c] += dec(p[c]);
+                    }
+                }
+            }
+            let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+            out.extend(n.map(|v| ((v / l * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8));
+        }
+    }
+    (out, sw, sh)
+}
+
 /// An uncompressed 32-bit TGA of RGBA rows top down, written bottom up
 /// as retail's.
 pub fn tga32(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
@@ -296,6 +326,20 @@ mod tests {
         assert!(lean(&wrapped, 0) > 40 && lean(&wrapped, w - 1) > 40, "{} {}", lean(&wrapped, 0), lean(&wrapped, w - 1));
         assert!((lean(&wrapped, 0) - lean(&wrapped, w / 2)).abs() < 4);
         assert!(lean(&clamped, 0) * 3 < lean(&wrapped, 0), "{}", lean(&clamped, 0));
+    }
+
+    #[test]
+    fn shrinking_keeps_the_mean_tilt() {
+        // a 2x2 block of a flat and a tilted normal, twice each
+        let up = [128u8, 128, 255];
+        let tilted = [218u8, 128, 218];
+        let rgb: Vec<u8> = [up, tilted, tilted, up].concat();
+        let (n, w, h) = shrink_normals(&rgb, 2, 2, 2);
+        assert_eq!((w, h), (1, 1));
+        assert!(n[0] > 160 && n[0] < 218, "{n:?}");
+        assert_eq!(n[1], 128);
+        // an odd size is left as it is
+        assert_eq!(shrink_normals(&[1, 2, 3], 1, 1, 2), (vec![1, 2, 3], 1, 1));
     }
 
     #[test]
