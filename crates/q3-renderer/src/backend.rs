@@ -49,6 +49,12 @@ pub trait Backend {
     fn lightmap_scale(&self) -> usize {
         1
     }
+    /// Our extension: whether the map loader bakes bounced light into the
+    /// lightmaps, vertex colours and light grid, and how
+    /// ([`crate::light_bounce`]). Read at each map load. Not by default.
+    fn light_bounce(&self) -> Option<crate::light_bounce::BounceParams> {
+        None
+    }
     /// `RE_UploadCinematic` / `RE_StretchRaw`: replaces the pixels of
     /// image `index` (a scratch image) with `width * height` RGBA, unmipped
     /// and clamped; the size may change.

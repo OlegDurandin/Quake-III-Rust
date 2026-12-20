@@ -1567,9 +1567,74 @@ impl TrRenderer {
         // only set tr.world now that we know the entire level has loaded
         // properly
         self.tr.world = Some(Box::new(result?));
+        // our extension: bounced light
+        self.bounce_light(&buffer, &params);
         // our extension: the static props
         self.r_register_props(com)
 
+    }
+
+    /// Our extension: bakes the bounced static light into the world just
+    /// loaded from `buf` when the back end asks for it
+    /// ([`crate::light_bounce`]), and uploads the lightmaps again.
+    fn bounce_light(&mut self, buf: &[u8], params: &BspLoadParams) {
+        let Some(bp) = self.backend.as_ref().and_then(|b| b.light_bounce()) else { return };
+        if params.vertex_light || params.fullbright || params.lightmap_mode != 0 || bp.bounces == 0 {
+            return;
+        }
+        let Some(world) = self.tr.world.as_deref() else { return };
+        let (Ok(lightmaps), Ok(surfs)) = (lump(buf, LUMP_LIGHTMAPS, &world.name), lump(buf, LUMP_SURFACES, &world.name)) else { return };
+        let pages = (lightmaps.len() / (LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3)).min(self.tr.lightmaps.len());
+        let lightmaps = &lightmaps[..pages * LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3];
+        let blocks: Vec<_> = (0..pages).map(|p| lightmap_blocks(surfs, p)).collect();
+        let start = std::time::Instant::now();
+        let input = crate::light_bounce::BounceInput {
+            world,
+            shaders: &self.tr.shaders,
+            images: &self.tr.images,
+            lightmaps,
+            blocks: &blocks,
+            map_over_bright_bits: params.map_over_bright_bits,
+            overbright_bits: params.overbright_bits,
+        };
+        let out = crate::light_bounce::bake(&input, &bp);
+        com_printf!(
+            "light bounce: {} texels, {} vertices, {} grid points, {:.1}M rays, {:.2} seconds\n",
+            out.texels,
+            out.vertices,
+            out.grid_points,
+            out.rays as f64 / 1e6,
+            start.elapsed().as_secs_f64()
+        );
+        let scale = params.lightmap_scale.clamp(1, 8);
+        for (i, page) in out.pages.iter().enumerate() {
+            let Some(&image) = self.tr.lightmaps.get(i) else { break };
+            let (rgba, size) = if scale > 1 { (lightmap_upsample::upsample(page, &blocks[i], scale), LIGHTMAP_SIZE * scale) } else { (page.clone(), LIGHTMAP_SIZE) };
+            if let Some(b) = self.backend.as_mut() {
+                b.update_image(image, size as i32, size as i32, &rgba);
+            }
+        }
+        let Some(world) = self.tr.world.as_deref_mut() else { return };
+        if let Some(grid) = out.grid {
+            world.light_grid_data = grid;
+        }
+        for (s, colors) in out.vertex_colors {
+            let set = |c: &mut [u8; 4], k: usize| {
+                if let Some(n) = colors.get(k) {
+                    c[..3].copy_from_slice(n);
+                }
+            };
+            match world.surfaces.get_mut(s).map(|s| &mut s.data) {
+                Some(SurfaceData::Triangles(t)) => t.verts.iter_mut().enumerate().for_each(|(k, v)| set(&mut v.color, k)),
+                Some(SurfaceData::Grid(g)) => g.verts.iter_mut().enumerate().for_each(|(k, v)| set(&mut v.color, k)),
+                Some(SurfaceData::Face(f)) => f.points.iter_mut().enumerate().for_each(|(k, p)| {
+                    let mut c = p[7].to_ne_bytes();
+                    set(&mut c, k);
+                    p[7] = f32::from_ne_bytes(c);
+                }),
+                _ => {}
+            }
+        }
     }
 
     /// `RE_SetWorldVisData`: the collision model's PVS, used instead of the

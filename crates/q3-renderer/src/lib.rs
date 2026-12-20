@@ -64,6 +64,7 @@
 pub mod backend;
 pub mod cvars;
 pub mod glimp;
+pub mod light_bounce;
 pub mod lightmap_upsample;
 pub mod qfiles;
 pub mod qgl;
@@ -285,6 +286,10 @@ pub struct Image {
     pub allow_picmip: bool,
     /// `GL_CLAMP` or `GL_REPEAT`.
     pub wrap_clamp_mode: u32,
+    /// Our extension: the mean colour of the picture in linear light
+    /// ([`crate::tr_image::average_linear`]), the shader colour of the
+    /// bounced light ([`crate::light_bounce`]).
+    pub average: [f32; 3],
 }
 
 // ===========================================================================

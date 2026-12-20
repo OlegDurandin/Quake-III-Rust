@@ -3,10 +3,12 @@
 //! off the walls around them, so a rocket going down a corridor lights the
 //! far wall and the ceiling with what the near wall reflects.
 //!
-//! The static light already has its bounces: q3map baked radiosity into
-//! the lightmaps and the light grid, and tracing it again would count it
-//! twice. The dynamic lights have none in retail (they light the surfaces
-//! in their radius directly). This adds their first bounce.
+//! The static light's bounces are baked into the lightmaps and the light
+//! grid when the map is loaded (`r_lightBounce`,
+//! `q3_renderer::light_bounce`; retail q3map has no radiosity), and
+//! tracing them here again would count them twice. The dynamic lights
+//! have none in retail (they light the surfaces in their radius
+//! directly). This adds their first bounce.
 //!
 //! # The pass
 //!

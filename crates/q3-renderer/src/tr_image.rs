@@ -141,6 +141,31 @@ fn fit_material(maps: [Option<RawImage>; 2], plan: &UploadPlan) -> Q3Result<Opti
     Ok((normal.is_some() || orm.is_some()).then(|| Box::new(MaterialMaps { width: w as i32, height: h as i32, normal, orm })))
 }
 
+/// Our extension: the mean colour of an RGBA picture in linear light,
+/// each byte decoded with a gamma of 2.2 and weighted by its alpha (at
+/// most 65536 pixels read, evenly spread). Black for an empty picture.
+pub fn average_linear(pic: &[u8], width: i32, height: i32) -> [f32; 3] {
+    static DECODE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let lut = DECODE.get_or_init(|| std::array::from_fn(|b| (b as f32 / 255.0).powf(2.2)));
+    let count = (width.max(0) as usize * height.max(0) as usize).min(pic.len() / 4);
+    if count == 0 {
+        return [0.0; 3];
+    }
+    let step = count.div_ceil(1 << 16);
+    let (mut sum, mut weight) = ([0.0f64; 3], 0.0f64);
+    for p in pic[..count * 4].as_chunks::<4>().0.iter().step_by(step) {
+        let a = p[3] as f64 / 255.0;
+        for c in 0..3 {
+            sum[c] += lut[p[c] as usize] as f64 * a;
+        }
+        weight += a;
+    }
+    if weight <= 0.0 {
+        return [0.0; 3];
+    }
+    sum.map(|v| (v / weight) as f32)
+}
+
 /// RGBA `input` (`inwidth` x `inheight`) enlarged to `outwidth` x
 /// `outheight` (each at least as large) by bilinear interpolation between
 /// texel centres, clamped at the edges (our extension, for material maps).
@@ -909,6 +934,7 @@ impl TrRenderer {
             drop_error!("R_CreateImage: \"{name}\" is too long");
         }
         let is_lightmap = name.starts_with("*lightmap");
+        let average = if is_lightmap { [0.0; 3] } else { average_linear(pic, width, height) };
         if self.tr.images.len() >= MAX_DRAWIMAGES {
             drop_error!("R_CreateImage: MAX_DRAWIMAGES hit");
         }
@@ -947,6 +973,7 @@ impl TrRenderer {
                 mipmap,
                 allow_picmip,
                 wrap_clamp_mode,
+                average,
                 ..Default::default()
             });
             self.image_mod.hash_table[generate_hash_value(name)].push(index);
@@ -969,6 +996,7 @@ impl TrRenderer {
                 mipmap,
                 allow_picmip,
                 wrap_clamp_mode,
+                average,
                 ..Default::default()
             });
             self.image_mod.hash_table[generate_hash_value(name)].push(index);
@@ -983,6 +1011,7 @@ impl TrRenderer {
             mipmap,
             allow_picmip,
             wrap_clamp_mode,
+            average,
             // lightmaps are always allocated on TMU 1
             tmu: if multitexture && is_lightmap { 1 } else { 0 },
             ..Default::default()

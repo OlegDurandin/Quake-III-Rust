@@ -28,6 +28,9 @@
 //! - smooth lightmaps: the loader enlarges the lightmap pages 4 times
 //!   with a cubic B-spline (`q3_renderer::lightmap_upsample`,
 //!   `r_lightmapCubic`).
+//! - bounced static light: the loader reflects the map's light off its
+//!   walls twice more and bakes it into the lightmaps, vertex colours and
+//!   light grid (`q3_renderer::light_bounce`, `r_lightBounce`).
 
 pub mod ao;
 pub mod decals;
@@ -78,6 +81,7 @@ pub fn create(window: Box<dyn SurfaceWindow>) -> TrRenderer {
         world_name: None,
         cvars: None,
         cubic_lightmaps: false,
+        bounce: None,
     };
     TrRenderer::with_backend(Box::new(backend), Box::new(NextTessSink { base: WgpuTessSink::new(frame) }))
 }
@@ -109,6 +113,9 @@ pub struct NextBackend {
     /// `r_lightmapCubic` as latched at `init`: the lightmap pages are
     /// enlarged and smoothed at map load.
     cubic_lightmaps: bool,
+    /// `r_lightBounce` and `r_lightBounceScale` as read at `init`: the
+    /// bounced static light baked at map load.
+    bounce: Option<q3_renderer::light_bounce::BounceParams>,
 }
 
 /// The cvars of `cl_renderer next` (archived; read every frame).
@@ -156,6 +163,18 @@ const LIGHTMAP_SCALE: usize = 4;
 /// B-spline at map load, 0 retail's.
 fn cubic_lightmaps_enabled(com: &mut Common) -> bool {
     com.cvars.get("r_lightmapCubic", "1", flags::ARCHIVE | flags::LATCH).integer() != 0
+}
+
+/// `r_lightBounce` (archived, latched: the map is loaded again after
+/// `vid_restart`): how many times the static light is reflected into the
+/// lightmaps at map load (`q3_renderer::light_bounce`), 0 to 4, default
+/// 2; `r_lightBounceScale` (archived, latched) multiplies the bounced
+/// light, default 1.
+fn light_bounce(com: &mut Common) -> Option<q3_renderer::light_bounce::BounceParams> {
+    let bounces = com.cvars.get("r_lightBounce", "2", flags::ARCHIVE | flags::LATCH).integer().clamp(0, 4) as u32;
+    let scale = com.cvars.get("r_lightBounceScale", "1", flags::ARCHIVE | flags::LATCH).value();
+    let scale = if scale.is_finite() { scale.clamp(0.0, 4.0) } else { 1.0 };
+    (bounces > 0 && scale > 0.0).then(|| q3_renderer::light_bounce::BounceParams { bounces, scale, ..Default::default() })
 }
 
 /// The functions `next` puts into the wgpu renderer's lit and shadow
@@ -244,6 +263,7 @@ impl Backend for NextBackend {
         });
         self.read_cvars();
         self.cubic_lightmaps = cubic_lightmaps_enabled(com);
+        self.bounce = light_bounce(com);
         self.base.set_shader_patches(shader_patches(com));
         self.base.request_features(gi::FEATURES);
         let stages: Vec<Box<dyn ViewStage>> = vec![
@@ -255,7 +275,7 @@ impl Backend for NextBackend {
         self.base.set_view_stage(Some(Box::new(Stages(stages))));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI, GPU particles, decals, cubic lightmaps; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI, GPU particles, decals, cubic lightmaps, bounced light; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn wants_material_maps(&self) -> bool {
@@ -263,6 +283,9 @@ impl Backend for NextBackend {
     }
     fn lightmap_scale(&self) -> usize {
         if self.cubic_lightmaps { LIGHTMAP_SCALE } else { 1 }
+    }
+    fn light_bounce(&self) -> Option<q3_renderer::light_bounce::BounceParams> {
+        self.bounce
     }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
         self.base.upload_image(index, image, plan);
