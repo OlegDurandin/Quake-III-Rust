@@ -157,7 +157,12 @@ from the upscaled textures, used in place of the ones made at load. It
 leaves the load time and the frame rate as they are: on `demo four` at
 level 3, 2560x1440, the median was 125.9 fps without the packs, 122.8
 with `zz_hires.pk3` and 132.1 with the normal maps too, all within the
-run-to-run spread.
+run-to-run spread. `hires-materials` adds material maps (roughness and
+metal) for the retail textures, from their names and colours: metal
+shines in its own colour, stone stays matte. They are made at the retail
+size and enlarged bilinearly at load (our extension; `ResampleTexture`
+left steps a retail texel wide in the highlights), which adds about
+0.05 s to a map's load.
 
 By hand, level 3 without TAA and the sun shadows is:
 

@@ -114,7 +114,11 @@ fn gl_wrap_mode(mode: u32) -> u32 {
 // CPU-side texture processing (Upload32 and its helpers)
 // ===========================================================================
 
-/// The material maps resampled to the first mip level of `plan`.
+/// The material maps resampled to the first mip level of `plan`: a
+/// smaller map is enlarged bilinearly ([`magnify_bilinear`]), as the
+/// material maps of hires textures are made at the retail size
+/// (`tools/upscale`); `ResampleTexture` would leave steps a retail texel
+/// wide in the highlights.
 fn fit_material(maps: [Option<RawImage>; 2], plan: &UploadPlan) -> Q3Result<Option<Box<MaterialMaps>>> {
     let Some(base) = plan.levels.first() else { return Ok(None) };
     let (w, h) = (base.width.max(1) as usize, base.height.max(1) as usize);
@@ -127,11 +131,63 @@ fn fit_material(maps: [Option<RawImage>; 2], plan: &UploadPlan) -> Q3Result<Opti
         if (mw, mh) == (w, h) {
             return Ok(Some(m.data));
         }
+        if mw <= w && mh <= h {
+            return Ok(Some(magnify_bilinear(&m.data, mw, mh, w, h)));
+        }
         resample_texture(&m.data, mw, mh, w, h).map(Some)
     };
     let [n, orm] = maps;
     let (normal, orm) = (fit(n)?, fit(orm)?);
     Ok((normal.is_some() || orm.is_some()).then(|| Box::new(MaterialMaps { width: w as i32, height: h as i32, normal, orm })))
+}
+
+/// RGBA `input` (`inwidth` x `inheight`) enlarged to `outwidth` x
+/// `outheight` (each at least as large) by bilinear interpolation between
+/// texel centres, clamped at the edges (our extension, for material maps).
+/// Separable, in 8-bit fixed point, the rows in bands on every core: a
+/// hires map's material maps are enlarged on the loading thread.
+pub fn magnify_bilinear(input: &[u8], inwidth: usize, inheight: usize, outwidth: usize, outheight: usize) -> Vec<u8> {
+    // the source coordinate of each output column or row: two texels and
+    // the weight of the second, out of 256
+    let taps = |n_in: usize, n_out: usize| -> Vec<(usize, usize, u32)> {
+        (0..n_out)
+            .map(|o| {
+                let f = ((o as f32 + 0.5) * n_in as f32 / n_out as f32 - 0.5).clamp(0.0, (n_in - 1) as f32);
+                let i = f.floor() as usize;
+                (i, (i + 1).min(n_in - 1), ((f - i as f32) * 256.0).round() as u32)
+            })
+            .collect()
+    };
+    let (xs, ys) = (taps(inwidth, outwidth), taps(inheight, outheight));
+    // the source rows widened, times 256
+    let mut wide = vec![0u32; inheight * outwidth * 4];
+    for (row, src) in wide.chunks_exact_mut(outwidth * 4).zip(input.chunks_exact(inwidth * 4)) {
+        for (px, &(x0, x1, fx)) in row.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
+            for (c, v) in px.iter_mut().enumerate() {
+                let (a, b) = (src[x0 * 4 + c] as u32, src[x1 * 4 + c] as u32);
+                *v = a * (256 - fx) + b * fx;
+            }
+        }
+    }
+    let mut out = vec![0u8; outwidth * outheight * 4];
+    let line = outwidth * 4;
+    let threads = if out.len() < 1 << 18 { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()) };
+    let band = outheight.div_ceil(threads).max(1);
+    let (wide, ys) = (&wide, &ys);
+    std::thread::scope(|s| {
+        for (k, chunk) in out.chunks_mut(band * line).enumerate() {
+            s.spawn(move || {
+                for (j, row) in chunk.chunks_exact_mut(line).enumerate() {
+                    let (y0, y1, fy) = ys[k * band + j];
+                    let (r0, r1) = (&wide[y0 * line..][..line], &wide[y1 * line..][..line]);
+                    for ((v, &a), &b) in row.iter_mut().zip(r0).zip(r1) {
+                        *v = ((a * (256 - fy) + b * fy + 32768) >> 16) as u8;
+                    }
+                }
+            });
+        }
+    });
+    out
 }
 
 /// `ResampleTexture`: resamples RGBA `input` to `outwidth * outheight`.
@@ -1515,6 +1571,19 @@ fn intensity_table(r: f32) -> [u8; 256] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn material_maps_are_enlarged_smoothly() {
+        // a 2x1 ramp 0 -> 200, enlarged to 8x2: the inner texels in between,
+        // the edges clamped, and a constant stays constant
+        let src = [0u8, 0, 0, 0, 200, 200, 200, 200];
+        let out = super::magnify_bilinear(&src, 2, 1, 8, 2);
+        let row: Vec<u8> = out[..32].iter().step_by(4).copied().collect();
+        assert_eq!(row, [0, 0, 25, 75, 125, 175, 200, 200]);
+        assert_eq!(&out[..32], &out[32..]);
+        let flat = super::magnify_bilinear(&[7u8; 16], 2, 2, 8, 8);
+        assert!(flat.iter().all(|&v| v == 7));
+    }
+
     use super::*;
 
     #[test]

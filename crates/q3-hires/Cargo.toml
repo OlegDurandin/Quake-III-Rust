@@ -13,3 +13,11 @@ q3-renderer.workspace = true
 [[bin]]
 name = "hires-normals"
 path = "src/bin/hires-normals.rs"
+
+[[bin]]
+name = "hires-check"
+path = "src/bin/hires-check.rs"
+
+[[bin]]
+name = "hires-materials"
+path = "src/bin/hires-materials.rs"

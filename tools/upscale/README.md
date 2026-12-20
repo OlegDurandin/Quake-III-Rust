@@ -49,6 +49,14 @@ The full run takes about 20 minutes on an M2 Pro. With the pack, maps load in ab
   upscale and crops the padding after. The network sees the wrap, so
   tiled surfaces have no seams. Model skins are padded with their edge
   pixels instead.
+- Upscales the colour without the alpha channel. A varying alpha is
+  enlarged separately with smooth resampling, not by the network. A
+  constant alpha is copied. Two things went wrong before: `sips` crops an
+  RGBA image premultiplied, which turned the colour under alpha 0 black
+  (light flares, a face skin whose alpha only masks the glasses); and
+  the network thinned alpha-tested grates. TGA sources are read by the
+  script itself, because `sips` drops an alpha channel that is 0
+  everywhere, and the game still reads it.
 - Writes each image under its original name and in its original
   format. TGA files are written uncompressed and bottom-up, as the
   retail ones are, because the game ignores the top-down header bit.
@@ -103,3 +111,53 @@ load:
 `r_normalMapStrength` does not apply to these maps. Rebuild the pack
 with `--strength` to change their depth. To go back to the maps made at
 load, delete `zz_hires_n.pk3`.
+
+## Material maps
+
+`hires-materials` makes `zz_materials.pk3`: an ORM map (`<name>_orm.tga`:
+roughness in green, metallic in blue) for each world texture and model
+skin of the retail paks. It works with or without `zz_hires.pk3`.
+
+```
+target/release/hires-materials --base ../Quake-III-Arena/build/baseq3 --out "$B/zz_materials.pk3"
+```
+
+The run takes under a second. The pack is 143 MB, because the maps are
+made at the retail size; the renderers enlarge them bilinearly to the
+size of a hires texture when they load it.
+
+Without these maps the renderers take the gloss from the luminance, so
+every bright texel shines alike. With them:
+
+- The kind of surface comes from the texture's name and folder:
+  `metalbridge06` and `base_support/` are metal, `pitted_rust2` is
+  rusted metal, `largeblockfloor3` and `gothic_wall/` are stone,
+  `pewter_shiney` is polished metal. Each kind has a base roughness:
+  polished metal 0.3, metal 0.42, rusted metal 0.55, painted panels 0.6,
+  wood 0.7, stone 0.85.
+- Local contrast (grime, pits, grain) and texels darker than their
+  surroundings (dirt in joints) make a texel rougher.
+- On a metal, patches of rust colour (orange to brown, saturated, not
+  bright) are rust: not metal, and rough. The colour is blurred over two
+  texels first, so worn metal does not turn into a speckle of mirror and
+  rust. Gold and brass are not rust.
+- Effects, liquids, skies and player skins get no map: they keep the
+  retail look.
+
+To go back to the gloss from the luminance, delete `zz_materials.pk3`.
+
+## Checking a pack
+
+`hires-check` compares each image of a pack with the retail image it
+replaces. It shrinks the image back to the retail size and writes one
+CSV line per image, the worst first: the colour error, the alpha error,
+and the share of texels that pass an alpha test (`GE128`) before and
+after.
+
+```
+target/release/hires-check --base ../Quake-III-Arena/build/baseq3 --pak "$B/zz_hires.pk3" > report.csv
+```
+
+`--dump <dir>` also writes each pair as a TGA: the retail image and the
+upscale side by side, colour above and alpha below. `--only <text>`
+limits the run to names containing the text.

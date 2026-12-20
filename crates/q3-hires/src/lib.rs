@@ -24,6 +24,9 @@
 //! - World textures repeat, so the blurs wrap around; model skins are
 //!   atlases, so they clamp at the edges.
 
+pub mod check;
+pub mod materials;
+pub mod pack;
 pub mod zip;
 
 use q3_renderer::tr_image::material_map_names;

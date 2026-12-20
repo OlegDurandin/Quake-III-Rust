@@ -140,19 +140,20 @@ def pad(w, h, ch, rows, wrap):
     return w + 2 * p, h + 2 * p, out, p
 
 
-def tga_bottom_up(path):
-    """Rewrites sips' TGA (RLE, top-down) as the retail files are:
-    uncompressed and bottom-up. The game, as retail and ioq3, ignores the
-    top-down bit of the header (tr_image_tga)."""
+def tga_read(path):
+    """A TGA (types 2, 3 and RLE 10; 8, 24 or 32 bits) -> (width,
+    height, channels, rows top down): RGB, or RGBA for 32 bits. Read here,
+    not through sips: ImageIO drops an alpha channel that is 0 everywhere,
+    which the game still reads."""
     d = open(path, "rb").read()
     idlen, cmap, itype = d[0], d[1], d[2]
     w, h = struct.unpack("<HH", d[12:16])
     bpp, desc = d[16], d[17]
-    if cmap or itype not in (2, 10) or bpp not in (24, 32):
+    if cmap or itype not in (2, 3, 10) or bpp not in (8, 24, 32):
         raise ValueError(f"{path}: TGA type {itype} bpp {bpp}")
     px = bpp // 8
     i, need = 18 + idlen, w * h * px
-    if itype == 2:
+    if itype in (2, 3):
         data = d[i:i + need]
     else:
         out = bytearray()
@@ -167,11 +168,61 @@ def tga_bottom_up(path):
                 out += d[i:i + n * px]
                 i += n * px
         data = bytes(out[:need])
-    rows = [data[y * w * px:(y + 1) * w * px] for y in range(h)]
-    if desc & 0x20:
+    rows = []
+    for y in range(h):
+        r = data[y * w * px:(y + 1) * w * px]
+        if px == 1:
+            line = bytearray(w * 3)
+            line[0::3] = line[1::3] = line[2::3] = r
+            ch = 3
+        else:
+            ch = px
+            line = bytearray(w * ch)
+            line[0::ch], line[1::ch], line[2::ch] = r[2::px], r[1::px], r[0::px]
+            if px == 4:
+                line[3::4] = r[3::4]
+        rows.append(line)
+    if not desc & 0x20:
         rows.reverse()
-    head = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, w, h, bpp, 8 if bpp == 32 else 0)
-    open(path, "wb").write(head + b"".join(rows))
+    return w, h, ch, rows
+
+
+def tga_write(path, w, h, rgb, alpha):
+    """Writes RGB rows (top down) and alpha rows (or None for 24 bits) as
+    the retail files are: uncompressed and bottom up. The game, as retail
+    and ioq3, ignores the top-down bit of the header (tr_image_tga)."""
+    px = 3 if alpha is None else 4
+    head = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, w, h, 8 * px, 8 if px == 4 else 0)
+    body = []
+    for y in reversed(range(h)):
+        r = rgb[y]
+        line = bytearray(w * px)
+        line[0::px], line[1::px], line[2::px] = r[2::3], r[1::3], r[0::3]
+        if alpha is not None:
+            line[3::4] = alpha[y]
+        body.append(bytes(line))
+    open(path, "wb").write(head + b"".join(body))
+
+
+def split_alpha(rows):
+    """RGBA rows -> (RGB rows, alpha rows)."""
+    rgb, alpha = [], []
+    for r in rows:
+        line = bytearray(len(r) // 4 * 3)
+        line[0::3], line[1::3], line[2::3] = r[0::4], r[1::4], r[2::4]
+        rgb.append(line)
+        alpha.append(bytearray(r[3::4]))
+    return rgb, alpha
+
+
+def grey_rgb(rows):
+    """Grey rows -> RGB rows of the same grey."""
+    out = []
+    for r in rows:
+        line = bytearray(len(r) * 3)
+        line[0::3] = line[1::3] = line[2::3] = r
+        out.append(line)
+    return out
 
 
 def sips(*args):
@@ -179,37 +230,82 @@ def sips(*args):
 
 
 def prepare(job):
-    """Source -> padded PNG for the upscaler; returns the crop data."""
+    """Source -> padded PNGs for the upscaler; returns the crop data.
+
+    The colour goes to the upscaler without alpha: sips (ImageIO)
+    premultiplies an RGBA image when it crops it, which turned the colour
+    under alpha 0 black (light flares, a skin whose alpha only masks the
+    glasses). A varying alpha is a grey image of its own (`<key>@a`),
+    enlarged by sips' smooth resampling, not the network: the network
+    thinned the bars of alpha-tested grates (a third fewer texels passed
+    GE128), the smooth one keeps the 128 contour and rounds its steps. A
+    constant alpha is just kept."""
     key, src, work, model, wrap = job
-    png = os.path.join(work, "png", key + ".png")
-    sips("-s", "format", "png", src, "--out", png)
-    w, h, ch, rows = png_read(png)
-    if ch == 2:
-        rows = [bytearray(v for i in range(0, len(r), 2) for v in (r[i], r[i], r[i], r[i + 1])) for r in rows]
-        ch = 4
-    elif ch == 1:
-        rows = [bytearray(v for g in r for v in (g, g, g)) for r in rows]
-        ch = 3
-    pw, ph, prow, p = pad(w, h, ch, rows, wrap)
-    png_write(os.path.join(work, "pad", model, key + ".png"), pw, ph, ch, prow)
-    return key, w, h, p
+    if src.endswith(".tga"):
+        w, h, ch, rows = tga_read(src)
+    else:
+        png = os.path.join(work, "png", key + ".png")
+        sips("-s", "format", "png", src, "--out", png)
+        w, h, ch, rows = png_read(png)
+        if ch == 2:
+            rows = [bytearray(v for i in range(0, len(r), 2) for v in (r[i], r[i], r[i], r[i + 1])) for r in rows]
+            ch = 4
+        elif ch == 1:
+            rows = grey_rgb(rows)
+            ch = 3
+    alpha = None
+    if ch == 4:
+        rows, a = split_alpha(rows)
+        first = a[0][0]
+        if all(r.count(first) == len(r) for r in a):
+            alpha = ("const", first)
+        else:
+            alpha = ("map",)
+            pw, ph, prow, p = pad(w, h, 3, grey_rgb(a), wrap)
+            png_write(os.path.join(work, "alpha", key + "@a.png"), pw, ph, 3, prow)
+    pw, ph, prow, p = pad(w, h, 3, rows, wrap)
+    png_write(os.path.join(work, "pad", model, key + ".png"), pw, ph, 3, prow)
+    return key, w, h, p, alpha
 
 
-def finish(job):
-    """Upscaled PNG -> cropped, resized, in the source's format."""
-    key, w, h, p, scale, ext, out, work = job
-    up = os.path.join(work, "up", key + ".png")
+def crop_tga(work, key, w, h, p, scale):
+    """The upscaled PNG `key` cropped to the image and resized to `scale`
+    times (w, h), as RGB rows top down."""
     crop = os.path.join(work, "crop", key + ".png")
-    shutil.copyfile(up, crop)
+    shutil.copyfile(os.path.join(work, "up", key + ".png"), crop)
     sips("-c", str(4 * h), str(4 * w), "--cropOffset", str(4 * p), str(4 * p), crop)
     if scale != 4:
         sips("-z", str(scale * h), str(scale * w), crop)
+    tga = os.path.join(work, "crop", key + ".tga")
+    sips("-s", "format", "tga", crop, "--out", tga)
+    cw, chh, ch, rows = tga_read(tga)
+    if ch == 4:
+        rows = split_alpha(rows)[0]
+    return cw, chh, rows
+
+
+def finish(job):
+    """Upscaled PNGs -> cropped, resized, in the source's format."""
+    key, w, h, p, alpha, scale, ext, out, work = job
     os.makedirs(os.path.dirname(out), exist_ok=True)
     if ext == ".jpg":
+        crop = os.path.join(work, "crop", key + ".png")
+        shutil.copyfile(os.path.join(work, "up", key + ".png"), crop)
+        sips("-c", str(4 * h), str(4 * w), "--cropOffset", str(4 * p), str(4 * p), crop)
+        if scale != 4:
+            sips("-z", str(scale * h), str(scale * w), crop)
         sips("-s", "format", "jpeg", "-s", "formatOptions", "95", crop, "--out", out)
-    else:
-        sips("-s", "format", "tga", crop, "--out", out)
-        tga_bottom_up(out)
+        return out
+    cw, chh, rgb = crop_tga(work, key, w, h, p, scale)
+    a = None
+    if alpha and alpha[0] == "const":
+        a = [bytes([alpha[1]]) * cw] * chh
+    elif alpha:
+        up = os.path.join(work, "up", key + "@a.png")
+        sips("-z", str(4 * (h + 2 * p)), str(4 * (w + 2 * p)), os.path.join(work, "alpha", key + "@a.png"), "--out", up)
+        _, _, grey = crop_tga(work, key + "@a", w, h, p, scale)
+        a = [r[0::3] for r in grey]
+    tga_write(out, cw, chh, rgb, a)
     return out
 
 
@@ -238,7 +334,7 @@ def main():
     if not files:
         return
     work = a.keep or tempfile.mkdtemp(prefix="q3upscale-")
-    for d in ("src", "png", "pad", "up", "crop", "pk3", os.path.join("pad", MODEL), os.path.join("pad", UI_MODEL)):
+    for d in ("src", "png", "pad", "alpha", "up", "crop", "pk3", os.path.join("pad", MODEL), os.path.join("pad", UI_MODEL)):
         os.makedirs(os.path.join(work, d), exist_ok=True)
 
     names, jobs = {}, []
@@ -268,9 +364,9 @@ def main():
                             "-m", models, "-f", "png"], check=True, stdout=subprocess.DEVNULL)
 
     fjobs = []
-    for key, (w, h, p) in crops.items():
+    for key, (w, h, p, alpha) in crops.items():
         member = names[key]
-        fjobs.append((key, w, h, p, a.scale, member[-4:].lower(), os.path.join(work, "pk3", member), work))
+        fjobs.append((key, w, h, p, alpha, a.scale, member[-4:].lower(), os.path.join(work, "pk3", member), work))
     with concurrent.futures.ProcessPoolExecutor(a.jobs) as ex:
         for i, _ in enumerate(ex.map(finish, fjobs, chunksize=4)):
             if i % 200 == 0:
