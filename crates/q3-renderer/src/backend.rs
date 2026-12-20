@@ -55,6 +55,12 @@ pub trait Backend {
     fn light_bounce(&self) -> Option<crate::light_bounce::BounceParams> {
         None
     }
+    /// Our extension: the side in pixels of the cube map faces of the
+    /// reflection probes the back end wants rendered ([`crate::probes`]),
+    /// 0 for none (the default). Read at the first world view of a map.
+    fn probe_face_size(&self) -> u32 {
+        0
+    }
     /// `RE_UploadCinematic` / `RE_StretchRaw`: replaces the pixels of
     /// image `index` (a scratch image) with `width * height` RGBA, unmipped
     /// and clamped; the size may change.

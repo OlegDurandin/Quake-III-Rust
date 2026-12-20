@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use q3_client::refapi::{PolyVert, RDF_NOWORLDMODEL, RefDef, RefEntity};
+use q3_client::refapi::{PolyVert, RDF_HYPERSPACE, RDF_NOWORLDMODEL, RefDef, RefEntity};
 use q3_common::common::Common;
 use q3_common::drop_error;
 use q3_common::error::Q3Result;
@@ -300,6 +300,12 @@ impl TrRenderer {
         // visibility may differ between them
         self.tr.frame_scene_num += 1;
         self.tr.scene_count += 1;
+
+        // our extension: a few faces of the reflection probes first
+        if rd.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0 {
+            self.r_capture_probes(com)?;
+        }
+        let rd = &mut self.tr.refdef;
 
         // the initial view; the refdef has 0-at-the-top y coordinates, GL
         // has 0 at the bottom

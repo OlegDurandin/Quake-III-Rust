@@ -1549,6 +1549,7 @@ impl TrRenderer {
         // clear tr.world so if the level fails to load, the next try will
         // not look at the partially loaded version
         self.tr.world = None;
+        self.tr.probes = Default::default();
 
         // our extension: decode the map's images on every core first
         self.prefetch_world_images(com, &buffer);

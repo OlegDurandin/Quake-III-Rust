@@ -168,6 +168,11 @@ pub struct ViewInputs<'a> {
     /// The map's sun, for the volumetric light (none: the map has no
     /// sun, or no sun map is made).
     pub sun: Option<volumetric::SunShafts<'a>>,
+    /// The map's reflection probes, once captured: the reflections take
+    /// what their rays miss from them ([`crate::probes`]).
+    pub probes: Option<&'a crate::probes::ProbeMaps>,
+    /// The view's world modelview (GL, column-major).
+    pub view: [f32; 16],
 }
 
 /// The post effects of a frame (the cvars).
@@ -435,7 +440,7 @@ impl PostChain {
             if self.size != (size.width, size.height) {
                 self.resize(device, size.width, size.height);
             }
-            self.ssr.apply(device, encoder, &self.sampler, scene, depth, vp, &proj, &r);
+            self.ssr.apply(device, encoder, &self.sampler, scene, depth, vp, &proj, &r, inputs.probes, &inputs.view);
         }
         if let Some(ao) = s.ssao
             && let Some(proj) = DepthReconstruction::from_projection(projection)

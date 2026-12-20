@@ -65,6 +65,7 @@ pub mod backend;
 pub mod cvars;
 pub mod glimp;
 pub mod light_bounce;
+pub mod probes;
 pub mod lightmap_upsample;
 pub mod qfiles;
 pub mod qgl;
@@ -290,6 +291,10 @@ pub struct Image {
     /// ([`crate::tr_image::average_linear`]), the shader colour of the
     /// bounced light ([`crate::light_bounce`]).
     pub average: [f32; 3],
+    /// Our extension: the mean metalness of its material map (`_orm`,
+    /// blue), 0 without one; the screen-space reflections take metals for
+    /// reflectors.
+    pub metallic: f32,
 }
 
 // ===========================================================================
@@ -754,6 +759,9 @@ pub struct TrRefdef {
     /// `drawSurfs` is always `back_end_data.draw_surfs` (from 0); this is
     /// the total count of the frame so far.
     pub num_draw_surfs: usize,
+    /// Our extension: the view is face `layer % 6` of reflection probe
+    /// `layer / 6` of `tr.probes` ([`crate::probes`]).
+    pub probe_layer: Option<u32>,
 }
 
 impl Default for TrRefdef {
@@ -780,6 +788,7 @@ impl Default for TrRefdef {
             first_poly: 0,
             num_polys: 0,
             num_draw_surfs: 0,
+            probe_layer: None,
         }
     }
 }
@@ -1236,6 +1245,9 @@ pub struct TrGlobals {
     /// From the sky shader of this level.
     pub sun_light: Vec3,
     pub sun_direction: Vec3,
+    /// Our extension: the reflection probes of the map and their capture
+    /// ([`crate::probes`]).
+    pub probes: crate::probes::ProbeCapture,
 
     pub pc: FrontEndCounters,
     /// Not in `pc` due to the clearing issue.
@@ -1301,6 +1313,7 @@ impl Default for TrGlobals {
             view_cluster: 0,
             sun_light: Vec3::ZERO,
             sun_direction: Vec3::ZERO,
+            probes: Default::default(),
             pc: FrontEndCounters::default(),
             front_end_msec: 0,
             models: Vec::new(),

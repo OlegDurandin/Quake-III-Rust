@@ -46,6 +46,7 @@ pub mod motion;
 pub mod normalmap;
 pub mod pipelines;
 pub mod post;
+pub mod probes;
 pub mod reflect;
 pub mod shadowmap;
 pub mod shadows;

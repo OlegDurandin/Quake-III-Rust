@@ -30,6 +30,18 @@ use crate::pipelines::{PipelineCache, StageVertex};
 pub const ENV_REFLECT: f32 = 0.25;
 /// Reflectance at normal incidence of a `surfaceparm metalsteps` one.
 pub const METAL_REFLECT: f32 = 0.15;
+/// Reflectance at normal incidence of a shader whose texture's material
+/// map is mostly metal ([`q3_renderer::Image::metallic`] at least a
+/// half), when asked for ([`crate::WgpuBackend::set_metal_reflectors`]).
+pub const MATERIAL_REFLECT: f32 = 0.2;
+
+/// Whether the shader's first textured stage (not the lightmap or an
+/// environment map) has a mostly metal material map.
+fn metal_material(tr: &TrRenderer, shader: usize) -> bool {
+    let sh = &tr.tr.shaders[shader];
+    let stage = sh.stages.iter().map(|s| &s.bundle[0]).find(|b| !b.is_lightmap && b.tc_gen != TexCoordGen::EnvironmentMapped);
+    stage.and_then(|b| b.image[0]).and_then(|i| tr.tr.images.get(i)).is_some_and(|img| img.metallic >= 0.5)
+}
 
 /// The format of the mask.
 pub const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
@@ -71,7 +83,10 @@ impl WgpuTessSink {
         if !frame.ssr || indices.1 == 0 || tr.back_end.view_parms.is_portal || !crate::stage::opaque_stage(state_bits) {
             return;
         }
-        let r = reflectance(tr, tr.tess.shader);
+        let mut r = reflectance(tr, tr.tess.shader);
+        if r <= 0.0 && frame.metal_reflect && tr.tr.shaders[tr.tess.shader].sort <= sort::SS_OPAQUE && metal_material(tr, tr.tess.shader) {
+            r = MATERIAL_REFLECT;
+        }
         if r <= 0.0 {
             return;
         }

@@ -97,6 +97,10 @@ pub enum Op {
     /// the cube shadow maps of its shadowed dlights are drawn from the
     /// casters of [`DlightRecording::views`]`[i]` ([`crate::dlightshadow`]).
     DlightShadowMap(u32),
+    /// Our extension: a reflection probe's face view is finished; its
+    /// pixels at `viewport` (GL window coordinates) go into layer `layer`
+    /// of the probes' cube maps ([`crate::probes`]). No post-processing.
+    CaptureProbe { viewport: [i32; 4], layer: u32 },
 }
 
 /// A frame's recording. See the module docs.
@@ -133,6 +137,9 @@ pub struct Frame {
     pub motion: crate::motion::MotionRecording,
     /// `r_ssr` is on: record the reflective surfaces (our extension).
     pub ssr: bool,
+    /// Metals of the material maps reflect too ([`crate::reflect`];
+    /// another back end's choice).
+    pub metal_reflect: bool,
     /// The reflective surfaces of the recorded views ([`crate::reflect`]).
     pub reflect: Vec<ReflectDraw>,
     /// The first of [`Frame::reflect`] not yet given to an
@@ -175,6 +182,7 @@ impl Frame {
             main_fogs: Vec::new(),
             motion: Default::default(),
             ssr: false,
+            metal_reflect: false,
             reflect: Vec::new(),
             reflect_start: 0,
             volumetric: false,

@@ -141,6 +141,18 @@ fn fit_material(maps: [Option<RawImage>; 2], plan: &UploadPlan) -> Q3Result<Opti
     Ok((normal.is_some() || orm.is_some()).then(|| Box::new(MaterialMaps { width: w as i32, height: h as i32, normal, orm })))
 }
 
+/// Our extension: the mean of channel `c` of RGBA bytes, 0..1 (at most
+/// 65536 pixels read, evenly spread).
+pub fn mean_channel(rgba: &[u8], c: usize) -> f32 {
+    let n = rgba.len() / 4;
+    if n == 0 {
+        return 0.0;
+    }
+    let step = n.div_ceil(1 << 16);
+    let (sum, count) = rgba.as_chunks::<4>().0.iter().step_by(step).fold((0u64, 0u64), |(s, k), p| (s + p[c] as u64, k + 1));
+    sum as f32 / (count.max(1) as f32 * 255.0)
+}
+
 /// Our extension: the mean colour of an RGBA picture in linear light,
 /// each byte decoded with a gamma of 2.2 and weighted by its alpha (at
 /// most 65536 pixels read, evenly spread). Black for an empty picture.
@@ -957,7 +969,9 @@ impl TrRenderer {
                     &self.image_mod.intensity_table,
                 )?,
             };
+            let mut metallic = 0.0;
             if let (Some(maps), false) = (material, is_lightmap) {
+                metallic = maps[1].as_ref().map_or(0.0, |m| mean_channel(&m.data, 2));
                 plan.material = fit_material(maps, &plan)?;
             }
             self.tr.images.push(Image {
@@ -974,6 +988,7 @@ impl TrRenderer {
                 allow_picmip,
                 wrap_clamp_mode,
                 average,
+                metallic,
                 ..Default::default()
             });
             self.image_mod.hash_table[generate_hash_value(name)].push(index);

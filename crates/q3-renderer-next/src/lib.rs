@@ -31,6 +31,9 @@
 //! - bounced static light: the loader reflects the map's light off its
 //!   walls twice more and bakes it into the lightmaps, vertex colours and
 //!   light grid (`q3_renderer::light_bounce`, `r_lightBounce`).
+//! - reflection probes: cube maps of the world captured at a map's first
+//!   frames, where `r_ssr`'s rays miss (`r_probes`); metals of the
+//!   material maps reflect (`r_ssrMetals`).
 
 pub mod ao;
 pub mod decals;
@@ -177,6 +180,17 @@ fn light_bounce(com: &mut Common) -> Option<q3_renderer::light_bounce::BouncePar
     (bounces > 0 && scale > 0.0).then(|| q3_renderer::light_bounce::BounceParams { bounces, scale, ..Default::default() })
 }
 
+/// The side of a reflection probe's cube face, in pixels.
+const PROBE_SIZE: u32 = 128;
+
+/// `r_probes` (archived, latched: read at `init`, used from the next
+/// map): 1 (default) reflection probes for `r_ssr`, captured at each map's
+/// first frames (`q3_renderer::probes`, `q3_renderer_wgpu::probes`); 0
+/// none (what the rays miss stays unreflected).
+fn probes_enabled(com: &mut Common) -> bool {
+    com.cvars.get("r_probes", "1", flags::ARCHIVE | flags::LATCH).integer() != 0
+}
+
 /// The functions `next` puts into the wgpu renderer's lit and shadow
 /// shaders, by its latched cvars.
 fn shader_patches(com: &mut Common) -> Vec<ShaderPatch> {
@@ -264,6 +278,11 @@ impl Backend for NextBackend {
         self.read_cvars();
         self.cubic_lightmaps = cubic_lightmaps_enabled(com);
         self.bounce = light_bounce(com);
+        self.base.set_probe_face_size(if probes_enabled(com) { PROBE_SIZE } else { 0 });
+        // r_ssrMetals (archived, latched): 1 (default) the material maps'
+        // metals reflect in r_ssr too, 0 only retail's chrome and metal
+        // floors
+        self.base.set_metal_reflectors(com.cvars.get("r_ssrMetals", "1", flags::ARCHIVE | flags::LATCH).integer() != 0);
         self.base.set_shader_patches(shader_patches(com));
         self.base.request_features(gi::FEATURES);
         let stages: Vec<Box<dyn ViewStage>> = vec![
@@ -275,7 +294,7 @@ impl Backend for NextBackend {
         self.base.set_view_stage(Some(Box::new(Stages(stages))));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI, GPU particles, decals, cubic lightmaps, bounced light; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI, GPU particles, decals, cubic lightmaps, bounced light, reflection probes; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn wants_material_maps(&self) -> bool {
@@ -286,6 +305,9 @@ impl Backend for NextBackend {
     }
     fn light_bounce(&self) -> Option<q3_renderer::light_bounce::BounceParams> {
         self.bounce
+    }
+    fn probe_face_size(&self) -> u32 {
+        self.base.probe_face_size()
     }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
         self.base.upload_image(index, image, plan);

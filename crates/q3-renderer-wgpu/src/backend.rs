@@ -199,7 +199,7 @@ pub struct WgpuBackend {
     depth_clear: bool,
     /// A world view drawn and not post-processed yet (`pending_post` of
     /// the GL back end: done before the next command that isn't a view).
-    pending_post: Option<([i32; 4], [f32; 16], [f32; 16], bool)>,
+    pending_post: Option<([i32; 4], [f32; 16], [f32; 16], bool, Option<u32>)>,
     /// `r_taa` (our extension): the frames swapped, the jitter's clock.
     taa_frame: u64,
     /// The frame's main world view has been drawn (only it is jittered).
@@ -231,6 +231,12 @@ pub struct WgpuBackend {
     /// Device features another back end would use if the adapter has
     /// them (`EXPERIMENTAL_RAY_QUERY` for next's `r_gi`).
     optional_features: wgpu::Features,
+    /// The side of the reflection probes' faces another back end asks the
+    /// front end for (0: none), the probes of the map as the front end
+    /// placed them, and their cube maps ([`crate::probes`]).
+    probe_face_size: u32,
+    probe_set: Option<Rc<q3_renderer::probes::ProbeSet>>,
+    probes: Option<crate::probes::ProbeMaps>,
 }
 
 impl WgpuBackend {
@@ -263,7 +269,24 @@ impl WgpuBackend {
             motion: None,
             view_stage: None,
             optional_features: wgpu::Features::empty(),
+            probe_face_size: 0,
+            probe_set: None,
+            probes: None,
         }
+    }
+
+    /// Has the front end render reflection probes with faces of `size`
+    /// pixels (0: none, the default), used by the screen-space reflections
+    /// for what their rays miss ([`crate::probes`]). Takes effect at the
+    /// next map's first view.
+    pub fn set_probe_face_size(&mut self, size: u32) {
+        self.probe_face_size = size;
+    }
+
+    /// Makes the shaders whose material maps are mostly metal reflect in
+    /// `r_ssr` ([`crate::reflect::MATERIAL_REFLECT`]); off by default.
+    pub fn set_metal_reflectors(&mut self, on: bool) {
+        self.frame.borrow_mut().metal_reflect = on;
     }
 
     /// Draws the present step of every frame (and of screenshots) with
@@ -778,6 +801,12 @@ impl WgpuBackend {
 
     /// `RB_DrawSurfs`.
     fn rb_draw_surfs(&mut self, tr: &mut TrRenderer, refdef: &TrRefdef, view_parms: &ViewParms, first: usize, num: usize) -> Q3Result<()> {
+        // our extension: a probe face is copied out before the next view
+        // draws over it, and a view before a probe face is finished first
+        // (world views otherwise run on until something else comes)
+        if refdef.probe_layer.is_some() || self.pending_post.as_ref().is_some_and(|p| p.4.is_some()) {
+            self.rb_post_view(tr)?;
+        }
         // finish any 2D drawing if needed
         if tr.tess.num_indexes != 0 {
             tr.rb_end_surface()?;
@@ -791,7 +820,8 @@ impl WgpuBackend {
         // don't)
         let world = refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0;
         let v = view_parms;
-        let main = world && !v.is_portal && !self.taa_main_drawn;
+        let probe = refdef.probe_layer;
+        let main = world && !v.is_portal && probe.is_none() && !self.taa_main_drawn;
         if main {
             self.taa_main_drawn = true;
             if self.post.taa {
@@ -814,7 +844,7 @@ impl WgpuBackend {
         self.view_jitter = None;
         r?;
         if world {
-            self.pending_post = Some(([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height], v.projection_matrix, v.world.model_matrix, main));
+            self.pending_post = Some(([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height], v.projection_matrix, v.world.model_matrix, main, probe));
         }
         Ok(())
     }
@@ -823,11 +853,21 @@ impl WgpuBackend {
     /// before anything else lands on them (`rb_post_view` of the GL back
     /// end): records [`Op::EndWorldView`].
     fn rb_post_view(&mut self, tr: &mut TrRenderer) -> Q3Result<()> {
-        let Some((viewport, projection, view, taa)) = self.pending_post.take() else { return Ok(()) };
+        let Some((viewport, projection, view, taa, probe)) = self.pending_post.take() else { return Ok(()) };
         if tr.tess.num_indexes != 0 {
             tr.rb_end_surface()?;
         }
+        // the map's probes, as placed by the front end
+        let set = &tr.tr.probes.set;
+        if set.as_ref().map(Rc::as_ptr) != self.probe_set.as_ref().map(Rc::as_ptr) {
+            self.probe_set = set.clone();
+        }
         let mut f = self.frame.borrow_mut();
+        if let Some(layer) = probe {
+            f.reflect_start = f.reflect.len() as u32;
+            f.ops.push(Op::CaptureProbe { viewport, layer });
+            return Ok(());
+        }
         if taa && self.view_stage.is_some() {
             let rd = &tr.back_end.refdef;
             let all = &tr.back_end_data.dlights;
@@ -996,6 +1036,16 @@ impl WgpuBackend {
                     pass = None;
                     self.depth_clear = true;
                 }
+                Op::CaptureProbe { viewport, layer } => {
+                    pass = None;
+                    let Some(set) = &self.probe_set else { continue };
+                    if self.probes.as_ref().is_none_or(|m| !Rc::ptr_eq(&m.set, set)) {
+                        self.probes = Some(crate::probes::ProbeMaps::new(device, &gpu.queue, set.clone()));
+                    }
+                    if let (Some(m), Some(rect)) = (&mut self.probes, wgpu_rect(viewport[0], viewport[1], viewport[2], viewport[3], tw, th)) {
+                        m.capture(encoder, &gfx.scene.color, rect, *layer as usize);
+                    }
+                }
                 Op::EndWorldView { viewport, projection, view, taa, reflect } => {
                     pass = None;
                     let main_view = if *taa { self.taa_view.take() } else { None };
@@ -1036,7 +1086,8 @@ impl WgpuBackend {
                             stage.apply(device, encoder, &f);
                         }
                         let sun = gfx.sun_map.as_ref().filter(|_| settings.volumetric.is_some()).map(|m| sun_shafts(m, view));
-                        let inputs = ViewInputs { reflections: ssr, sun };
+                        let probes = self.probes.as_ref().filter(|m| m.ready() && self.probe_set.as_ref().is_some_and(|s| Rc::ptr_eq(s, &m.set)));
+                        let inputs = ViewInputs { reflections: ssr, sun, probes, view: *view };
                         gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, &inputs, &settings);
                         if let Some((v, _)) = &taa_view {
                             let motion = if self.motion_enabled {
@@ -1444,6 +1495,9 @@ impl Backend for WgpuBackend {
 
     /// Material maps are drawn through the normal maps, so only under
     /// `r_normalMapping`.
+    fn probe_face_size(&self) -> u32 {
+        self.probe_face_size
+    }
     fn wants_material_maps(&self) -> bool {
         crate::lighting::settings().normal_mapping
     }
@@ -1548,6 +1602,8 @@ impl Backend for WgpuBackend {
         self.frame.borrow_mut().clear();
         self.pending_post = None;
         self.taa_view = None;
+        self.probes = None;
+        self.probe_set = None;
         self.screenshots.clear();
         if let Some(gfx) = &mut self.gfx {
             gfx.texture_groups.clear();

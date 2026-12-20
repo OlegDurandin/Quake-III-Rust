@@ -180,7 +180,7 @@ enum Source {
 
 /// A triangle rays can hit.
 #[derive(Debug, Clone, Copy)]
-struct Tri {
+pub(crate) struct Tri {
     p0: [f32; 3],
     e1: [f32; 3],
     e2: [f32; 3],
@@ -266,24 +266,25 @@ struct Node {
 }
 
 /// A bounding volume hierarchy over triangles (binned SAH).
-struct Bvh {
+pub(crate) struct Bvh {
     nodes: Vec<Node>,
     tris: Vec<Tri>,
 }
 
 /// A ray's nearest hit: the triangle, its barycentrics and distance.
 #[derive(Debug, Clone, Copy)]
-struct Hit {
+pub(crate) struct Hit {
     tri: usize,
     u: f32,
     v: f32,
+    pub(crate) t: f32,
 }
 
 const BINS: usize = 12;
 const LEAF: usize = 4;
 
 impl Bvh {
-    fn new(mut tris: Vec<Tri>) -> Bvh {
+    pub(crate) fn new(mut tris: Vec<Tri>) -> Bvh {
         let mut nodes = Vec::with_capacity(tris.len() / 2 + 1);
         if tris.is_empty() {
             return Bvh { nodes, tris };
@@ -392,7 +393,7 @@ impl Bvh {
     }
 
     /// Where the ray from `o` along unit `d` first hits, within `tmax`.
-    fn intersect(&self, o: [f32; 3], d: [f32; 3], tmax: f32) -> Option<Hit> {
+    pub(crate) fn intersect(&self, o: [f32; 3], d: [f32; 3], tmax: f32) -> Option<Hit> {
         if self.nodes.is_empty() {
             return None;
         }
@@ -440,7 +441,7 @@ impl Bvh {
                     let dist = dot(t.e2, q) * id;
                     if dist > 1e-3 && dist < best {
                         best = dist;
-                        hit = Some(Hit { tri: k, u, v });
+                        hit = Some(Hit { tri: k, u, v, t: dist });
                     }
                 }
                 continue;
@@ -465,6 +466,40 @@ impl Bvh {
         }
         hit
     }
+}
+
+impl Bvh {
+    /// Whether hit `h` of a ray along `d` is on the back of its surface
+    /// (one-sided surfaces only).
+    pub(crate) fn back(&self, h: &Hit, d: [f32; 3]) -> bool {
+        self.tris[h.tri].front.is_some_and(|f| dot(f, d) > 0.0)
+    }
+}
+
+/// The solid surfaces of the world model (as [`bake`] traces against),
+/// for geometric queries.
+pub(crate) fn solid_bvh(world: &World, shaders: &[Shader]) -> Bvh {
+    let range = world.bmodels.first().map_or(0..world.surfaces.len(), |b| b.first_surface..b.first_surface + b.num_surfaces);
+    let mut tris = Vec::new();
+    for surf in world.surfaces.get(range).unwrap_or(&[]) {
+        let Some(shader) = shaders.get(surf.shader).filter(|s| solid(s)) else { continue };
+        let Some((verts, vtris)) = surface_geometry(&surf.data) else { continue };
+        let two_sided = shader.cull_type == CullType::TwoSided;
+        for t in &vtris {
+            let v = t.map(|i| verts[i]);
+            let e1 = sub3(v[1].pos, v[0].pos);
+            let e2 = sub3(v[2].pos, v[0].pos);
+            let wound = cross(e1, e2);
+            if dot(wound, wound) < 1e-8 {
+                continue;
+            }
+            let n = add(add(v[0].normal, v[1].normal), v[2].normal);
+            let wound = normalize(wound);
+            let front = (!two_sided).then(|| if dot(wound, n) < 0.0 { scale(wound, -1.0) } else { wound });
+            tris.push(Tri { p0: v[0].pos, e1, e2, front, albedo: [0.0; 3], source: Source::Vertex([0; 3]) });
+        }
+    }
+    Bvh::new(tris)
 }
 
 // ===========================================================================
@@ -606,7 +641,7 @@ fn bilinear(page: &[Rgb], s: f32, t: f32) -> Rgb {
 }
 
 /// Runs `f(i)` for `0..count` on every core, collecting the results.
-fn parallel<T: Send + Default + Clone>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub(crate) fn parallel<T: Send + Default + Clone>(count: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     const CHUNK: usize = 256;
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(count.div_ceil(CHUNK)).max(1);
     let next = AtomicUsize::new(0);
