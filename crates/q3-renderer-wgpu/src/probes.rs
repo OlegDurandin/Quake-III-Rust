@@ -12,8 +12,8 @@
 //! The lit shader's static pass reflects them too (`env_light` in
 //! env.wgsl, [`crate::pipelines::LitKey::env`]): once every face is in,
 //! each mip level of the cube maps is made a blur of the level above
-//! (probe_mips.wgsl, nine taps around each texel's direction, so the faces'
-//! edges blend), and a surface samples the level of its roughness.
+//! (probe_mips.wgsl, a compute pass: nine taps around each texel's
+//! direction, so the faces' edges blend), and a surface samples the level of its roughness.
 
 use std::rc::Rc;
 
@@ -38,19 +38,13 @@ pub fn mip_levels(size: u32) -> u32 {
     n
 }
 
-/// `MipUniforms` of probe_mips.wgsl, one per face drawn (256 bytes apart
-/// for the dynamic offset).
+/// `MipUniforms` of probe_mips.wgsl, one per level.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct MipUniforms {
-    face: f32,
-    cube: f32,
-    size: f32,
+    size: u32,
     spread: f32,
 }
-
-/// The distance between the dynamic offsets of [`MipUniforms`].
-const MIP_STRIDE: u64 = 256;
 
 /// `EnvUniforms` of env.wgsl.
 #[repr(C)]
@@ -96,7 +90,7 @@ impl ProbeMaps {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: SCENE_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::STORAGE_BINDING,
             view_formats: &[],
         });
         let cube_view = cubes.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::CubeArray), ..Default::default() });
@@ -174,7 +168,8 @@ impl ProbeMaps {
     }
 
     /// Makes each mip level below the first a blur of the one above
-    /// (probe_mips.wgsl), every face of every probe.
+    /// (probe_mips.wgsl): one compute dispatch per level over every face
+    /// of every probe.
     fn make_mips(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
         let levels = self.cubes.mip_level_count();
         let layers = self.cubes.depth_or_array_layers();
@@ -182,7 +177,7 @@ impl ProbeMaps {
             return;
         }
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 probe mips"), source: wgpu::ShaderSource::Wgsl(PROBE_MIPS_WGSL.into()) });
-        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("q3 probe mips"),
             entries: &[
@@ -197,30 +192,23 @@ impl ProbeMaps {
                 entry(1, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 entry(
                     2,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<MipUniforms>() as u64),
+                    wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: SCENE_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                     },
                 ),
+                entry(3, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
             ],
         });
         let pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("q3 probe mips"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("q3 probe mips"),
             layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: SCENE_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
+            module: &module,
+            entry_point: Some("cs_main"),
+            compilation_options: Default::default(),
             cache: None,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -229,21 +217,22 @@ impl ProbeMaps {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        // the uniforms of every face of every level below the first
-        let mut uniforms = vec![0u8; ((levels - 1) * layers) as usize * MIP_STRIDE as usize];
         for level in 1..levels {
             let size = (self.set.size >> level).max(1);
-            for layer in 0..layers {
-                let u = MipUniforms { face: (layer % 6) as f32, cube: (layer / 6) as f32, size: size as f32, spread: 2.0 / size as f32 };
-                let at = (((level - 1) * layers + layer) as u64 * MIP_STRIDE) as usize;
-                uniforms[at..at + std::mem::size_of::<MipUniforms>()].copy_from_slice(bytemuck::bytes_of(&u));
-            }
-        }
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("q3 probe mips"), contents: &uniforms, usage: wgpu::BufferUsages::UNIFORM });
-        for level in 1..levels {
+            let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("q3 probe mips"),
+                contents: bytemuck::bytes_of(&MipUniforms { size, spread: 2.0 / size as f32 }),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
             let src = self.cubes.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::CubeArray),
                 base_mip_level: level - 1,
+                mip_level_count: Some(1),
+                ..Default::default()
+            });
+            let dst = self.cubes.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                base_mip_level: level,
                 mip_level_count: Some(1),
                 ..Default::default()
             });
@@ -253,42 +242,14 @@ impl ProbeMaps {
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &buffer,
-                            offset: 0,
-                            size: std::num::NonZeroU64::new(std::mem::size_of::<MipUniforms>() as u64),
-                        }),
-                    },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&dst) },
+                    wgpu::BindGroupEntry { binding: 3, resource: uniforms.as_entire_binding() },
                 ],
             });
-            for layer in 0..layers {
-                let dst = self.cubes.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_mip_level: level,
-                    mip_level_count: Some(1),
-                    base_array_layer: layer,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                });
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("q3 probe mips"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &dst,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&pipeline);
-                pass.set_bind_group(0, &group, &[(((level - 1) * layers + layer) as u64 * MIP_STRIDE) as u32]);
-                pass.draw(0..3, 0..1);
-            }
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("q3 probe mips"), timestamp_writes: None });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), layers);
         }
     }
 
