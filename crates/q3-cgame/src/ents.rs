@@ -30,6 +30,12 @@ impl Cg {
             entity.origin = parent.origin + rotate(tag.origin);
             entity.oldorigin = entity.origin;
             entity.axis = tag.axis.map(rotate);
+            // A scaled tag (Ferrovane's first-person mounts are drawn larger
+            // than life) scales the entity: let the renderer know, for its
+            // lighting. Retail tags are unit length and never set it.
+            if (tag.axis[0].length() - 1.).abs() > 0.01 {
+                entity.non_normalized_axes = 1;
+            }
         }
     }
 

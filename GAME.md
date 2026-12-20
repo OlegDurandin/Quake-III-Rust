@@ -107,13 +107,17 @@ Each step is a small commit; `cargo test` and clippy after each.
    menu, connect screen).
 4. Weapons and items: the Ferrovane profile in bg, game and cgame;
    weapon models and effects (done: `fv-content::guns` models the six
-   weapons as foundry tools in PBR materials, painted housings worn to
-   steel at the edges, copper windings, rubber grips; the Rivet Punch,
-   Pulse Carbine and Scatter Coil have a drum that spins while firing;
-   each weapon has its own first-person mount, animated by the engine's
-   hand frames: its own kick when it fires, the drop and raise of a
-   weapon change; the Coil Lance's core goes dark on a shot and charges
-   back over the reload).
+   weapons as foundry tools built like real engineered hardware, in PBR
+   materials: phosphated steel receivers, polymer pistol grips with
+   trigger guards, accessory rails, slotted heat shields, screws, sights
+   and a scope, muted paints worn to steel at the edges; the Pulse
+   Carbine's coil spins while firing; each weapon has its own
+   first-person mount, drawn 2.5 times life size and as many times
+   farther off (a narrower view model field of view, which keeps the
+   receiver clear of the near plane), animated by the engine's hand
+   frames: its own kick when it fires, the drop and raise of a weapon
+   change; the Coil Lance's core goes dark on a shot and charges back
+   over the reload).
 5. Opponents: drone models with animation, bot data files, AAS (done:
    `fv-content::bots` writes the weapon and item configs, the four
    drones' characters, weights and chat lines, and `scripts/bots.txt`;

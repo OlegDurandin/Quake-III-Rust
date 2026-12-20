@@ -440,7 +440,7 @@ impl Mesh {
     /// A flat polygon (3 or 4 corners) whose front faces `n`, whatever
     /// order `p` is in; mapped by projecting onto the plane most facing `n`
     /// at `tile` units a repeat.
-    fn facet(&mut self, p: &[[f32; 3]], n: [f32; 3], tile: f32) {
+    pub fn facet(&mut self, p: &[[f32; 3]], n: [f32; 3], tile: f32) {
         let face = cross(sub(p[1], p[0]), sub(p[2], p[0]));
         let flip = face[0] * n[0] + face[1] * n[1] + face[2] * n[2] < 0.0;
         let a = [n[0].abs(), n[1].abs(), n[2].abs()];
