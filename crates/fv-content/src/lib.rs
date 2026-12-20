@@ -245,7 +245,7 @@ fn build_kit(game: &Path) -> std::io::Result<()> {
 pub fn build(game: &Path) -> std::io::Result<()> {
     write(game, "default.cfg", DEFAULT_CFG.as_bytes())?;
     write(game, "scripts/fv_engine.shader", SHADERS.as_bytes())?;
-    write(game, "scripts/shaderlist.txt", b"fv_engine\nfv_drone\nfv_kit\nfv_effects\n")?;
+    write(game, "scripts/shaderlist.txt", b"fv_engine\nfv_drone\nfv_kit\nfv_effects\nfv_hud\n")?;
     write(game, "gfx/2d/bigchars.tga", &font::sheet(512).tga())?;
     write(game, "gfx/fv/console.tga", &console_image().tga())?;
     write(game, "gfx/fv/glow.tga", &glow_image().tga())?;
@@ -255,10 +255,14 @@ pub fn build(game: &Path) -> std::io::Result<()> {
     for (path, image) in hud::images() {
         write(game, &path, &image.tga())?;
     }
+    write(game, "scripts/fv_hud.shader", hud::shader_script().as_bytes())?;
     for (path, image) in effects::images() {
         write(game, path, &image.tga())?;
     }
     write(game, "scripts/fv_effects.shader", effects::shader_script().as_bytes())?;
+    for (path, model) in effects::impact_models() {
+        write(game, path, &model.to_md3())?;
+    }
     for (rel, text) in bots::files() {
         write(game, &rel, text.as_bytes())?;
     }

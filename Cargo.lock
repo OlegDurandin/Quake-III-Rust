@@ -622,6 +622,7 @@ version = "0.1.0"
 dependencies = [
  "q3-bg",
  "q3-botlib",
+ "q3-cgame",
  "q3-content",
  "q3-game",
  "q3-map",

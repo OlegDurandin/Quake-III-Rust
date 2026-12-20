@@ -55,10 +55,12 @@ by the crate [`fv-content`](crates/fv-content):
 | `env/fv/sky_*.tga` | `arena::sky_images`: a pale, cold overcast | original, GPL-2.0-or-later |
 | `scripts/fv_arena.shader` | `arena::shader_text`: the sky, the slag, the lamp, the jump pads' trigger | original, GPL-2.0-or-later |
 | `maps/fv_pour_hall.bsp` | `arena::map_text` (the Pour Hall), compiled by the Rust q3map (BSP, vis, light) | original, GPL-2.0-or-later |
+| `models/weaphits/{bullet,ring02,boom01}.md3` | `effects`: flat impact cards the cgame's explosions are drawn on | original, GPL-2.0-or-later |
 | `maps/fv_pour_hall.aas` | the bots' navigation, compiled from the `.bsp` by the Rust bspc | original, GPL-2.0-or-later |
 | `botfiles/*`, `scripts/bots.txt` | `bots`: the weapon and item configs, `fv_bot.h`, the drones' characters, weapon and item weights and chat lines, written for this game | original, GPL-2.0-or-later |
 | `gfx/2d/numbers/*_32b.tga`, `gfx/2d/crosshaira..j.tga` | `hud`: the HUD numbers in the dot-matrix glyphs, ten crosshairs | original, GPL-2.0-or-later |
-| `gfx/fv/mark_*.tga`, `smoke.tga`, `tracer.tga`, `sparks.tga`, `droplet.tga`, `view_oil.tga`, `bubble.tga`, `balloon.tga`, `scripts/fv_effects.shader` | `effects`: wall marks, shadows, oil, smoke, the tracer, hit sparks, the chat balloon | original, GPL-2.0-or-later |
+| `menu/art/font1_prop*.tga`, `font2_prop.tga`, `menu/tab/*.tga`, `menu/art/skill1..5.tga`, `menu/art/unknownmap.tga`, `gfx/2d/{select,net,defer,backtile,colorbar}.tga`, `icons/noammo.tga`, `gfx/fv/{detail,disconnected,lagometer,medal_*}.tga`, `scripts/fv_hud.shader` | `hud`: the proportional and banner fonts in the dot-matrix glyphs (cells laid out by the cgame's `PROP_MAP`), the scoreboard headings, skill marks, medals, the loading screen and lag icons | original, GPL-2.0-or-later |
+| `gfx/fv/mark_*.tga`, `smoke.tga`, `tracer.tga`, `sparks.tga`, `droplet.tga`, `view_oil.tga`, `bubble.tga`, `balloon.tga`, `lance_core.tga`, `ring*.tga`, `arc.tga`, `spark_cyan.tga`, `slag_burst.tga`, `scripts/fv_effects.shader` | `effects`: wall marks, shadows, oil, smoke, the tracer, hit sparks, the chat balloon, the Coil Lance beam and rings, the Arc Welder's arc, the Slag Lobber's burst | original, GPL-2.0-or-later |
 
 ## Tools the content goes through
 

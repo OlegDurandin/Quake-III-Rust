@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+q3-cgame.workspace = true
 q3-content.workspace = true
 q3-map.workspace = true
 

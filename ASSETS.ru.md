@@ -56,10 +56,12 @@
 | `env/fv/sky_*.tga` | `arena::sky_images`: бледная холодная облачность | оригинал, GPL-2.0-or-later |
 | `scripts/fv_arena.shader` | `arena::shader_text`: небо, шлак, лампа, триггер прыжковых площадок | оригинал, GPL-2.0-or-later |
 | `maps/fv_pour_hall.bsp` | `arena::map_text` (Pour Hall), скомпилирована Rust-q3map (BSP, vis, light) | оригинал, GPL-2.0-or-later |
+| `models/weaphits/{bullet,ring02,boom01}.md3` | `effects`: плоские карточки, на которых cgame рисует взрывы и попадания | оригинал, GPL-2.0-or-later |
 | `maps/fv_pour_hall.aas` | навигация ботов, собранная из `.bsp` Rust-bspc | оригинал, GPL-2.0-or-later |
 | `botfiles/*`, `scripts/bots.txt` | `bots`: конфиги оружия и предметов, `fv_bot.h`, характеры дронов, веса оружия и предметов и реплики, написанные для этой игры | оригинал, GPL-2.0-or-later |
 | `gfx/2d/numbers/*_32b.tga`, `gfx/2d/crosshaira..j.tga` | `hud`: цифры HUD матричными глифами, десять прицелов | оригинал, GPL-2.0-or-later |
-| `gfx/fv/mark_*.tga`, `smoke.tga`, `tracer.tga`, `sparks.tga`, `droplet.tga`, `view_oil.tga`, `bubble.tga`, `balloon.tga`, `scripts/fv_effects.shader` | `effects`: следы на стенах, тени, масло, дым, трассер, искры попаданий, облачко чата | оригинал, GPL-2.0-or-later |
+| `menu/art/font1_prop*.tga`, `font2_prop.tga`, `menu/tab/*.tga`, `menu/art/skill1..5.tga`, `menu/art/unknownmap.tga`, `gfx/2d/{select,net,defer,backtile,colorbar}.tga`, `icons/noammo.tga`, `gfx/fv/{detail,disconnected,lagometer,medal_*}.tga`, `scripts/fv_hud.shader` | `hud`: пропорциональный и крупный шрифты матричными глифами (ячейки по `PROP_MAP` из cgame), заголовки таблицы очков, значки сложности, медали, экран загрузки и значки лагов | оригинал, GPL-2.0-or-later |
+| `gfx/fv/mark_*.tga`, `smoke.tga`, `tracer.tga`, `sparks.tga`, `droplet.tga`, `view_oil.tga`, `bubble.tga`, `balloon.tga`, `lance_core.tga`, `ring*.tga`, `arc.tga`, `spark_cyan.tga`, `slag_burst.tga`, `scripts/fv_effects.shader` | `effects`: следы на стенах, тени, масло, дым, трассер, искры попаданий, облачко чата, луч и кольца Coil Lance, дуга Arc Welder, вспышка Slag Lobber | оригинал, GPL-2.0-or-later |
 
 ## Через какие инструменты проходит контент
 
