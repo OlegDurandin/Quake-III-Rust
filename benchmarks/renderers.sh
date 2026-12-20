@@ -13,7 +13,9 @@
 # file cache, GPU clocks), then <runs> measured ones. Prints a Markdown
 # table (median, min, max) and writes the raw numbers to
 # target/bench/renderers-<date>.csv. Needs AC power, the retail data in
-# ../Quake-III-Arena/build and a release build. Run nothing else meanwhile.
+# ../Quake-III-Arena/build and a release build. Run nothing else meanwhile,
+# and don't type: each run's window takes the focus, and a key press stops
+# the demo (the run then times out and counts as failed).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 renderers=${1:-gl wgpu next}; qualities=${2:-0 2 3}; runs=${3:-5}; extra=${4:-}
