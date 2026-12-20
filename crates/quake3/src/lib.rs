@@ -28,7 +28,7 @@ use q3_common::net::NetSrc;
 use q3_client::{Client, ConnState};
 use q3_platform::SysEventKind;
 use q3_server::Server;
-use q3_shared::com_printf;
+use q3_shared::{com_dprintf, com_printf};
 
 
 /// Engine commands implemented here (`Com_Init`, `Cmd_Init`, `Cvar_Init`).
@@ -484,6 +484,10 @@ impl Engine {
     fn handle_error(&mut self, e: ComError) {
         match e.kind {
             ErrorKind::ServerDisconnect | ErrorKind::Disconnect => {
+                // our extension: C drops these silently; with `developer 1`
+                // the console says which one it was (an escape key, the
+                // disconnect command, or the server)
+                com_dprintf!("{}\n", e.message);
                 let (sv, com) = (&mut self.sv, &mut self.com);
                 let _ = sv.with_ctx(com, |ctx| ctx.shutdown("Server disconnected", false));
                 self.client_drop();

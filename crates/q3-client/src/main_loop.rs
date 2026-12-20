@@ -1023,7 +1023,8 @@ impl ClCtx<'_> {
         self.com.cvars.set("ui_singlePlayerActive", "0");
         let state = self.cl.cls.state;
         if state != ConnState::Disconnected && state != ConnState::Cinematic {
-            return Err(ComError::new(ErrorKind::Disconnect, "Disconnected from server"));
+            // the reason only shows with `developer 1` (handle_error)
+            return Err(ComError::new(ErrorKind::Disconnect, "Disconnected from server: disconnect command"));
         }
         Ok(())
     }

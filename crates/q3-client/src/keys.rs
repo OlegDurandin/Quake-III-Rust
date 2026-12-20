@@ -784,7 +784,8 @@ impl ClCtx<'_> {
         self.scr_stop_cinematic();
         self.com.cvars.set("ui_singlePlayerActive", "0");
         if self.cl.cls.state != ConnState::Disconnected && self.cl.cls.state != ConnState::Cinematic {
-            return Err(ComError::new(ErrorKind::Disconnect, "Disconnected from server"));
+            // the reason only shows with `developer 1` (handle_error)
+            return Err(ComError::new(ErrorKind::Disconnect, "Disconnected from server: escape key"));
         }
         Ok(())
     }
