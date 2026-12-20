@@ -134,12 +134,14 @@ All of these take effect at once, except the latched
 | Level | What it turns on | fps (table below) |
 |---|---|---|
 | `0` | nothing: the retail picture | ~790 |
-| `1` | 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~750 |
+| `1` | full-size textures (`r_picmip 0`; retail's default 1 halves them) and trilinear filtering (`r_textureMode GL_LINEAR_MIPMAP_LINEAR`: no bands where the mip level changes), 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~750 |
 | `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`), `r_dlightShadows`, [rounder curves and models](#rounder-curves-and-models) (`r_subdivisions 2`, `r_lodbias -2`, `r_smoothModels`) | ~220 |
 | `3` | level 2 with `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5`, `r_ssr`, `r_volumetric` and `r_subdivisions 1` | ~150 |
 
 A level is applied once, when `r_quality` changes (the last level applied
-is kept in `r_qualityApplied`). After that each of its cvars can be
+is kept in `r_qualityApplied`, with the version of the table, e.g. `2.2`;
+when a newer game adds cvars to the levels, a profile applied with an
+older table gets only those at its next start). After that each of its cvars can be
 changed on its own and stays changed. When the level is changed in the
 game, the latched cvars (multisampling, anisotropy, `r_normalMapping`)
 take effect after `vid_restart`. The GL renderer ignores the cvars it
