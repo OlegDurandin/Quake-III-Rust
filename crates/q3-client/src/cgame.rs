@@ -1320,9 +1320,15 @@ impl ClCtx<'_> {
         // matter what speed machine it is run on, while a normal demo may
         // have different time samples each time it is played back
         if self.com.cvars.variable_integer("timedemo") != 0 {
+            let now = self.com.milliseconds();
             if self.cl.clc.time_demo_start == 0 {
-                self.cl.clc.time_demo_start = self.com.milliseconds();
+                self.cl.clc.time_demo_start = now;
+            } else if self.cl.clc.time_demo_durations.len() < crate::TIME_DEMO_MAX_DURATIONS {
+                // ioq3: each frame's duration, for the stats at the end
+                let d = now - self.cl.clc.time_demo_last_frame;
+                self.cl.clc.time_demo_durations.push(d.clamp(0, i32::from(u16::MAX)) as u16);
             }
+            self.cl.clc.time_demo_last_frame = now;
             self.cl.clc.time_demo_frames += 1;
             self.cl.cl.server_time = self.cl.clc.time_demo_base_time + self.cl.clc.time_demo_frames * 50;
         }
