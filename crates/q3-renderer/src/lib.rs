@@ -612,6 +612,10 @@ pub struct Shader {
     pub sky: SkyParms,
     /// `q3map_sun` of this shader (our addition; see [`Sun`]).
     pub sun: Option<Sun>,
+    /// `q3map_surfacelight`: the light the map compiler made this
+    /// surface give (our addition, 0 if none; the C renderer skips it).
+    /// The modern renderers make its self-lit stages brighter than white.
+    pub surface_light: f32,
     pub fog_parms: FogParms,
     /// Distance to fog out at.
     pub portal_range: f32,

@@ -665,6 +665,9 @@ pub struct PipelineKey {
     pub stencil: StencilMode,
     /// A lit pass (our extension); [`LitPass::None`] for the stages.
     pub lit: LitKey,
+    /// An emissive stage's brightness scale in hundredths (our
+    /// extension, [`PipelineKey::with_emissive`]); 0 for 1.
+    pub emissive: u16,
     pub color_format: wgpu::TextureFormat,
     pub sample_count: u32,
     pub depth_format: Option<wgpu::TextureFormat>,
@@ -680,6 +683,7 @@ impl PipelineKey {
             clip_plane,
             stencil: StencilMode::None,
             lit: LitKey::default(),
+            emissive: 0,
             color_format: targets.color,
             sample_count: targets.sample_count,
             depth_format: targets.depth,
@@ -694,6 +698,14 @@ impl PipelineKey {
     /// The key of lit pass `lit`.
     pub fn with_lit(self, lit: LitKey) -> PipelineKey {
         PipelineKey { lit, ..self }
+    }
+
+    /// The key of a stage whose colour is scaled by `scale` (stage.wgsl's
+    /// `EMISSIVE`): a self-lit stage made brighter than white for the
+    /// HDR scene (our extension). 1 or less: none.
+    pub fn with_emissive(self, scale: f32) -> PipelineKey {
+        let e = if scale > 1.0 { (scale * 100.0).round().min(u16::MAX as f32) as u16 } else { 0 };
+        PipelineKey { emissive: e, ..self }
     }
 
     pub fn alpha_test(&self) -> AlphaTest {
@@ -980,6 +992,7 @@ impl PipelineCache {
             ("TEX_ENV", key.tex_env.shader_value() as f64),
             ("ATEST", key.alpha_test().shader_value() as f64),
             ("CLIP_PLANE", flag(key.clip_plane)),
+            ("EMISSIVE", if key.emissive == 0 { 1.0 } else { key.emissive as f64 / 100.0 }),
         ];
         let l = key.lit;
         let lit_constants = [

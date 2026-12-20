@@ -1072,6 +1072,11 @@ impl TrRenderer {
                 if !token.is_empty() {
                     w.sh.clamp_time = atof(token);
                 }
+            } else if eq_nocase(token, "q3map_surfacelight") {
+                // our addition: kept for the emissive stages (the rest of
+                // q3map's keywords are skipped)
+                w.sh.surface_light = atof(p.parse_ext(false));
+                p.skip_rest_of_line();
             } else if eq_nocase_n(token, "q3map", 5) {
                 // skip stuff that only q3map needs
                 p.skip_rest_of_line();

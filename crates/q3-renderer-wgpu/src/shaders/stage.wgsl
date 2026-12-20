@@ -14,6 +14,9 @@
 override TEX_ENV: u32 = 0u;
 override ATEST: u32 = 0u;
 override CLIP_PLANE: bool = false;
+// A self-lit stage's colour scale (our extension: brighter than white in
+// the HDR scene, so that lamps and lava bloom; 1 for the rest).
+override EMISSIVE: f32 = 1.0;
 
 // Group 0, bound with a dynamic offset: one slot per entity (or per
 // view for world surfaces). `modelview` is the GL modelview matrix
@@ -103,5 +106,5 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     if (CLIP_PLANE) {
         if (i.clip_dist < 0.0) { discard; }
     }
-    return c;
+    return vec4<f32>(c.rgb * EMISSIVE, c.a);
 }
