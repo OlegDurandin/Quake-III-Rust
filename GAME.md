@@ -123,6 +123,13 @@ Each step is a small commit; `cargo test` and clippy after each.
    drones' characters, weights and chat lines, and `scripts/bots.txt`;
    `fvdata` runs our bspc on the arena; a test loads every file through
    the botlib).
-6. Sound and music, synthesized.
+6. Sound and music, synthesized (done: `fv-content::sound` makes every
+   file the engine asks for under `sound/` from oscillators, noise,
+   filters and envelopes: the six weapons' shots and loops, the drones'
+   servos, pains and deaths, footsteps, pick-ups, the jump pad and
+   teleporter; the announcer speaks in a foundry's signals, horns,
+   bells and pips, not words. Two tracks of our own: the menu theme
+   (80 bpm, bells over pads) and the Pour Hall's (126 bpm, industrial,
+   D minor), both looping without a seam).
 7. The arena level (done: the Pour Hall, above).
 8. Packaging (`.app`, icon), the trademark check, screenshots and FPS.

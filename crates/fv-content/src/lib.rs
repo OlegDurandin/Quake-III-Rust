@@ -11,6 +11,7 @@ pub mod guns;
 pub mod hud;
 pub mod kit;
 pub mod md3;
+pub mod sound;
 
 use std::path::Path;
 
@@ -278,6 +279,12 @@ pub fn build(game: &Path) -> std::io::Result<()> {
     }
     for (rel, text) in bots::files() {
         write(game, &rel, text.as_bytes())?;
+    }
+    for (path, x) in sound::sounds() {
+        write(game, &path, &sound::wav(&x))?;
+    }
+    for (path, x) in sound::music() {
+        write(game, path, &sound::wav_stereo(&x))?;
     }
     Ok(())
 }

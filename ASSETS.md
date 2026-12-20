@@ -56,6 +56,7 @@ by the crate [`fv-content`](crates/fv-content):
 | `scripts/fv_arena.shader` | `arena::shader_text`: the sky, the slag, the lamp, the jump pads' trigger | original, GPL-2.0-or-later |
 | `maps/fv_pour_hall.bsp` | `arena::map_text` (the Pour Hall), compiled by the Rust q3map (BSP, vis, light) | original, GPL-2.0-or-later |
 | `models/fv/weapons/<weapon>{,_barrel,_hand}.md3`, `models/fv/gun/*` (colour, `_n`, `_orm`), `scripts/fv_guns.shader` | `guns`: the six weapons, the Pulse Carbine's turning coil, animated first-person mounts, the Coil Lance's charge, eighteen PBR materials made from noise (six muted paints, phosphated steel, slotted heat-shield steel, black polymer, gunmetal, worn edge steel, copper windings, brass, rubber, hazard stripes, ceramic, braided cable, soot) | original, GPL-2.0-or-later |
+| `sound/**/*.wav` (147 files), `music/fv_theme.wav`, `music/fv_arena.wav` | `sound`: every sound and both music tracks, synthesized from oscillators, noise, filters and envelopes; the music composed for Ferrovane | original, GPL-2.0-or-later |
 | `models/weaphits/{bullet,ring02,boom01}.md3` | `effects`: flat impact cards the cgame's explosions are drawn on | original, GPL-2.0-or-later |
 | `maps/fv_pour_hall.aas` | the bots' navigation, compiled from the `.bsp` by the Rust bspc | original, GPL-2.0-or-later |
 | `botfiles/*`, `scripts/bots.txt` | `bots`: the weapon and item configs, `fv_bot.h`, the drones' characters, weapon and item weights and chat lines, written for this game | original, GPL-2.0-or-later |
