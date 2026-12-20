@@ -152,7 +152,12 @@ retail textures upscaled 4x with Real-ESRGAN
 ([README](tools/upscale/README.md)). A map's images are decoded on every
 core before its shaders ask for them (our extension, both renderers), so
 q3dm6 loads in about 0.6 s with the pack (1.55 s before), against 0.16 s
-without it.
+without it. `hires-normals` (same README) adds a pack of normal maps made
+from the upscaled textures, used in place of the ones made at load. It
+leaves the load time and the frame rate as they are: on `demo four` at
+level 3, 2560x1440, the median was 125.9 fps without the packs, 122.8
+with `zz_hires.pk3` and 132.1 with the normal maps too, all within the
+run-to-run spread.
 
 By hand, level 3 without TAA and the sun shadows is:
 

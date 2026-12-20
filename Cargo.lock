@@ -1760,6 +1760,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "q3-hires"
+version = "0.1.0"
+dependencies = [
+ "q3-common",
+ "q3-renderer",
+]
+
+[[package]]
 name = "q3-map"
 version = "0.1.0"
 dependencies = [

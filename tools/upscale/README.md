@@ -56,3 +56,50 @@ The full run takes about 20 minutes on an M2 Pro. With the pack, maps load in ab
   about 10 ms, so the pack is larger (about 1.4 GB) but loads faster.
 
 To go back to the retail textures, delete `zz_hires.pk3`.
+
+## Normal maps
+
+`hires-normals` (crate `q3-hires`) makes `zz_hires_n.pk3`, a pack of
+normal maps for the textures of `zz_hires.pk3`. It also comes from
+retail data, so keep it local too.
+
+```
+cargo build --release -p q3-hires
+B="$HOME/Library/Application Support/Quake3/baseq3"
+target/release/hires-normals --pak "$B/zz_hires.pk3" --out "$B/zz_hires_n.pk3"
+```
+
+- `--scale 4` says how many times larger the images are than the retail
+  ones. Use the same value as `upscale.py --scale`.
+- `--strength 1` scales the depth of the bumps.
+- `--only <text>` limits the run to names containing the text.
+- `--dump <dir>` also writes each map there as a file.
+- Several `--pak` options are allowed. The last pak that has an image
+  wins, as in the game.
+
+The run takes about 15 s on an M5 Pro. The pack is about 3 GB, because
+its 1612 maps are uncompressed 24-bit TGAs at the size of the upscaled
+textures.
+
+Each world texture and model skin gets `<name>_n.tga` next to it. The
+renderers load it as the texture's normal map when `r_normalMapping` is
+on, so `r_quality` 1 and above. It replaces the map they would make at
+load:
+
+- The height is a band-pass of the luminance. Gaussian blurs one octave
+  apart, from a quarter of a retail texel to eight texels, give six
+  bands, each with its own weight. Detail finer than a retail texel is
+  mostly the upscaler's invention, so it is weak. Rivets, cracks and
+  brick joints are strong. Large bright or dark areas are colour, not
+  shape, so they are dropped.
+- The depth per texel is scaled by `--scale`, so the bumps are as deep
+  in the world as with the retail textures.
+- Steep slopes are compressed, so no texel faces away from the surface.
+- World textures repeat, so the blurs wrap around their edges. Model
+  skins are atlases, so their edges are clamped.
+- Skies, environment maps (`env/`, `textures/skies/`,
+  `textures/effects/`) and light maps get no normal map.
+
+`r_normalMapStrength` does not apply to these maps. Rebuild the pack
+with `--strength` to change their depth. To go back to the maps made at
+load, delete `zz_hires_n.pk3`.

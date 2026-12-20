@@ -1,0 +1,15 @@
+[package]
+name = "q3-hires"
+description = "Tools for the local high-resolution texture packs: normal maps from the upscaled textures (see tools/upscale)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+q3-common.workspace = true
+q3-renderer.workspace = true
+
+[[bin]]
+name = "hires-normals"
+path = "src/bin/hires-normals.rs"
