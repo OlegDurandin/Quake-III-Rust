@@ -38,9 +38,9 @@ const BLANK: u16 = (WHITE << 13) | b' ' as u16;
 const CG_CROSSHAIR_PLAYER: i32 = 4;
 const CG_LAST_ATTACKER: i32 = 5;
 
-/// The commands `Con_Init` registers.
+/// The commands `Con_Init` registers (`togglemenu` from ioq3).
 pub const CONSOLE_COMMANDS: &[&str] =
-    &["toggleconsole", "messagemode", "messagemode2", "messagemode3", "messagemode4", "clear", "condump"];
+    &["toggleconsole", "togglemenu", "messagemode", "messagemode2", "messagemode3", "messagemode4", "clear", "condump"];
 
 /// The console cvars, registered by `Con_Init`.
 #[derive(Debug, Clone)]
@@ -329,10 +329,12 @@ impl ClCtx<'_> {
     }
 
     /// Executes a console command registered by `con_init` (toggleconsole,
-    /// messagemode*, clear, condump); false if `name` isn't one.
+    /// togglemenu, messagemode*, clear, condump); false if `name` isn't
+    /// one.
     pub fn execute_console_command(&mut self, name: &str) -> Q3Result<bool> {
         match name.to_ascii_lowercase().as_str() {
             "toggleconsole" => self.con_toggle_console()?,
+            "togglemenu" => self.con_toggle_menu()?,
             "messagemode" => self.con_message_mode(-1, false, 30),
             "messagemode2" => self.con_message_mode(-1, true, 25),
             "messagemode3" => {
@@ -386,6 +388,15 @@ impl ClCtx<'_> {
         com_printf!("Dumped console text to {}.\n", filename);
         let text = self.cl.con.dump_text();
         self.com.fs.write_file(&filename, &q3_shared::latin1::encode_local_text(&text));
+    }
+
+    /// `Con_ToggleMenu_f` (ioq3's addition): escape pressed and let go,
+    /// so a script or a bind other than escape opens and closes the menu
+    /// as escape does.
+    pub fn con_toggle_menu(&mut self) -> Q3Result<()> {
+        let time = self.com.milliseconds() as u32;
+        self.key_event(K_ESCAPE, true, time)?;
+        self.key_event(K_ESCAPE, false, time)
     }
 
     /// `Con_ToggleConsole_f`.
