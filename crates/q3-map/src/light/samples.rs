@@ -35,8 +35,16 @@ fn linear_subdivide(m: Mesh) -> Mesh {
     out
 }
 impl Context<'_> {
-    /// `SetupGrid`.
+    /// `SetupGrid`. Our extension, as q3map2's: worldspawn's `_gridscale`
+    /// scales the grid's light (ambient and directed) and
+    /// `_gridambientscale` its ambient on top, for models that come out
+    /// brighter than the world around them.
     pub fn grid(&self, world: &Entity) -> Result<Vec<u8>> {
+        let key = |k: &str| {
+            let v = world.value_for_key(k);
+            if v.is_empty() { 1.0 } else { v.trim().parse::<f32>().unwrap_or(1.0).max(0.0) }
+        };
+        let (scale, ambient_scale) = (key("_gridscale"), key("_gridambientscale"));
         let size = if world.value_for_key("gridsize").is_empty() {
             Vec3([64., 64., 128.])
         } else {
@@ -68,14 +76,17 @@ impl Context<'_> {
                 (i / bounds[0]) % bounds[1],
                 i / (bounds[0] * bounds[1]),
             ];
-            self.trace_grid(Vec3(std::array::from_fn(|k| {
-                (v[k] as f32).mul_add(size[k], lo[k])
-            })))
+            self.trace_grid(
+                Vec3(std::array::from_fn(|k| (v[k] as f32).mul_add(size[k], lo[k]))),
+                scale,
+                ambient_scale,
+            )
         });
         Ok(data.into_iter().flatten().collect())
     }
-    /// `TraceGrid`.
-    fn trace_grid(&self, mut p: Vec3) -> [u8; 8] {
+    /// `TraceGrid`, its light times `scale` (the ambient also times
+    /// `ambient_scale`) before it is clamped to bytes.
+    fn trace_grid(&self, mut p: Vec3, scale: f32, ambient_scale: f32) -> [u8; 8] {
         if self.tr.in_solid(p, 0) {
             let base = p;
             let candidate = [9., 18.]
@@ -121,6 +132,8 @@ impl Context<'_> {
             ambient = vma(ambient, (0.25 * (1. - f64::from(d))) as f32, c)
         }
         ambient = vma(ambient, 0.25, directed);
+        ambient *= scale * ambient_scale;
+        directed *= scale;
         let mut out = [0; 8];
         out[..3].copy_from_slice(&color_bytes(ambient));
         out[3..6].copy_from_slice(&color_bytes(directed));
