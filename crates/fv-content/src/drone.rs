@@ -129,7 +129,7 @@ pub const DEATHS: [Anim; 3] = [anim("death1", 8, false, 18), anim("death2", 8, f
 /// The torso animations (TORSO_*), in `upper` after the deaths.
 pub const TORSO: [Anim; 7] = [
     anim("gesture", 12, false, 12),
-    anim("attack", 4, false, 15),
+    anim("attack", 6, false, 20),
     anim("attack2", 6, false, 15),
     anim("drop", 4, false, 15),
     anim("raise", 4, false, 15),

@@ -231,6 +231,7 @@ fn build_kit(game: &Path) -> std::io::Result<()> {
         write(game, &format!("{base}_n.png"), &m.normal.png())?;
         write(game, &format!("{base}_orm.png"), &m.orm.png())?;
     }
+    write(game, &format!("{}.tga", guns::CHARGE), &guns::charge_image().tga())?;
     write(game, "scripts/fv_guns.shader", guns::shader_script().as_bytes())?;
     write(game, "models/fv/weapons/hand.md3", &kit::hand().to_md3())?;
     write(game, "models/fv/weapons/slag_glob.md3", &kit::slag_glob().to_md3())?;

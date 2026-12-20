@@ -217,12 +217,66 @@ fn torus(x: f32, r: f32, w: f32) -> Vec<[f32; 2]> {
 
 // ---- the weapons --------------------------------------------------------
 
+/// How a weapon kicks when it fires: at the peak it moves `back` (towards
+/// the eye; negative thrusts forward), `up`, pitches its muzzle up by
+/// `pitch` and rolls by `roll` (radians); `settle` is the share of the
+/// peak left at each of the six frames of the shot.
+#[derive(Debug, Clone, Copy)]
+pub struct Kick {
+    pub back: f32,
+    pub up: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub settle: [f32; 6],
+}
+
+/// A quick kick that is gone by the end of the shot.
+const SNAP: [f32; 6] = [1.0, 0.7, 0.42, 0.2, 0.07, 0.0];
+
+/// The frames of a first-person mount (`CG_MapTorsoToWeaponFrame`): 0 at
+/// rest, 1-6 the shot (TORSO_ATTACK and ATTACK2), 6-14 the drop and the
+/// raise of a weapon change (TORSO_DROP and TORSO_RAISE, which follow it).
+pub const HAND_FRAMES: usize = 15;
+
 /// A first-person mount whose `tag_weapon` puts the grip at `at` (forward,
 /// left, up from the eye), the muzzle turned a little in towards the
-/// crosshair so the weapon's left side shows.
-fn hand(name: &str, at: [f32; 3]) -> Model {
-    static_model(&format!("{name}_hand"), vec![], &[("tag_weapon", Tag::turned(at, -0.04, 0.17))])
+/// crosshair so the weapon's left side shows; animated by the frames of
+/// [`HAND_FRAMES`]: the weapon's own kick, and the drop and raise.
+fn hand(name: &str, at: [f32; 3], kick: Kick) -> Model {
+    let pose = |back: f32, down: f32, pitch: f32, roll: f32| {
+        // rest: nose up 0.04, turned in 0.17; then the kick's offsets
+        let r = Xf::turn(0, roll).then(&Xf::turn(1, -0.04 + pitch)).then(&Xf::turn(2, 0.17));
+        Tag { origin: [at[0] - back, at[1], at[2] - down], axis: [r.vector([1.0, 0.0, 0.0]), r.vector([0.0, 1.0, 0.0]), r.vector([0.0, 0.0, 1.0])] }
+    };
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    let mut frames = vec![pose(0.0, 0.0, 0.0, 0.0)];
+    for f in kick.settle {
+        frames.push(pose(kick.back * f, -kick.up * f, -kick.pitch * f, kick.roll * f));
+    }
+    // drop over frames 6-9, raise over 10-13 (the drone's four frames each)
+    for k in 1..4 {
+        let t = ease(k as f32 / 3.0);
+        frames.push(pose(2.0 * t, 9.0 * t, 0.55 * t, -0.25 * t));
+    }
+    for k in 0..4 {
+        let t = ease(1.0 - k as f32 / 3.0);
+        frames.push(pose(2.0 * t, 9.0 * t, 0.55 * t, -0.25 * t));
+    }
+    frames.push(pose(0.0, 0.0, 0.0, 0.0));
+    debug_assert_eq!(frames.len(), HAND_FRAMES);
+    Model {
+        name: format!("{name}_hand"),
+        frames: HAND_FRAMES,
+        tag_names: vec!["tag_weapon".into()],
+        tags: frames.into_iter().map(|t| vec![t]).collect(),
+        surfaces: vec![],
+    }
 }
+
+/// The Coil Lance's charge: its core, eyepiece and capacitor window are
+/// dark after a shot and come back over the reload, by the entity colour
+/// the cgame ramps up after a rail shot (`rgbGen entity`).
+pub const CHARGE: &str = "models/fv/gun/lance_charge";
 
 /// The six weapons.
 pub fn weapons() -> Vec<Weapon> {
@@ -276,7 +330,7 @@ fn rivet_punch() -> Weapon {
         barrel: Some(b.model("rivet_punch_barrel", &[])),
         muzzle,
         flash: "amber",
-        hand: hand("rivet_punch", [7.0, -6.5, -5.0]),
+        hand: hand("rivet_punch", [7.0, -6.5, -5.0], Kick { back: -3.2, up: 0.0, pitch: -0.02, roll: 0.06, settle: [1.0, 0.55, 0.2, 0.05, 0.0, 0.0] }),
     }
 }
 
@@ -355,7 +409,7 @@ fn pulse_carbine() -> Weapon {
         barrel: Some(b.model("pulse_carbine_barrel", &[])),
         muzzle,
         flash: "cyan",
-        hand: hand("pulse_carbine", [6.0, -6.5, -4.6]),
+        hand: hand("pulse_carbine", [6.0, -6.5, -4.6], Kick { back: 1.1, up: 0.25, pitch: 0.035, roll: 0.02, settle: SNAP }),
     }
 }
 
@@ -401,7 +455,7 @@ fn scatter_coil() -> Weapon {
         barrel: Some(b.model("scatter_coil_barrel", &[])),
         muzzle,
         flash: "cyan",
-        hand: hand("scatter_coil", [7.0, -7.0, -5.2]),
+        hand: hand("scatter_coil", [7.0, -7.0, -5.2], Kick { back: 4.6, up: 1.4, pitch: 0.26, roll: 0.07, settle: SNAP }),
     }
 }
 
@@ -444,7 +498,7 @@ fn slag_lobber() -> Weapon {
         barrel: None,
         muzzle,
         flash: "molten",
-        hand: hand("slag_lobber", [7.0, -7.0, -5.6]),
+        hand: hand("slag_lobber", [7.0, -7.0, -5.6], Kick { back: 3.8, up: 0.8, pitch: 0.19, roll: -0.06, settle: [1.0, 0.8, 0.55, 0.3, 0.12, 0.0] }),
     }
 }
 
@@ -497,7 +551,7 @@ fn arc_welder() -> Weapon {
         barrel: None,
         muzzle,
         flash: "violet",
-        hand: hand("arc_welder", [7.0, -6.5, -5.0]),
+        hand: hand("arc_welder", [7.0, -6.5, -5.0], Kick { back: 0.5, up: 0.15, pitch: 0.01, roll: 0.015, settle: [1.0, -0.6, 0.8, -0.4, 0.3, 0.0] }),
     }
 }
 
@@ -519,12 +573,16 @@ fn coil_lance() -> Weapon {
         let x = 8.5 + 3.4 * k as f32;
         g.turned(COPPER, &[[x, 1.15], [x, 2.15], [x + 0.3, 2.4], [x + 1.6, 2.4], [x + 1.9, 2.15], [x + 1.9, 1.15]], 24, &axis);
     }
-    g.glowing("amber", &rod(6.0, 33.6, 0.35), 10, &axis);
+    let mut core = Mesh::default();
+    core.lathe(&rod(6.0, 33.6, 0.6), 12, TILE);
+    g.put(CHARGE, core, &axis);
     g.turned(EDGE, &[[33.0, 1.0], [33.0, 2.3], [34.2, 2.3], [34.2, 1.0]], 24, &axis);
     // the scope on two mounts, its eyepiece glowing
     let scope = Xf::at([0.0, 0.0, 4.0]);
     g.turned(GUNMETAL, &[[-6.0, 0.0], [-6.0, 1.1], [-5.0, 1.1], [-4.5, 0.8], [2.0, 0.8], [2.5, 1.05], [4.0, 1.05], [4.0, 0.0]], 20, &scope);
-    g.glowing("amber", &[[-6.05, 0.0], [-6.05, 0.8]], 16, &scope);
+    let mut eyepiece = Mesh::default();
+    eyepiece.lathe(&[[-6.05, 0.0], [-6.05, 0.8]], 16, TILE);
+    g.put(CHARGE, eyepiece, &scope);
     for x in [-4.0, 1.0] {
         g.block(EDGE, [x, -0.45, 2.5], [x + 1.0, 0.45, 3.4], 0.12);
     }
@@ -533,7 +591,9 @@ fn coil_lance() -> Weapon {
         let x = -9.4 + 0.8 * k as f32;
         g.block(GUNMETAL, [x, 1.9, -1.4], [x + 0.3, 2.5, 2.0], 0.08);
     }
-    g.glow_block("amber", [-5.0, 1.95, 0.5], [3.0, 2.08, 1.0]);
+    let mut window = Mesh::default();
+    window.cuboid([-5.0, 1.95, 0.2], [3.0, 2.1, 1.3], TILE);
+    g.put(CHARGE, window, &Xf::ID);
     g.grip(-2.2, -2.0);
     let muzzle = [34.2, 0.0, 0.6];
     Weapon {
@@ -542,7 +602,7 @@ fn coil_lance() -> Weapon {
         barrel: None,
         muzzle,
         flash: "amber",
-        hand: hand("coil_lance", [5.0, -6.0, -4.6]),
+        hand: hand("coil_lance", [5.0, -6.0, -4.6], Kick { back: 5.5, up: 1.2, pitch: 0.2, roll: 0.04, settle: [1.0, 0.86, 0.64, 0.4, 0.17, 0.0] }),
     }
 }
 
@@ -709,6 +769,11 @@ pub fn materials(size: usize) -> Vec<Material> {
     out
 }
 
+/// The Coil Lance's charge colour, which `rgbGen entity` scales.
+pub fn charge_image() -> Rgba {
+    Rgba::from_fn(8, 8, |_, _| [1.0, 0.62, 0.18, 1.0])
+}
+
 /// The materials' shaders.
 pub fn shader_script() -> String {
     let mut out = String::from("// Ferrovane: the weapons' materials (colour, _n, _orm)\n\n");
@@ -716,6 +781,7 @@ pub fn shader_script() -> String {
         let s = shader(m.name);
         out.push_str(&format!("{s}\n{{\n\t{{\n\t\tmap {s}.tga\n\t\trgbGen lightingDiffuse\n\t}}\n}}\n\n"));
     }
+    out.push_str(&format!("{CHARGE}\n{{\n\t{{\n\t\tmap {CHARGE}.tga\n\t\trgbGen entity\n\t}}\n}}\n\n"));
     out
 }
 
@@ -736,9 +802,19 @@ mod tests {
             let tags: Vec<&str> = weapon.model.tag_names.iter().map(String::as_str).collect();
             assert_eq!(tags, if turns { vec!["tag_flash", "tag_barrel"] } else { vec!["tag_flash"] }, "{}", weapon.name);
             assert_eq!(weapon.hand.tag_names, ["tag_weapon"]);
+            // the mount rests at frames 0, 6 (the shot's end, the drop's
+            // start) and 14, and is lowest mid-change
+            let h = &weapon.hand;
+            assert_eq!((h.frames, h.tags.len()), (HAND_FRAMES, HAND_FRAMES));
+            for f in [6, 14] {
+                assert!(h.tags[f][0].origin.iter().zip(h.tags[0][0].origin).all(|(a, b)| (a - b).abs() < 1e-4), "{} frame {f}", weapon.name);
+            }
+            assert!(h.tags[9][0].origin[2] < h.tags[0][0].origin[2] - 8.0 && h.tags[10][0].origin[2] < h.tags[0][0].origin[2] - 8.0);
+            assert_ne!(h.tags[1][0], h.tags[0][0], "{}: no kick", weapon.name);
+            assert_eq!(&h.to_md3()[0..4], b"IDP3");
             let all = weapon.model.surfaces.iter().chain(weapon.barrel.iter().flat_map(|b| b.surfaces.iter()));
             for s in all {
-                assert!(names.contains(&s.shader) || s.shader.starts_with("models/fv/glow_"), "{}: {}", weapon.name, s.shader);
+                assert!(names.contains(&s.shader) || s.shader.starts_with("models/fv/glow_") || s.shader == CHARGE, "{}: {}", weapon.name, s.shader);
                 for v in &s.frames[0] {
                     assert!(v.pos.iter().all(|c| c.abs() < 40.0), "{}: {:?}", weapon.name, v.pos);
                     let l = v.normal.iter().map(|c| c * c).sum::<f32>();

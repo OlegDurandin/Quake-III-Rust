@@ -110,7 +110,10 @@ Each step is a small commit; `cargo test` and clippy after each.
    weapons as foundry tools in PBR materials, painted housings worn to
    steel at the edges, copper windings, rubber grips; the Rivet Punch,
    Pulse Carbine and Scatter Coil have a drum that spins while firing;
-   each weapon has its own first-person mount).
+   each weapon has its own first-person mount, animated by the engine's
+   hand frames: its own kick when it fires, the drop and raise of a
+   weapon change; the Coil Lance's core goes dark on a shot and charges
+   back over the reload).
 5. Opponents: drone models with animation, bot data files, AAS (done:
    `fv-content::bots` writes the weapon and item configs, the four
    drones' characters, weights and chat lines, and `scripts/bots.txt`;

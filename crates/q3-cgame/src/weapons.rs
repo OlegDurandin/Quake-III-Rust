@@ -562,8 +562,11 @@ impl Cg {
             && let Some(ci) = self.cgs.clientinfo.get(state.client_num as usize)
         {
             let t = self.cg.time - self.cg_entities[cent].pe.rail_fire_time;
+            // Ferrovane: the Coil Lance's charge has its own colour in its
+            // shader, so the ramp is white rather than the player's colour1
+            let colour = if profile::ferrovane() { Vec3([1.; 3]) } else { ci.color1 };
             for k in 0..3 {
-                let value = (ci.color1[k] * 255.) as i32;
+                let value = (colour[k] * 255.) as i32;
                 gun.shader_rgba[k] = if t < 1500 {
                     ((value * (255 * t / 1500)) >> 8) as u8
                 } else {
