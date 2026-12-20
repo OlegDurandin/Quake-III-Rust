@@ -19,7 +19,12 @@
 //!   rougher still;
 //! - on a metal, a texel in a patch of rust colour (orange to brown,
 //!   saturated, not bright; the colour blurred by [`RUST_BLUR`] texels)
-//!   is rust: not metal, and rough.
+//!   is rust: not metal, and rough;
+//! - on a metal but polished chrome, a patch of near-white or glowing
+//!   colour ([`glowing`]) is a lamp's glass or paint: not metal.
+//!
+//! Glow and blend overlays and flares (`*.glow.*`, `*.blend.*`,
+//! `*_flare*`) are light, not a surface: never metal.
 
 use crate::gaussian;
 
@@ -91,7 +96,10 @@ pub fn classify(name: &str) -> Option<Kind> {
     }
     let (folder, file) = name.rsplit_once('/').unwrap_or(("", &name));
     let any = |words: &[&str]| words.iter().any(|w| has(file, w));
-    let kind = if folder.ends_with("/skin") || folder.ends_with("/organics") || any(&["flesh", "blood", "goop", "meat", "gut"]) {
+    let kind = if any(&["glow", "blend", "flare"]) {
+        // the lit-up overlays of lamps and screens, and flares
+        OTHER
+    } else if folder.ends_with("/skin") || folder.ends_with("/organics") || any(&["flesh", "blood", "goop", "meat", "gut"]) {
         ORGANIC
     } else if any(&["wood"]) {
         WOOD
@@ -103,7 +111,7 @@ pub fn classify(name: &str) -> Option<Kind> {
         STONE
     } else if any(&[
         "metal", "met", "iron", "pewter", "zinc", "grate", "grill", "girder", "pipe", "pip", "support", "bridge", "clang", "diamond", "plate", "panel", "techfloor",
-        "mech", "spider", "wire", "cable", "fence", "steed", "train", "atech", "comp", "gold", "brass", "copper", "bronze", "tin",
+        "mech", "spider", "wire", "cable", "fence", "steed", "train", "atech", "gold", "brass", "copper", "bronze", "tin",
     ]) {
         METAL
     } else if any(&["dirt"]) || folder.starts_with("textures/gothic_") || folder.starts_with("textures/stone") {
@@ -149,6 +157,12 @@ pub fn rust_coloured(p: &[u8]) -> bool {
     (8.0..=35.0).contains(&h) && s > 0.4 && v < 0.7
 }
 
+/// Whether a colour glows: near white, or a bright lamp colour (value
+/// over 0.9). On a light fixture that is its glass, on a wall its paint.
+pub fn glowing(p: &[u8]) -> bool {
+    hsv(p).2 > 0.9
+}
+
 /// Sigma, in texels, of the blur of the colour that rust is told from:
 /// whole patches of rust, not single texels, so a worn metal does not
 /// turn into a speckle of mirror and rust.
@@ -179,6 +193,8 @@ pub fn orm_map(rgba: &[u8], w: usize, h: usize, kind: Kind, wrap: bool) -> Vec<u
         if metal && rust_coloured(&p) {
             metal = false;
             r = r.max(0.8);
+        } else if metal && kind != SHINY_METAL && glowing(&p) {
+            metal = false;
         }
         let g = (r.clamp(0.05, 1.0) * 255.0).round() as u8;
         out.extend_from_slice(&[255, g, if metal { 255 } else { 0 }]);
@@ -208,6 +224,12 @@ mod tests {
         assert_eq!(classify("textures/gothic_trim/wood2.jpg"), Some(WOOD));
         // "rocketl" is no rock
         assert_eq!(classify("models/weapons2/rocketl/rocketl.jpg"), Some(METAL));
+        // lamps' glow overlays and flares are light; screens are no metal
+        assert_eq!(classify("textures/base_light/light1blue.blend.jpg"), Some(OTHER));
+        assert_eq!(classify("textures/base_light/cornerlight.glow.tga"), Some(OTHER));
+        assert_eq!(classify("models/mapobjects/gratelamp/gratelamp_flare.tga"), Some(OTHER));
+        assert_eq!(classify("textures/base_wall/comp3.tga"), Some(PAINTED));
+        assert_eq!(classify("textures/base_trim/proto_comp.tga"), Some(METAL));
         // a word inside another one is not the word
         assert_ne!(classify("textures/base_wall/painting.jpg"), Some(METAL));
         // effects, liquids, skies, players: none
@@ -239,6 +261,22 @@ mod tests {
         let rust = at(12, 8);
         assert_eq!(rust[2], 0);
         assert!(rust[1] as f32 / 255.0 >= 0.8);
+    }
+
+    #[test]
+    fn a_lamps_glass_is_not_metal() {
+        assert!(glowing(&[250, 250, 245, 255]));
+        assert!(glowing(&[90, 140, 240, 255])); // a blue lamp
+        assert!(!glowing(&[170, 130, 40, 255])); // gold
+        let mut rgba = Vec::new();
+        for i in 0..16 * 16 {
+            rgba.extend_from_slice(if i % 16 < 8 { &[120, 125, 135, 255] } else { &[250, 250, 245, 255] });
+        }
+        let orm = orm_map(&rgba, 16, 16, METAL, true);
+        assert_eq!(orm[(8 * 16 + 3) * 3 + 2], 255);
+        assert_eq!(orm[(8 * 16 + 12) * 3 + 2], 0);
+        // chrome stays chrome where it is bright
+        assert_eq!(orm_map(&rgba, 16, 16, SHINY_METAL, true)[(8 * 16 + 12) * 3 + 2], 255);
     }
 
     #[test]

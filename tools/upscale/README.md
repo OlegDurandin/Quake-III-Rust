@@ -152,6 +152,12 @@ skin of the retail paks. It works with or without `zz_hires.pk3`.
 target/release/hires-materials --base ../Quake-III-Arena/build/baseq3 --out "$B/zz_materials.pk3"
 ```
 
+`--list` instead of `--out` prints each image's kind (`metal` or `-`, the
+base roughness) without making the pack: a check of the name rules.
+Lamps' glow and blend overlays and flares are never metal, and on a
+metal (but polished chrome) near-white or glowing patches are a lamp's
+glass or paint, not metal.
+
 The run takes under a second. The pack is 143 MB, because the maps are
 made at the retail size; the renderers enlarge them bilinearly to the
 size of a hires texture when they load it.
