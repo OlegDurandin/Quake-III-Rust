@@ -431,8 +431,11 @@ arches, and shafts of light through openings into darker rooms.
   let it through their holes.
 - **The air**: each pixel's view ray is marched at half resolution in 32
   steps, up to 3000 units (600 through the sky); its length in sunlight
-  gives the light, more towards the sun (Henyey-Greenstein, g = 0.6).
-  It is added before bloom.
+  gives the light, more towards the sun (Henyey-Greenstein, g = 0.35:
+  up to 3.2 times the mean). The sunlit air also dims what lies behind
+  it by as much as it lights up (the view becomes `view · T + light ·
+  (1 - T)`), so a bright sky or a lit courtyard keeps its contrast
+  instead of turning milky; air in shadow changes nothing. Before bloom.
 
 Limits: models (players, items, the gargoyles of q3dm7) and brush
 entities don't shadow the air. Light from lamps and dlights doesn't

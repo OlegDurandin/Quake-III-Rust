@@ -13,8 +13,10 @@
 //!    lerp and one filtered comparison. Points off the map are in the sun.
 //! 2. The result is the length of the ray in sunlight, in world units.
 //!
-//! A full-resolution pass then adds `colour · phase · (1 - e^(-density ·
-//! length))` to the view, the length taken from a 4×4 neighbourhood of the
+//! A full-resolution pass then makes the view `view · T + colour · phase ·
+//! (1 - T)` with `T = e^(-density · length)`: the sunlit air scatters the
+//! sun towards the eye and dims what lies behind it as much (air in
+//! shadow changes nothing, so shaded walls keep their contrast), the length taken from a 4×4 neighbourhood of the
 //! half-resolution result weighted by closeness in depth (no halos around
 //! silhouettes, and the dither smoothed out). `phase` is Henyey-Greenstein
 //! ([`ANISOTROPY`]): the air glows most looking towards the sun. Runs after
@@ -32,8 +34,10 @@ pub const MAX_DISTANCE: f32 = 3000.0;
 pub const SKY_DISTANCE: f32 = 600.0;
 /// Scattering per world unit at `r_volumetric 1`.
 pub const DENSITY: f32 = 1.0 / 4000.0;
-/// Henyey-Greenstein's `g`: forward scattering.
-pub const ANISOTROPY: f32 = 0.6;
+/// Henyey-Greenstein's `g`: forward scattering. 0.35: towards the sun the
+/// air glows 3.2 times its mean (0.6 gave 10, which washed out views
+/// against a bright sky, as q3dm7's courtyard).
+pub const ANISOTROPY: f32 = 0.35;
 /// The sun map's comparison bias, in world units along the sun.
 pub const BIAS: f32 = 4.0;
 
@@ -108,7 +112,8 @@ impl VolumetricPass {
             &[super::uniform_entry(0), depth, super::texture_entry(4, wgpu::TextureSampleType::Float { filterable: false })],
         );
         let add = wgpu::BlendState {
-            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            // view · T + light, T in the source alpha
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::SrcAlpha, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
         };
         let compare = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -205,6 +210,8 @@ mod tests {
         assert!((phase(0.3, 0.0) - 1.0).abs() < 1e-6);
         let g = ANISOTROPY;
         assert!(phase(1.0, g) > phase(0.0, g) && phase(0.0, g) > phase(-1.0, g));
+        // towards the sun at most 3.5 times the mean
+        assert!(phase(1.0, g) < 3.5);
         // it integrates to 4π over the sphere: the mean over c in -1..1 is 1
         let n = 10000;
         let mean = (0..n).map(|i| phase(-1.0 + 2.0 * (i as f32 + 0.5) / n as f32, g)).sum::<f32>() / n as f32;

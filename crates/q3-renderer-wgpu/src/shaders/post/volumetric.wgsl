@@ -1,7 +1,9 @@
 // Volumetric light (volumetric.rs): `fs_trace` marches each view ray at
 // half resolution through the world's sun map and writes its length in
-// sunlight and the eye distance; `fs_blend` adds the light in the air to
-// the view from a depth-weighted 4x4 of those.
+// sunlight and the eye distance; `fs_blend` puts the light in the air over
+// the view from a depth-weighted 4x4 of those: the sunlit air scatters
+// the sun towards the eye and dims what lies behind it by the same
+// transmittance (rgb added, alpha the factor the view is multiplied by).
 //
 // Coordinates as in ssao.wgsl: `@builtin(position).xy` are framebuffer
 // pixels, origin at the top left; NDC +y is up; depth is GL's window
@@ -117,9 +119,8 @@ fn length_at(fc: vec2<f32>, dist: f32) -> f32 {
 fn fs_blend(in: VsOut) -> @location(0) vec4<f32> {
 	let fc = in.pos.xy;
 	let d = textureLoad(depth_tex, texel(fc), 0);
-	let none = select(vec4<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), u.misc.z > 0.5);
 	if (d < 0.3) {
-		return none;
+		return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 	}
 	let p = eye_pos(fc, d);
 	let dist = length(p);
@@ -127,6 +128,7 @@ fn fs_blend(in: VsOut) -> @location(0) vec4<f32> {
 	let c = dot(p / dist, u.sun.xyz);
 	let g = u.sun.w;
 	let phase = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5);
-	let light = u.color.rgb * phase * (1.0 - exp(-u.color.a * len));
-	return vec4<f32>(light, 1.0);
+	let t = exp(-u.color.a * len);
+	let light = u.color.rgb * phase * (1.0 - t);
+	return vec4<f32>(light, select(t, 1.0, u.misc.z > 0.5));
 }
