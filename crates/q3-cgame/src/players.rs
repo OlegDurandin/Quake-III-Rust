@@ -442,7 +442,8 @@ impl Cg {
             imp.r_add_light_to_scene(origin, (200 + (self.rand() & 31)) as f32, 0.2, 0.2, 1.);
         }
         let m = &self.cgs.media;
-        if s.powerups & (1 << q3_bg::PW_FLIGHT) != 0 {
+        // our fix: no loop for a missing sound (see `entity_effects`)
+        if s.powerups & (1 << q3_bg::PW_FLIGHT) != 0 && m.flight_sound != 0 {
             imp.s_add_looping_sound(s.number, origin, Vec3::ZERO, m.flight_sound)?;
         }
         for (power, model, skin, color) in [

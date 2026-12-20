@@ -151,6 +151,7 @@ fn east(x: f32) -> f32 {
 /// A flight of stairs of `n` steps 16 high from `z0`, along x from `x0`
 /// (steps `depth` deep, rising towards +x if `up_east`, else towards -x),
 /// over the y range `y`.
+#[allow(clippy::too_many_arguments)]
 fn stairs(
     v: &mut Vec<Brush>,
     x0: f32,
@@ -312,6 +313,13 @@ fn brushes() -> Vec<Brush> {
             LAMP,
         ));
     }
+    // small lamps under the gantries
+    for x in [768.0, 1152.0, 1536.0] {
+        for y in [96.0, d - 96.0] {
+            v.push(b([x - 16.0, y - 16.0, GANTRY - 24.0], [x + 16.0, y + 16.0, GANTRY - 16.0], PANEL));
+            v.push(b([x - 12.0, y - 12.0, GANTRY - 28.0], [x + 12.0, y + 12.0, GANTRY - 24.0], LAMP));
+        }
+    }
     v
 }
 
@@ -341,14 +349,14 @@ pub fn items() -> Vec<(&'static str, [f32; 3])> {
         ("weapon_arc_welder", [1152.0, 96.0, g + 24.0]),
         ("weapon_slag_lobber", [160.0, 768.0, WING + 24.0]),
         ("weapon_scatter_coil", [east(160.0), 768.0, WING + 24.0]),
-        ("weapon_scatter_coil", [760.0, 1184.0, 24.0]),
-        ("weapon_pulse_carbine", [east(760.0), 352.0, 24.0]),
+        ("weapon_scatter_coil", [960.0, 1240.0, 24.0]),
+        ("weapon_pulse_carbine", [east(960.0), 296.0, 24.0]),
         // ammo by the weapons
         ("ammo_lance", [1040.0, d - 96.0, g + 24.0]),
         ("ammo_arc", [1264.0, 96.0, g + 24.0]),
         ("ammo_slag", [160.0, 640.0, WING + 24.0]),
         ("ammo_scatter", [east(160.0), 896.0, WING + 24.0]),
-        ("ammo_pulse", [east(760.0), 448.0, 24.0]),
+        ("ammo_pulse", [east(960.0), 400.0, 24.0]),
         // plating and coolant
         ("item_plating_heavy", [1152.0, 768.0, 24.0]),
         ("item_plating", [400.0, 1400.0, WING + 24.0]),
@@ -455,6 +463,12 @@ pub fn map_text() -> String {
         let mut k = at("info_null", [x, y, floor]);
         k.push(("targetname", target));
         entity(&mut out, &k);
+    }
+    // under the gantries: warm lamps on their undersides
+    for x in [768.0, 1152.0, 1536.0] {
+        for y in [96.0, SIZE[1] - 96.0] {
+            entity(&mut out, &[("classname", s("light")), ("origin", format!("{x} {y} {}", GANTRY - 40.0)), ("light", s("260")), ("_color", s("1 0.82 0.6"))]);
+        }
     }
     // cold fill under the skylights, and on the casting floor's ends
     for x in [320.0, east(320.0)] {
@@ -741,6 +755,13 @@ pub fn build(game: &Path, scratch: &Path, size: usize, light: bool) -> Result<Bu
             .collect();
         q3_map::light::main(&args).map_err(|e| format!("q3map -light: {}", e.0))?;
     }
+    // the bots' navigation (bspc), next to the .bsp
+    let bsp = map.with_extension("bsp").to_string_lossy().into_owned();
+    q3_map::aas::main(&["-bsp2aas".to_owned(), bsp]).map_err(|e| format!("bspc: {}", e.0))?;
+    let aas = map.with_extension("aas");
+    let dst = game.join(format!("maps/{MAP}.aas"));
+    std::fs::create_dir_all(dst.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::copy(&aas, &dst).map_err(|e| format!("{}: {e}", aas.display()))?;
     let src = map.with_extension("bsp");
     let bsp = game.join(format!("maps/{MAP}.bsp"));
     std::fs::create_dir_all(bsp.parent().unwrap()).map_err(|e| e.to_string())?;

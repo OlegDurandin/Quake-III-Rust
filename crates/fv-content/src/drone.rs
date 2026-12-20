@@ -49,10 +49,7 @@ pub struct Xf {
 }
 
 impl Xf {
-    pub const ID: Xf = Xf {
-        m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        t: [0.0; 3],
-    };
+    pub const ID: Xf = Xf { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] };
 
     fn apply_dir(&self, v: [f32; 3]) -> [f32; 3] {
         let m = &self.m;
@@ -76,10 +73,7 @@ impl Xf {
                 *v = (0..3).map(|k| other.m[i][k] * self.m[k][j]).sum();
             }
         }
-        Xf {
-            m,
-            t: other.apply(self.t),
-        }
+        Xf { m, t: other.apply(self.t) }
     }
 
     /// A rotation by `angle` about the axis `axis` (0 x roll, 1 y pitch,
@@ -93,10 +87,7 @@ impl Xf {
         };
         let r = Xf { m, t: [0.0; 3] };
         let rp = r.apply(pivot);
-        Xf {
-            m,
-            t: [pivot[0] - rp[0], pivot[1] - rp[1], pivot[2] - rp[2]],
-        }
+        Xf { m, t: [pivot[0] - rp[0], pivot[1] - rp[1], pivot[2] - rp[2]] }
     }
 
     pub fn shift(t: [f32; 3]) -> Xf {
@@ -107,23 +98,13 @@ impl Xf {
     /// model's own axes.
     pub fn tag(&self, origin: [f32; 3]) -> Tag {
         let o = self.apply(origin);
-        let axis = [
-            self.apply_dir([1.0, 0.0, 0.0]),
-            self.apply_dir([0.0, 1.0, 0.0]),
-            self.apply_dir([0.0, 0.0, 1.0]),
-        ];
+        let axis = [self.apply_dir([1.0, 0.0, 0.0]), self.apply_dir([0.0, 1.0, 0.0]), self.apply_dir([0.0, 0.0, 1.0])];
         Tag { origin: o, axis }
     }
 }
 
 fn transformed(mesh: &Mesh, xf: &Xf) -> Vec<Vertex> {
-    mesh.verts
-        .iter()
-        .map(|v| Vertex {
-            pos: xf.apply(v.pos),
-            normal: xf.apply_dir(v.normal),
-        })
-        .collect()
+    mesh.verts.iter().map(|v| Vertex { pos: xf.apply(v.pos), normal: xf.apply_dir(v.normal) }).collect()
 }
 
 // ---- animations -------------------------------------------------------
@@ -138,21 +119,12 @@ pub struct Anim {
 }
 
 const fn anim(name: &'static str, frames: usize, looping: bool, fps: u32) -> Anim {
-    Anim {
-        name,
-        frames,
-        looping,
-        fps,
-    }
+    Anim { name, frames, looping, fps }
 }
 
 /// The death animations, in both `lower` and `upper` (BOTH_*), each
 /// followed by its one-frame dead pose.
-pub const DEATHS: [Anim; 3] = [
-    anim("death1", 8, false, 18),
-    anim("death2", 8, false, 18),
-    anim("death3", 8, false, 18),
-];
+pub const DEATHS: [Anim; 3] = [anim("death1", 8, false, 18), anim("death2", 8, false, 18), anim("death3", 8, false, 18)];
 
 /// The torso animations (TORSO_*), in `upper` after the deaths.
 pub const TORSO: [Anim; 7] = [
@@ -187,36 +159,21 @@ const DEATH_FRAMES: usize = 8;
 /// `animation.cfg`. Leg frames are numbered after the torso's, as the
 /// engine's convention is (it subtracts the torso's count when loading).
 pub fn animation_cfg() -> String {
-    let mut out = String::from(
-        "// Ferrovane maintenance drone (fv-content drone.rs)\nsex n\nfootsteps mech\n\n",
-    );
+    let mut out = String::from("// Ferrovane maintenance drone (fv-content drone.rs)\nsex n\nfootsteps mech\n\n");
     let mut frame = 0;
     for d in DEATHS {
-        out.push_str(&format!(
-            "{frame}\t{}\t0\t{}\t// {}\n",
-            d.frames, d.fps, d.name
-        ));
-        out.push_str(&format!(
-            "{}\t1\t0\t{}\t// dead\n",
-            frame + d.frames - 1,
-            d.fps
-        ));
+        out.push_str(&format!("{frame}\t{}\t0\t{}\t// {}\n", d.frames, d.fps, d.name));
+        out.push_str(&format!("{}\t1\t0\t{}\t// dead\n", frame + d.frames - 1, d.fps));
         frame += d.frames;
     }
     for t in TORSO {
         let loops = if t.looping { t.frames } else { 0 };
-        out.push_str(&format!(
-            "{frame}\t{}\t{loops}\t{}\t// {}\n",
-            t.frames, t.fps, t.name
-        ));
+        out.push_str(&format!("{frame}\t{}\t{loops}\t{}\t// {}\n", t.frames, t.fps, t.name));
         frame += t.frames;
     }
     for l in LEGS {
         let loops = if l.looping { l.frames } else { 0 };
-        out.push_str(&format!(
-            "{frame}\t{}\t{loops}\t{}\t// {}\n",
-            l.frames, l.fps, l.name
-        ));
+        out.push_str(&format!("{frame}\t{}\t{loops}\t{}\t// {}\n", l.frames, l.fps, l.name));
         frame += l.frames;
     }
     out
@@ -270,15 +227,8 @@ fn leg_pose(name: &str, f: usize, frames: usize) -> LegPose {
             };
             let dir = if name == "back" { -1.0 } else { 1.0 };
             p.hips = [dir * swing * phase.sin(), -dir * swing * phase.sin()];
-            p.knees = [
-                lift * (0.5 - 0.5 * phase.cos()).max(0.0),
-                lift * (0.5 + 0.5 * phase.cos()),
-            ];
-            p.bob = if name == "run" {
-                1.5 * (2.0 * phase).cos().abs()
-            } else {
-                0.8 * (2.0 * phase).cos().abs()
-            };
+            p.knees = [lift * (0.5 - 0.5 * phase.cos()).max(0.0), lift * (0.5 + 0.5 * phase.cos())];
+            p.bob = if name == "run" { 1.5 * (2.0 * phase).cos().abs() } else { 0.8 * (2.0 * phase).cos().abs() };
             if name == "walkcr" {
                 p.crouch = 8.0;
             }
@@ -309,11 +259,7 @@ fn leg_pose(name: &str, f: usize, frames: usize) -> LegPose {
                 "death2" => (1, FRAC_PI_2 * 0.95),
                 _ => (0, FRAC_PI_2 * 0.95),
             };
-            p.fall = Xf2 {
-                axis,
-                angle: angle * k,
-                drop: 4.0 * k,
-            };
+            p.fall = Xf2 { axis, angle: angle * k, drop: 4.0 * k };
             p.knees = [1.2 * k, 0.6 * k];
         }
         _ => {}
@@ -396,11 +342,7 @@ fn leg_parts() -> LegParts {
     };
     let (t0, s0) = leg(0);
     let (t1, s1) = leg(1);
-    LegParts {
-        pelvis,
-        thighs: [t0, t1],
-        shins: [s0, s1],
-    }
+    LegParts { pelvis, thighs: [t0, t1], shins: [s0, s1] }
 }
 
 struct UpperParts {
@@ -430,29 +372,13 @@ fn upper_parts() -> UpperParts {
     let mut arm = Mesh::default();
     let [sx, sy, sz] = SHOULDER;
     arm.cylinder(1, sy - 2.0, sy + 2.0, [sz, sx], 3.5, 10);
-    arm.cuboid(
-        [sx, sy - 2.0, sz - 3.0],
-        [sx + 10.0, sy + 2.0, sz + 1.0],
-        32.0,
-    );
-    arm.cuboid(
-        [sx + 9.0, sy - 2.5, sz - 6.0],
-        [sx + 14.0, sy + 2.5, sz - 1.0],
-        32.0,
-    );
+    arm.cuboid([sx, sy - 2.0, sz - 3.0], [sx + 10.0, sy + 2.0, sz + 1.0], 32.0);
+    arm.cuboid([sx + 9.0, sy - 2.5, sz - 6.0], [sx + 14.0, sy + 2.5, sz - 1.0], 32.0);
     let mut tool = Mesh::default();
     let [tx, ty, tz] = TOOL_SHOULDER;
     tool.cylinder(1, ty - 2.0, ty + 2.0, [tz, tx], 3.0, 10);
-    tool.cuboid(
-        [tx - 1.0, ty - 1.5, tz - 11.0],
-        [tx + 2.0, ty + 1.5, tz],
-        32.0,
-    );
-    tool.cuboid(
-        [tx - 2.0, ty - 2.0, tz - 14.0],
-        [tx + 4.0, ty + 2.0, tz - 11.0],
-        32.0,
-    );
+    tool.cuboid([tx - 1.0, ty - 1.5, tz - 11.0], [tx + 2.0, ty + 1.5, tz], 32.0);
+    tool.cuboid([tx - 2.0, ty - 2.0, tz - 14.0], [tx + 4.0, ty + 2.0, tz - 11.0], 32.0);
     UpperParts { hull, arm, tool }
 }
 
@@ -465,11 +391,7 @@ fn merged(parts: &[&Mesh]) -> Mesh {
 }
 
 fn frames_of(parts: &[&Mesh], xfs: &[Xf]) -> Vec<Vertex> {
-    parts
-        .iter()
-        .zip(xfs)
-        .flat_map(|(p, x)| transformed(p, x))
-        .collect()
+    parts.iter().zip(xfs).flat_map(|(p, x)| transformed(p, x)).collect()
 }
 
 /// Every frame's name in a model: the deaths' (with their dead poses) and
@@ -487,21 +409,9 @@ fn all_frames(rest: &[Anim]) -> Vec<(&'static str, usize, usize)> {
 /// `lower.md3`.
 pub fn lower() -> Model {
     let p = leg_parts();
-    let parts = [
-        &p.pelvis,
-        &p.thighs[0],
-        &p.shins[0],
-        &p.thighs[1],
-        &p.shins[1],
-    ];
+    let parts = [&p.pelvis, &p.thighs[0], &p.shins[0], &p.thighs[1], &p.shins[1]];
     let mesh = merged(&parts);
-    let mut surface = Surface {
-        name: "l_legs".into(),
-        shader: String::new(),
-        triangles: mesh.triangles,
-        st: mesh.st,
-        frames: vec![],
-    };
+    let mut surface = Surface { name: "l_legs".into(), shader: String::new(), triangles: mesh.triangles, st: mesh.st, frames: vec![] };
     let mut tags = Vec::new();
     for (name, f, n) in all_frames(&LEGS) {
         let pose = leg_pose(name, f, n);
@@ -520,13 +430,7 @@ pub fn lower() -> Model {
         surface.frames.push(frames_of(&parts, &xfs));
         tags.push(vec![body.tag([0.0, 0.0, 1.0])]);
     }
-    Model {
-        name: "lower".into(),
-        frames: surface.frames.len(),
-        tag_names: vec!["tag_torso".into()],
-        tags,
-        surfaces: vec![surface],
-    }
+    Model { name: "lower".into(), frames: surface.frames.len(), tag_names: vec!["tag_torso".into()], tags, surfaces: vec![surface] }
 }
 
 /// `upper.md3`.
@@ -534,27 +438,15 @@ pub fn upper() -> Model {
     let p = upper_parts();
     let parts = [&p.hull, &p.arm, &p.tool];
     let mesh = merged(&parts);
-    let mut surface = Surface {
-        name: "u_hull".into(),
-        shader: String::new(),
-        triangles: mesh.triangles,
-        st: mesh.st,
-        frames: vec![],
-    };
+    let mut surface = Surface { name: "u_hull".into(), shader: String::new(), triangles: mesh.triangles, st: mesh.st, frames: vec![] };
     let mut tags = Vec::new();
     for (name, f, n) in all_frames(&TORSO) {
         let pose = upper_pose(name, f, n);
         let hull = Xf::rot(1, pose.lean, [0.0, 0.0, 0.0]);
-        let arm = Xf::shift([pose.arm_push, 0.0, 0.0])
-            .then(&Xf::rot(1, pose.arm_pitch, SHOULDER))
-            .then(&hull);
+        let arm = Xf::shift([pose.arm_push, 0.0, 0.0]).then(&Xf::rot(1, pose.arm_pitch, SHOULDER)).then(&hull);
         let tool = Xf::rot(1, pose.tool, TOOL_SHOULDER).then(&hull);
         surface.frames.push(frames_of(&parts, &[hull, arm, tool]));
-        let hand = [
-            SHOULDER[0] + HAND[0],
-            SHOULDER[1] + HAND[1],
-            SHOULDER[2] + HAND[2],
-        ];
+        let hand = [SHOULDER[0] + HAND[0], SHOULDER[1] + HAND[1], SHOULDER[2] + HAND[2]];
         let head = Xf::rot(2, pose.turret, [0.0, 0.0, 17.0]).then(&hull);
         tags.push(vec![head.tag([0.0, 0.0, 17.0]), arm.tag(hand)]);
     }
@@ -580,14 +472,7 @@ pub fn head() -> Model {
     glass.sphere([7.0, 0.0, 3.5], 2.2, 6, 10);
     let mut lens_all = lens;
     lens_all.append(&glass);
-    crate::md3::static_model(
-        "head",
-        vec![
-            turret.surface("h_turret", ""),
-            lens_all.surface("h_lens", ""),
-        ],
-        &[],
-    )
+    crate::md3::static_model("head", vec![turret.surface("h_turret", ""), lens_all.surface("h_lens", "")], &[])
 }
 
 // ---- skins and textures -----------------------------------------------
@@ -611,11 +496,7 @@ pub fn body_texture(paint: [f32; 3]) -> Rgba {
         // a hazard stripe band near the top of the sheet
         if (0.92..0.97).contains(&v) {
             let stripe = ((u * 16.0 + v * 16.0).fract() < 0.5) as i32 as f32;
-            c = [
-                0.9 * stripe + 0.08,
-                0.7 * stripe + 0.07,
-                0.1 * stripe + 0.06,
-            ];
+            c = [0.9 * stripe + 0.08, 0.7 * stripe + 0.07, 0.1 * stripe + 0.06];
         }
         [c[0], c[1], c[2], 1.0]
     })
@@ -646,10 +527,7 @@ pub fn lens_shaders() -> String {
 
 /// A skin's icon: the drone's lens in its paint, as on a status board.
 pub fn icon(skin: &str) -> Rgba {
-    let paint = SKINS
-        .iter()
-        .find(|(s, _)| *s == skin)
-        .map_or([0.5; 3], |(_, p)| *p);
+    let paint = SKINS.iter().find(|(s, _)| *s == skin).map_or([0.5; 3], |(_, p)| *p);
     let lens = lens_colour(skin);
     Rgba::from_fn(64, 64, |u, v| {
         let (x, y) = (u - 0.5, v - 0.55);
@@ -681,12 +559,7 @@ mod tests {
         let rows: Vec<Vec<i32>> = cfg
             .lines()
             .filter(|l| l.chars().next().is_some_and(|c| c.is_ascii_digit()))
-            .map(|l| {
-                l.split_whitespace()
-                    .take(4)
-                    .map(|n| n.parse().unwrap())
-                    .collect()
-            })
+            .map(|l| l.split_whitespace().take(4).map(|n| n.parse().unwrap()).collect())
             .collect();
         // BOTH_DEATH1 .. LEGS_TURN
         assert_eq!(rows.len(), 25);
@@ -715,12 +588,8 @@ mod tests {
     fn standing_feet_touch_the_ground() {
         let m = lower();
         // the first idle frame: after the deaths and the leg anims before idle
-        let idle = DEATHS.iter().map(|a| a.frames).sum::<usize>()
-            + LEGS[..9].iter().map(|a| a.frames).sum::<usize>();
-        let lowest = m.surfaces[0].frames[idle]
-            .iter()
-            .map(|v| v.pos[2])
-            .fold(f32::MAX, f32::min);
+        let idle = DEATHS.iter().map(|a| a.frames).sum::<usize>() + LEGS[..9].iter().map(|a| a.frames).sum::<usize>();
+        let lowest = m.surfaces[0].frames[idle].iter().map(|v| v.pos[2]).fold(f32::MAX, f32::min);
         assert!((lowest + 24.0).abs() < 1.0, "{lowest}");
     }
 

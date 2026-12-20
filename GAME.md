@@ -107,7 +107,11 @@ Each step is a small commit; `cargo test` and clippy after each.
    menu, connect screen).
 4. Weapons and items: the Ferrovane profile in bg, game and cgame;
    weapon models and effects.
-5. Opponents: drone models with animation, bot data files, AAS.
+5. Opponents: drone models with animation, bot data files, AAS (done:
+   `fv-content::bots` writes the weapon and item configs, the four
+   drones' characters, weights and chat lines, and `scripts/bots.txt`;
+   `fvdata` runs our bspc on the arena; a test loads every file through
+   the botlib).
 6. Sound and music, synthesized.
 7. The arena level (done: the Pour Hall, above).
 8. Packaging (`.app`, icon), the trademark check, screenshots and FPS.

@@ -621,8 +621,11 @@ name = "fv-content"
 version = "0.1.0"
 dependencies = [
  "q3-bg",
+ "q3-botlib",
  "q3-content",
+ "q3-game",
  "q3-map",
+ "q3-shared",
 ]
 
 [[package]]

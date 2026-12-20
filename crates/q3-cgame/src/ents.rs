@@ -151,12 +151,17 @@ impl Cg {
 
     /// `CG_EntityEffects`.
     /// ioq3 fix: normalize the packed RGB light channels before submission.
+    /// Our fix: a loop sound whose file is missing (handle 0, as ioq3's
+    /// `S_RegisterSound` gives for a default sound) is not played; C and
+    /// ioq3 drop the game with "has length 0" (a player in lava with no
+    /// `fry.wav`, in a game without the retail data).
     fn entity_effects(&mut self, imp: &mut dyn CgameImport, cent: usize) -> Q3Result<()> {
         self.set_entity_sound_position(imp, cent)?;
         let c = &self.cg_entities[cent];
         let s = &c.current_state;
         if s.loop_sound != 0
             && let Some(&sound) = self.cgs.game_sounds.get(s.loop_sound as usize)
+            && sound != 0
         {
             if s.e_type == q3_bg::ET_SPEAKER {
                 imp.s_add_real_looping_sound(s.number, c.lerp_origin, Vec3::ZERO, sound)?;

@@ -506,6 +506,8 @@ impl Cg {
 }
 
 impl Cg {
+    /// `CG_Obituary`. Under the Ferrovane profile, its own lines for its
+    /// weapons, the slag and falls.
     fn obituary(&mut self, imp: &mut dyn CgameImport, s: &q3_shared::state::EntityState) {
         use q3_bg::*;
         let Some(ci) = self.cgs.clientinfo.get(s.other_entity_num as usize) else {
@@ -524,7 +526,9 @@ impl Cg {
                 GENDER_NEUTER => ("its", "itself"),
                 _ => ("his", "himself"),
             };
+            let fv = matches!(q3_bg::profile::get(), q3_bg::profile::Profile::Ferrovane);
             let msg = match cause {
+                MOD_GRENADE_SPLASH if fv => format!("stepped in {possessive} own slag"),
                 MOD_GRENADE_SPLASH => format!("tripped on {possessive} own grenade"),
                 MOD_ROCKET_SPLASH => format!("blew {reflexive} up"),
                 MOD_PLASMA_SPLASH => format!("melted {reflexive}"),
@@ -534,7 +538,10 @@ impl Cg {
             imp.print(&format!("{victim} {msg}.\n"));
             return;
         }
+        let fv = matches!(q3_bg::profile::get(), q3_bg::profile::Profile::Ferrovane);
         let single = match cause {
+            MOD_LAVA if fv => "fell into the slag",
+            MOD_FALLING if fv => "broke its legs",
             MOD_SUICIDE => "suicides",
             MOD_FALLING => "cratered",
             MOD_CRUSH => "was squished",
@@ -568,7 +575,16 @@ impl Cg {
         if s.other_entity_num == ps.client_num {
             self.cg.killer_name = killer.clone();
         }
+        // Ferrovane's weapons (GAME.md) share these means of death
         let (verb, object) = match cause {
+            MOD_GAUNTLET if fv => ("was riveted by", ""),
+            MOD_MACHINEGUN if fv => ("was perforated by", "'s carbine"),
+            MOD_SHOTGUN if fv => ("caught", "'s scatter"),
+            MOD_GRENADE if fv => ("was cast in", "'s slag"),
+            MOD_GRENADE_SPLASH if fv => ("was spattered by", "'s slag"),
+            MOD_RAILGUN if fv => ("was skewered by", "'s lance"),
+            MOD_LIGHTNING if fv => ("was welded by", ""),
+            MOD_TELEFRAG if fv => ("was overwritten by", ""),
             MOD_GRAPPLE => ("was caught by", ""),
             MOD_GAUNTLET => ("was pummeled by", ""),
             MOD_MACHINEGUN => ("was machinegunned by", ""),

@@ -12,6 +12,9 @@ q3-map.workspace = true
 
 [dev-dependencies]
 q3-bg.workspace = true
+q3-botlib.workspace = true
+q3-game.workspace = true
+q3-shared.workspace = true
 
 [[bin]]
 name = "fvdata"

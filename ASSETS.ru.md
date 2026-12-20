@@ -56,6 +56,10 @@
 | `env/fv/sky_*.tga` | `arena::sky_images`: бледная холодная облачность | оригинал, GPL-2.0-or-later |
 | `scripts/fv_arena.shader` | `arena::shader_text`: небо, шлак, лампа, триггер прыжковых площадок | оригинал, GPL-2.0-or-later |
 | `maps/fv_pour_hall.bsp` | `arena::map_text` (Pour Hall), скомпилирована Rust-q3map (BSP, vis, light) | оригинал, GPL-2.0-or-later |
+| `maps/fv_pour_hall.aas` | навигация ботов, собранная из `.bsp` Rust-bspc | оригинал, GPL-2.0-or-later |
+| `botfiles/*`, `scripts/bots.txt` | `bots`: конфиги оружия и предметов, `fv_bot.h`, характеры дронов, веса оружия и предметов и реплики, написанные для этой игры | оригинал, GPL-2.0-or-later |
+| `gfx/2d/numbers/*_32b.tga`, `gfx/2d/crosshaira..j.tga` | `hud`: цифры HUD матричными глифами, десять прицелов | оригинал, GPL-2.0-or-later |
+| `gfx/fv/mark_*.tga`, `smoke.tga`, `tracer.tga`, `sparks.tga`, `droplet.tga`, `view_oil.tga`, `bubble.tga`, `balloon.tga`, `scripts/fv_effects.shader` | `effects`: следы на стенах, тени, масло, дым, трассер, искры попаданий, облачко чата | оригинал, GPL-2.0-or-later |
 
 ## Через какие инструменты проходит контент
 
