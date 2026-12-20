@@ -13,8 +13,8 @@
 //! |---|---|---|
 //! | 0 | retail | ~790 |
 //! | 1 | + full-size textures, trilinear filtering, anisotropy, tonemap, FXAA, sharpening, per-pixel dlights, bumps, specular | ~750 |
-//! | 2 (default) | + TAA in place of FXAA, bloom, SSAO, sun shadows, rounder curves and models | ~220 |
-//! | 3 | + 4x multisampling and FXAA on top of TAA, SSR, volumetric light | ~150 |
+//! | 2 | + TAA in place of FXAA, bloom, SSAO, sun shadows, rounder curves and models | ~220 |
+//! | 3 (default) | + 4x multisampling and FXAA on top of TAA, SSR, volumetric light | ~150 |
 //!
 //! The levels name cvars of both renderers; GL ignores the wgpu-only ones
 //! and needs `r_fbo 1` for tonemap, bloom and SSAO. Latched cvars
@@ -67,7 +67,7 @@ const LEVELS: &[(&str, [&str; 4])] = &[
 ];
 
 /// The default level.
-pub const DEFAULT: &str = "2";
+pub const DEFAULT: &str = "3";
 
 /// The level `r_quality` asks for, clamped to 0..=3.
 fn level(cvars: &mut Cvars) -> usize {
@@ -120,7 +120,7 @@ mod tests {
     fn applies_once_and_keeps_later_changes() {
         let mut cv = Cvars::new();
         apply(&mut cv);
-        assert_eq!(cv.find("r_taa").unwrap().string().as_str(), value("r_taa", 2));
+        assert_eq!(cv.find("r_ssr").unwrap().string().as_str(), value("r_ssr", 3));
         cv.set("r_ssao", "0");
         apply(&mut cv);
         assert_eq!(cv.find("r_ssao").unwrap().string().as_str(), "0");

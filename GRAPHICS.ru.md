@@ -133,8 +133,8 @@ SDR-экране `r_hdr` ничего не меняет.
 |---|---|---|
 | `0` | ничего: картинка retail | ~790 |
 | `1` | текстуры в полном размере (`r_picmip 0`; оригинальное значение 1 уменьшает их вдвое) и трилинейная фильтрация (`r_textureMode GL_LINEAR_MIPMAP_LINEAR`: без полос там, где меняется мип-уровень), анизотропия 16x, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, [современное освещение](#современное-освещение-wgpu) (попиксельный динамический свет, рельеф, блики) | ~750 |
-| `2` (по умолчанию) | уровень 1, но `r_taa` вместо FXAA, `r_sharpen 0.4`, плюс `r_bloom`, `r_ssao`, `r_sunShadows` (и `cg_shadows 0`), `r_dlightShadows`, [более круглые изгибы и модели](#более-круглые-изгибы-и-модели) (`r_subdivisions 2`, `r_lodbias -2`, `r_smoothModels`) | ~220 |
-| `3` | уровень 2 плюс `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5`, `r_ssr`, `r_volumetric` и `r_subdivisions 1` | ~150 |
+| `2` | уровень 1, но `r_taa` вместо FXAA, `r_sharpen 0.4`, плюс `r_bloom`, `r_ssao`, `r_sunShadows` (и `cg_shadows 0`), `r_dlightShadows`, [более круглые изгибы и модели](#более-круглые-изгибы-и-модели) (`r_subdivisions 2`, `r_lodbias -2`, `r_smoothModels`) | ~220 |
+| `3` (по умолчанию) | уровень 2 плюс `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5`, `r_ssr`, `r_volumetric` и `r_subdivisions 1` | ~150 |
 
 Уровень применяется один раз, когда меняется `r_quality`; последний
 применённый уровень хранится в `r_qualityApplied` вместе с версией
