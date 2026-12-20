@@ -64,6 +64,7 @@
 pub mod backend;
 pub mod cvars;
 pub mod glimp;
+pub mod lightmap_upsample;
 pub mod qfiles;
 pub mod qgl;
 pub mod quality;

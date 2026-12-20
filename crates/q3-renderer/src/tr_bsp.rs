@@ -23,6 +23,7 @@ use q3_shared::strings::{eq_nocase, skip_path, strip_extension};
 use q3_shared::surfaceflags::SURF_NODRAW;
 use q3_shared::{com_dprintf, com_printf};
 
+use crate::lightmap_upsample;
 use crate::qfiles::*;
 use crate::tr_curve::{r_grid_insert_column, r_grid_insert_row, r_subdivide_patch_to_grid};
 use crate::{
@@ -64,6 +65,9 @@ pub struct BspLoadParams {
     pub subdivisions: f32,
     /// `tr.identityLight`.
     pub identity_light: f32,
+    /// Our extension: the lightmap pages are made this many times larger,
+    /// smoothed ([`crate::Backend::lightmap_scale`]); 1 is retail.
+    pub lightmap_scale: usize,
 }
 
 impl Default for BspLoadParams {
@@ -78,6 +82,7 @@ impl Default for BspLoadParams {
             lightmap_mode: 0,
             subdivisions: 4.0,
             identity_light: 0.5,
+            lightmap_scale: 1,
         }
     }
 }
@@ -103,7 +108,9 @@ pub trait WorldLoadEnv {
     fn begin_lightmaps(&mut self) -> Q3Result<()>;
     /// `tr.lightmaps[index] = R_CreateImage("*lightmap<index>", rgba, 128,
     /// 128, qfalse, qfalse, GL_CLAMP)`; called with `index` 0, 1, 2, ...
-    fn create_lightmap(&mut self, index: usize, rgba: &[u8]) -> Q3Result<ImageIndex>;
+    /// `size` is 128, or more for smoothed pages
+    /// ([`crate::lightmap_upsample`]).
+    fn create_lightmap(&mut self, index: usize, rgba: &[u8], size: usize) -> Q3Result<ImageIndex>;
     /// `R_RemapShader(old, new, "0")` for the worldspawn `remapshader`
     /// keys.
     fn remap_shader(&mut self, old: &str, new: &str) -> Q3Result<()>;
@@ -143,12 +150,12 @@ impl WorldLoadEnv for TrLoadEnv<'_> {
         Ok(())
     }
 
-    fn create_lightmap(&mut self, index: usize, rgba: &[u8]) -> Q3Result<ImageIndex> {
+    fn create_lightmap(&mut self, index: usize, rgba: &[u8], size: usize) -> Q3Result<ImageIndex> {
         let image = self.tr.r_create_image(
             &format!("*lightmap{index}"),
             rgba,
-            LIGHTMAP_SIZE as i32,
-            LIGHTMAP_SIZE as i32,
+            size as i32,
+            size as i32,
             false,
             false,
             crate::qgl::GL_CLAMP,
@@ -292,6 +299,27 @@ fn dsurface_at(l: &[u8], i: usize) -> DSurface {
     }
 }
 
+/// Whether `ds` draws with its lightmap: planar faces and patches
+/// (triangle soups and flares are lit by vertex).
+fn lightmapped_type(ds: &DSurface) -> bool {
+    matches!(MapSurfaceType::from_i32(ds.surface_type), MapSurfaceType::Planar | MapSurfaceType::Patch)
+}
+
+/// The lightmap block of `ds`, if it has a sane one.
+fn lightmap_block(ds: &DSurface) -> Option<lightmap_upsample::Block> {
+    let n = |v: i32| usize::try_from(v).ok();
+    Some(lightmap_upsample::Block { x: n(ds.lightmap_x)?, y: n(ds.lightmap_y)?, w: n(ds.lightmap_width)?, h: n(ds.lightmap_height)? })
+}
+
+/// The lightmap blocks on page `page` of the surfaces lump `surfs`.
+fn lightmap_blocks(surfs: &[u8], page: usize) -> Vec<lightmap_upsample::Block> {
+    (0..surfs.len() / DSURFACE_SIZE)
+        .map(|i| dsurface_at(surfs, i))
+        .filter(|ds| ds.lightmap_num == page as i32 && lightmapped_type(ds))
+        .filter_map(|ds| lightmap_block(&ds))
+        .collect()
+}
+
 /// Checks `first..first + num` against a lump of `total` records.
 fn range(first: i32, num: i32, total: usize, what: &str) -> Q3Result<std::ops::Range<usize>> {
     if first < 0 || num < 0 || first as usize + num as usize > total {
@@ -322,8 +350,10 @@ struct Loader<'e> {
 }
 
 impl Loader<'_> {
-    /// `R_LoadLightmaps`.
-    fn load_lightmaps(&mut self, l: &[u8]) -> Q3Result<()> {
+    /// `R_LoadLightmaps`. Our extension: with `lightmap_scale` over 1 the
+    /// pages are enlarged and smoothed ([`crate::lightmap_upsample`])
+    /// within the blocks of the surfaces lump `surfs`.
+    fn load_lightmaps(&mut self, l: &[u8], surfs: &[u8]) -> Q3Result<()> {
         if l.is_empty() {
             return Ok(());
         }
@@ -375,7 +405,14 @@ impl Loader<'_> {
                 }
                 image[j * 4 + 3] = 255;
             }
-            self.env.create_lightmap(i, &image)?;
+            let scale = self.p.lightmap_scale.clamp(1, 8);
+            if scale > 1 {
+                let blocks = lightmap_blocks(surfs, i);
+                let big = lightmap_upsample::upsample(&image, &blocks, scale);
+                self.env.create_lightmap(i, &big, LIGHTMAP_SIZE * scale)?;
+            } else {
+                self.env.create_lightmap(i, &image, LIGHTMAP_SIZE)?;
+            }
         }
 
         if self.p.lightmap_mode == 2 {
@@ -1101,7 +1138,7 @@ pub fn r_load_world_data(
 
     // load into heap
     ld.load_shaders(lumps[LUMP_SHADERS])?;
-    ld.load_lightmaps(lumps[LUMP_LIGHTMAPS])?;
+    ld.load_lightmaps(lumps[LUMP_LIGHTMAPS], lumps[LUMP_SURFACES])?;
     ld.load_planes(lumps[LUMP_PLANES])?;
     ld.load_fogs(
         lumps[LUMP_FOGS],
@@ -1485,6 +1522,7 @@ impl TrRenderer {
             lightmap_mode: c.r_lightmap.integer(),
             subdivisions: c.r_subdivisions.value(),
             identity_light: self.tr.identity_light,
+            lightmap_scale: self.backend.as_ref().map_or(1, |b| b.lightmap_scale()),
         }
     }
 
@@ -1579,6 +1617,8 @@ pub(crate) mod tests {
     pub(crate) struct MockEnv {
         pub shaders: Vec<(String, i32)>,
         pub lightmaps: usize,
+        /// The side of each lightmap page created.
+        pub lightmap_sizes: Vec<usize>,
         pub models: Vec<usize>,
         pub remaps: Vec<(String, String)>,
     }
@@ -1605,10 +1645,11 @@ pub(crate) mod tests {
             self.lightmaps = 0;
             Ok(())
         }
-        fn create_lightmap(&mut self, index: usize, rgba: &[u8]) -> Q3Result<ImageIndex> {
+        fn create_lightmap(&mut self, index: usize, rgba: &[u8], size: usize) -> Q3Result<ImageIndex> {
             assert_eq!(index, self.lightmaps);
-            assert_eq!(rgba.len(), 128 * 128 * 4);
+            assert_eq!(rgba.len(), size * size * 4);
             self.lightmaps += 1;
+            self.lightmap_sizes.push(size);
             Ok(100 + index)
         }
         fn remap_shader(&mut self, old: &str, new: &str) -> Q3Result<()> {
@@ -1643,6 +1684,22 @@ pub(crate) mod tests {
         )
         .expect("load q3dm17");
         Some((w, env))
+    }
+
+    /// Smoothed lightmaps (`lightmap_scale`) on retail maps: every page
+    /// is made 4x larger.
+    #[test]
+    fn smoothed_lightmaps_of_retail_maps() {
+        let p = BspLoadParams { lightmap_scale: 4, ..BspLoadParams::default() };
+        for map in ["q3dm1", "q3dm7", "q3dm17", "q3tourney2"] {
+            let Some(buf) = retail_bsp(map) else {
+                continue;
+            };
+            let mut env = MockEnv::default();
+            r_load_world_data(&buf, &format!("maps/{map}.bsp"), &p, None, &mut env).expect(map);
+            assert!(env.lightmap_sizes.len() > 1);
+            assert!(env.lightmap_sizes.iter().all(|&s| s == 4 * LIGHTMAP_SIZE), "{map}");
+        }
     }
 
     #[test]

@@ -42,6 +42,13 @@ pub trait Backend {
     fn wants_material_maps(&self) -> bool {
         false
     }
+    /// Our extension: how many times larger the map loader makes the
+    /// lightmap pages, smoothing them with a cubic B-spline
+    /// ([`crate::lightmap_upsample`]). Read at each map load. 1 (retail)
+    /// by default.
+    fn lightmap_scale(&self) -> usize {
+        1
+    }
     /// `RE_UploadCinematic` / `RE_StretchRaw`: replaces the pixels of
     /// image `index` (a scratch image) with `width * height` RGBA, unmipped
     /// and clamped; the size may change.

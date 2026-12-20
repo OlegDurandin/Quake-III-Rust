@@ -23,6 +23,11 @@
 //! 6. GTAO ([`ao`]) in place of the hemisphere kernel of `r_ssao`
 //!    (`r_gtao`), and glossy reflections ([`gloss`]) for `r_ssr`
 //!    (`r_ssrGloss`).
+//!
+//! After the switch to `next` as Quake's renderer:
+//! - smooth lightmaps: the loader enlarges the lightmap pages 4 times
+//!   with a cubic B-spline (`q3_renderer::lightmap_upsample`,
+//!   `r_lightmapCubic`).
 
 pub mod ao;
 pub mod decals;
@@ -72,6 +77,7 @@ pub fn create(window: Box<dyn SurfaceWindow>) -> TrRenderer {
         decals: Rc::new(RefCell::new(Rc::new(Vec::new()))),
         world_name: None,
         cvars: None,
+        cubic_lightmaps: false,
     };
     TrRenderer::with_backend(Box::new(backend), Box::new(NextTessSink { base: WgpuTessSink::new(frame) }))
 }
@@ -100,6 +106,9 @@ pub struct NextBackend {
     world_name: Option<String>,
     /// The renderer's own cvars, registered by `init`.
     cvars: Option<NextCvars>,
+    /// `r_lightmapCubic` as latched at `init`: the lightmap pages are
+    /// enlarged and smoothed at map load.
+    cubic_lightmaps: bool,
 }
 
 /// The cvars of `cl_renderer next` (archived; read every frame).
@@ -136,6 +145,17 @@ fn pbr_enabled(com: &mut Common) -> bool {
 /// [`shadows`], 0 the wgpu renderer's 3x3 tent.
 fn soft_shadows_enabled(com: &mut Common) -> bool {
     com.cvars.get("r_softShadows", "1", flags::ARCHIVE | flags::LATCH).integer() != 0
+}
+
+/// How many times larger `r_lightmapCubic` makes the lightmaps: 4 leaves
+/// creases a quarter of a retail texel apart, too small to see.
+const LIGHTMAP_SCALE: usize = 4;
+
+/// `r_lightmapCubic` (archived, latched: the map is loaded again after
+/// `vid_restart`): 1 (default) lightmaps enlarged 4 times with a cubic
+/// B-spline at map load, 0 retail's.
+fn cubic_lightmaps_enabled(com: &mut Common) -> bool {
+    com.cvars.get("r_lightmapCubic", "1", flags::ARCHIVE | flags::LATCH).integer() != 0
 }
 
 /// The functions `next` puts into the wgpu renderer's lit and shadow
@@ -223,6 +243,7 @@ impl Backend for NextBackend {
             decals: com.cvars.get("r_decals", "1", flags::ARCHIVE),
         });
         self.read_cvars();
+        self.cubic_lightmaps = cubic_lightmaps_enabled(com);
         self.base.set_shader_patches(shader_patches(com));
         self.base.request_features(gi::FEATURES);
         let stages: Vec<Box<dyn ViewStage>> = vec![
@@ -234,11 +255,14 @@ impl Backend for NextBackend {
         self.base.set_view_stage(Some(Box::new(Stages(stages))));
         self.base.set_present_stage(Rc::new(ToneFactory { settings: self.tone.clone() }));
         self.base.init(tr, com)?;
-        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI, GPU particles, decals; the rest drawn by the wgpu back end)\n");
+        q3_shared::com_printf!("...renderer: next (tone mapping, PBR, soft shadows, TAA motion, volumetric fog, GTAO, glossy reflections, dynamic light GI, GPU particles, decals, cubic lightmaps; the rest drawn by the wgpu back end)\n");
         Ok(())
     }
     fn wants_material_maps(&self) -> bool {
         self.base.wants_material_maps()
+    }
+    fn lightmap_scale(&self) -> usize {
+        if self.cubic_lightmaps { LIGHTMAP_SCALE } else { 1 }
     }
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
         self.base.upload_image(index, image, plan);
