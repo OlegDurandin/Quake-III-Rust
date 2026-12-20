@@ -23,6 +23,7 @@ use q3_content::noise::{fbm, value};
 
 use crate::kit::glow;
 use crate::md3::{Mesh, Model, Tag, Xf, static_model};
+use crate::sdf::{Kind, Sculpt};
 
 /// Units of model per texture repeat.
 const TILE: f32 = 8.0;
@@ -44,6 +45,9 @@ const SOOT: &str = "soot";
 const PHOSPHATE: &str = "phosphate";
 const POLYMER: &str = "polymer";
 const SLOTS: &str = "slots";
+
+/// The most vertices a sculpted weapon body may have.
+const SCULPT_VERTS: usize = 19_000;
 
 /// How far a pistol grip rakes back (radians).
 const GRIP_RAKE: f32 = 0.33;
@@ -83,18 +87,6 @@ impl Gun {
         self.parts.entry(shader_name.to_owned()).or_default().append(&m);
     }
 
-    /// A bevelled block in `paint` (a material name), its edges bare.
-    fn block(&mut self, paint: &str, lo: [f32; 3], hi: [f32; 3], bevel: f32) {
-        self.block_at(paint, lo, hi, bevel, &Xf::ID);
-    }
-
-    fn block_at(&mut self, paint: &str, lo: [f32; 3], hi: [f32; 3], bevel: f32, xf: &Xf) {
-        let (mut faces, mut edges) = (Mesh::default(), Mesh::default());
-        faces.bevel_box(&mut edges, lo, hi, bevel, TILE);
-        self.put(&shader(paint), faces, xf);
-        self.put(&shader(EDGE), edges, xf);
-    }
-
     /// A turned part (profile about x) in material `mat`, placed by `xf`.
     fn turned(&mut self, mat: &str, profile: &[[f32; 2]], sides: usize, xf: &Xf) {
         let mut m = Mesh::default();
@@ -122,20 +114,6 @@ impl Gun {
         self.put(&shader(mat), m, &Xf::ID);
     }
 
-    /// A polymer pistol grip under the receiver at `x`, its top at `top`,
-    /// raked back 19°, with a finger swell, a base plate, a trigger blade
-    /// and a flat trigger guard in front of it.
-    fn pistol_grip(&mut self, x: f32, top: f32) {
-        let rake = Xf::turn(1, GRIP_RAKE).then(&Xf::at([x, 0.0, top]));
-        self.block_at(POLYMER, [-1.25, -0.72, -5.4], [1.1, 0.72, 0.1], 0.4, &rake);
-        self.block_at(POLYMER, [0.95, -0.62, -2.4], [1.42, 0.62, -1.3], 0.2, &rake);
-        self.block_at(PHOSPHATE, [-1.35, -0.78, -5.65], [1.2, 0.78, -5.25], 0.1, &rake);
-        let blade = Xf::turn(1, -0.25).then(&Xf::at([x + 2.0, 0.0, top - 0.1]));
-        self.block_at(EDGE, [-0.14, -0.14, -1.3], [0.14, 0.14, 0.0], 0.05, &blade);
-        self.block(PHOSPHATE, [x + 0.9, -0.24, top - 2.0], [x + 3.7, 0.24, top - 1.76], 0.06);
-        self.block(PHOSPHATE, [x + 3.45, -0.24, top - 2.0], [x + 3.7, 0.24, top + 0.05], 0.06);
-    }
-
     /// Where the bottom of [`Gun::pistol_grip`] at (`x`, `top`) is: (x, z).
     fn grip_base(&self, x: f32, top: f32) -> (f32, f32) {
         let p = Xf::turn(1, GRIP_RAKE).point([-0.1, 0.0, -5.65]);
@@ -148,39 +126,21 @@ impl Gun {
         self.turned(EDGE, &[[0.0, 0.0], [0.0, 0.2], [0.05, 0.2], [0.1, 0.12], [0.11, 0.0]], 10, &Xf::axis(k).then(&Xf::at(at)));
     }
 
-    /// A low accessory rail along the top from `x0` to `x1`, its base at
-    /// `z`, `w` half wide: a base and shallow cross teeth every 0.6.
-    fn rail(&mut self, x0: f32, x1: f32, z: f32, w: f32) {
-        self.block(PHOSPHATE, [x0, -w, z - 0.05], [x1, w, z + 0.14], 0.04);
-        let mut x = x0 + 0.2;
-        while x + 0.3 <= x1 {
-            self.block(PHOSPHATE, [x, -w - 0.04, z + 0.12], [x + 0.3, w + 0.04, z + 0.24], 0.03);
-            x += 0.6;
-        }
-    }
-
-    /// A slab of material `mat`: the convex outline `pts` (x, z), in order,
-    /// `w` either side of the middle.
-    fn prism(&mut self, mat: &str, pts: &[[f32; 2]], w: f32) {
-        let mut m = Mesh::default();
-        let n = pts.len();
-        let c = pts.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / n as f32, a[1] + p[1] / n as f32]);
-        for (y, side) in [(w, 1.0f32), (-w, -1.0)] {
-            let face: Vec<[f32; 3]> = pts.iter().map(|p| [p[0], y, p[1]]).collect();
-            m.facet(&face, [0.0, side, 0.0], TILE);
-        }
-        for i in 0..n {
-            let (a, b) = (pts[i], pts[(i + 1) % n]);
-            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
-            let l = (dx * dx + dz * dz).sqrt().max(1e-6);
-            let mut nn = [dz / l, 0.0, -dx / l];
-            let mid = [(a[0] + b[0]) * 0.5 - c[0], (a[1] + b[1]) * 0.5 - c[1]];
-            if nn[0] * mid[0] + nn[2] * mid[1] < 0.0 {
-                nn = [-nn[0], 0.0, -nn[2]];
+    /// Meshes a sculpture into this gun, the grid as fine as the vertex
+    /// budget allows (MD3 holds 32 surfaces of under 1000 vertices).
+    fn sculpted(&mut self, s: &Sculpt) {
+        let mut h = 0.12;
+        loop {
+            let meshes = s.mesh(h, TILE, None);
+            let total: usize = meshes.values().map(|m| m.verts.len()).sum();
+            if total <= SCULPT_VERTS || h > 0.4 {
+                for (mat, m) in meshes {
+                    self.put(&shader(&mat), m, &Xf::ID);
+                }
+                return;
             }
-            m.facet(&[[a[0], -w, a[1]], [b[0], -w, b[1]], [b[0], w, b[1]], [a[0], w, a[1]]], nn, TILE);
+            h *= 1.1;
         }
-        self.put(&shader(mat), m, &Xf::ID);
     }
 
     fn model(self, name: &str, tags: &[(&str, Tag)]) -> Model {
@@ -216,6 +176,13 @@ fn smooth(p: &[[f32; 3]], steps: usize) -> Vec<[f32; 3]> {
 
 // ---- profiles (x along the axis, r the radius) ---------------------------
 
+/// A rounded ring standing round a surface of radius `r` at `x`, `w`
+/// wide and `d` proud.
+fn ring(x: f32, w: f32, r: f32, d: f32) -> Vec<[f32; 2]> {
+    let c = (w * 0.3).min(d * 0.8);
+    vec![[x - w * 0.5, r - 0.05], [x - w * 0.5, r + d - c], [x - w * 0.5 + c, r + d], [x + w * 0.5 - c, r + d], [x + w * 0.5, r + d - c], [x + w * 0.5, r - 0.05]]
+}
+
 /// A closed rod.
 fn rod(x0: f32, x1: f32, r: f32) -> Vec<[f32; 2]> {
     vec![[x0, 0.0], [x0, r], [x1, r], [x1, 0.0]]
@@ -224,21 +191,6 @@ fn rod(x0: f32, x1: f32, r: f32) -> Vec<[f32; 2]> {
 /// A rod with chamfered ends.
 fn bar(x0: f32, x1: f32, r: f32, c: f32) -> Vec<[f32; 2]> {
     vec![[x0, 0.0], [x0, r - c], [x0 + c, r], [x1 - c, r], [x1, r - c], [x1, 0.0]]
-}
-
-/// A band standing proud of a surface of radius `r` by `d`.
-fn band(x0: f32, x1: f32, r: f32, d: f32) -> Vec<[f32; 2]> {
-    vec![[x0, r - 0.05], [x0, r + d], [x1, r + d], [x1, r - 0.05]]
-}
-
-/// A capsule: a tank with domed ends (half-ellipses `0.6 r` deep).
-fn capsule(x0: f32, x1: f32, r: f32) -> Vec<[f32; 2]> {
-    let n = 6;
-    let e = 0.6 * r;
-    let dome = |i: usize| PI * 0.5 * i as f32 / n as f32;
-    let mut out: Vec<[f32; 2]> = (0..=n).map(|i| [x0 + e * (1.0 - dome(i).cos()), r * dome(i).sin()]).collect();
-    out.extend((0..=n).rev().map(|i| [x1 - e * (1.0 - dome(i).cos()), r * dome(i).sin()]));
-    out
 }
 
 // ---- the weapons --------------------------------------------------------
@@ -320,38 +272,59 @@ pub fn weapons() -> Vec<Weapon> {
     vec![rivet_punch(), pulse_carbine(), scatter_coil(), slag_lobber(), arc_welder(), coil_lance()]
 }
 
-/// Rivet Punch: a pneumatic breaching driver. A squared motor housing with
-/// painted side covers and cooling fins, a steel cylinder, the driver rod
-/// and its striker head inside a bolted guard cage, an air fitting under
-/// the grip and its braided hose running back.
+/// A pistol grip sculpted under the receiver at `x`, its top at `top`:
+/// raked back, with finger grooves, a base plate, a trigger and a guard.
+fn grip(s: &mut Sculpt, x: f32, top: f32) {
+    let rake = Xf::turn(1, GRIP_RAKE).then(&Xf::at([x, 0.0, top]));
+    s.add(POLYMER, Kind::RoundBox { h: [1.15, 0.7, 2.75], r: 0.55 }, &Xf::at([-0.1, 0.0, -2.6]).then(&rake), 0.5);
+    for k in 0..3 {
+        s.cut(Kind::Capsule { a: [0.0, -1.0, 0.0], b: [0.0, 1.0, 0.0], r: 0.2 }, &Xf::at([1.22, 0.0, -1.7 - 1.05 * k as f32]).then(&rake), 0.15);
+    }
+    s.add(PHOSPHATE, Kind::RoundBox { h: [1.3, 0.8, 0.22], r: 0.15 }, &Xf::at([-0.05, 0.0, -5.45]).then(&rake), 0.12);
+    s.add(PHOSPHATE, Kind::Capsule { a: [x + 0.9, 0.0, top - 2.0], b: [x + 3.5, 0.0, top - 2.0], r: 0.17 }, &Xf::ID, 0.12);
+    s.add(PHOSPHATE, Kind::Capsule { a: [x + 3.5, 0.0, top - 2.0], b: [x + 3.7, 0.0, top + 0.2], r: 0.17 }, &Xf::ID, 0.25);
+    s.add(EDGE, Kind::Capsule { a: [x + 2.0, 0.0, top - 0.1], b: [x + 2.3, 0.0, top - 1.3], r: 0.13 }, &Xf::ID, 0.06);
+}
+
+/// Rings cut round the x axis at `place` (grooves in a barrel or a body).
+fn grooves(s: &mut Sculpt, x0: f32, x1: f32, step: f32, big: f32, r: f32, place: &Xf) {
+    let mut x = x0;
+    while x <= x1 + 1e-3 {
+        s.cut(Kind::Torus { x, big, r }, place, 0.06);
+        x += step;
+    }
+}
+
+/// Rivet Punch: a pneumatic breaching driver. A cast motor body rounded
+/// at every corner, a domed rear cap, an intake on top with vents cut in
+/// it, painted flanks, a collar, a tapered cylinder, and the striker in a
+/// slotted sleeve; an air fitting under the grip and its braided hose.
 fn rivet_punch() -> Weapon {
     let mut g = Gun::default();
+    let mut s = Sculpt::default();
     let axis = Xf::at([0.0, 0.0, 1.3]);
-    g.block(PHOSPHATE, [-5.0, -1.05, -0.2], [5.2, 1.05, 2.8], 0.3);
-    for y in [1.0, -1.12] {
-        g.block("paint_ochre", [-4.2, y, 0.3], [3.6, y + 0.12, 2.3], 0.08);
+    s.add(GUNMETAL, Kind::RoundBox { h: [4.6, 1.25, 1.45], r: 0.95 }, &Xf::at([0.0, 0.0, 1.3]), 0.0);
+    s.add(PHOSPHATE, Kind::Ellipsoid { r: [1.5, 1.15, 1.35] }, &Xf::at([-4.5, 0.0, 1.3]), 0.6);
+    s.add(PHOSPHATE, Kind::Capsule { a: [-3.0, 0.0, 2.85], b: [1.6, 0.0, 2.85], r: 0.55 }, &Xf::ID, 0.55);
+    for k in 0..7 {
+        s.cut(Kind::RoundBox { h: [0.09, 0.8, 0.3], r: 0.05 }, &Xf::at([-2.7 + 0.65 * k as f32, 0.0, 3.35]), 0.04);
     }
-    for k in 0..12 {
-        let x = -3.6 + 0.6 * k as f32;
-        g.block(GUNMETAL, [x, -0.75, 2.74], [x + 0.14, 0.75, 2.98], 0.03);
-    }
-    g.turned(GUNMETAL, &bar(-5.9, -4.9, 0.95, 0.12), 20, &axis);
-    g.turned(SOOT, &[[-5.95, 0.0], [-5.95, 0.45], [-5.85, 0.45], [-5.85, 0.0]], 16, &axis);
-    // the cylinder, the driver rod and the striker head
-    g.turned(GUNMETAL, &bar(5.1, 8.6, 0.85, 0.1), 24, &axis);
-    g.turned(PHOSPHATE, &band(5.4, 5.9, 0.85, 0.1), 24, &axis);
-    g.turned(PHOSPHATE, &band(7.6, 8.0, 0.85, 0.1), 24, &axis);
-    g.turned(EDGE, &rod(8.5, 10.4, 0.36), 16, &axis);
-    g.turned(EDGE, &[[10.2, 0.0], [10.2, 0.55], [10.9, 0.55], [11.1, 0.4], [11.1, 0.0]], 20, &axis);
-    // the guard sleeve round the driver, open at the front
-    g.turned(PHOSPHATE, &[[8.4, 0.0], [8.4, 0.92], [10.6, 0.92], [10.9, 0.8], [10.9, 0.68], [9.0, 0.68], [9.0, 0.0]], 24, &axis);
-    g.turned(SOOT, &band(9.2, 9.5, 0.92, 0.06), 24, &axis);
-    for p in [[-3.6, 1.12, 0.7], [2.9, 1.12, 0.7], [-3.6, 1.12, 1.9], [2.9, 1.12, 1.9]] {
+    s.paint("paint_ochre", Kind::RoundBox { h: [3.4, 2.0, 0.62], r: 0.0 }, &Xf::at([-0.3, 0.0, 1.2]));
+    s.add(PHOSPHATE, Kind::Cyl { x0: 4.2, x1: 5.6, r: 1.2, e: 0.25 }, &axis, 0.35);
+    s.add(GUNMETAL, Kind::Cone { x0: 5.4, x1: 8.6, r0: 0.98, r1: 0.78 }, &axis, 0.3);
+    s.add(PHOSPHATE, Kind::Cyl { x0: 8.3, x1: 10.9, r: 0.98, e: 0.2 }, &axis, 0.25);
+    s.cut(Kind::Cyl { x0: 9.1, x1: 11.5, r: 0.68, e: 0.0 }, &axis, 0.08);
+    s.cut(Kind::RoundBox { h: [0.8, 1.3, 0.16], r: 0.1 }, &Xf::at([9.9, 0.0, 1.3]), 0.06);
+    s.add(EDGE, Kind::Cyl { x0: 8.8, x1: 10.4, r: 0.36, e: 0.05 }, &axis, 0.1);
+    s.add(EDGE, Kind::Cyl { x0: 10.2, x1: 11.05, r: 0.56, e: 0.16 }, &axis, 0.12);
+    grip(&mut s, -1.5, 0.2);
+    g.sculpted(&s);
+    for p in [[-3.2, 1.25, 1.9], [2.6, 1.25, 1.9], [-3.2, 1.25, 0.7], [2.6, 1.25, 0.7]] {
         g.screw(p, 1);
     }
-    g.glow_block("amber", [-5.05, -0.5, 2.3], [-4.98, -0.2, 2.45]);
-    g.pistol_grip(-1.5, -0.2);
-    let (fx, fz) = g.grip_base(-1.5, -0.2);
+    g.turned(EDGE, &ring(4.9, 0.22, 1.2, 0.1), 32, &axis);
+    g.glow_block("amber", [-5.98, -0.35, 1.8], [-5.9, 0.35, 1.95]);
+    let (fx, fz) = g.grip_base(-1.5, 0.2);
     g.turned(BRASS, &[[-1.0, 0.0], [-1.0, 0.32], [-0.3, 0.32], [-0.2, 0.38], [0.0, 0.38], [0.0, 0.0]], 12, &Xf::axis(2).then(&Xf::at([fx, 0.0, fz])));
     g.cable(CABLE, &[[fx, 0.0, fz - 1.0], [fx - 0.5, 0.2, fz - 3.0], [fx - 2.0, 0.6, fz - 6.0], [fx - 4.0, 1.0, fz - 9.0]], 0.34);
     let muzzle = [11.1, 0.0, 1.3];
@@ -365,89 +338,67 @@ fn rivet_punch() -> Weapon {
     }
 }
 
-/// Pulse Carbine: a compact carbine. A phosphated upper with a low rail
-/// and a closed reflex sight, a painted lower, a power cell raked forward
-/// in its well, a squared handguard with slotted side panels, a finned
-/// cooling sleeve on the barrel that spins while it fires, a ported
-/// muzzle brake with the glow deep in its bore, a stock on a buffer tube.
+/// Pulse Carbine: a compact carbine, cast and rounded. A receiver with a
+/// raised spine and a sighting tube built into it, a painted lower and
+/// magazine well, a power cell, a heavy fluted shroud, a finned cooling
+/// sleeve on the barrel that spins while it fires, a ported brake with
+/// the glow deep in its bore, a skeleton stock on a buffer tube.
 fn pulse_carbine() -> Weapon {
     let mut g = Gun::default();
+    let mut s = Sculpt::default();
     let bore = Xf::at([0.0, 0.0, 1.0]);
-    g.block(PHOSPHATE, [-6.0, -0.85, 0.1], [6.5, 0.85, 1.9], 0.12);
-    g.block("paint_slate", [-5.4, -0.8, -1.2], [3.9, 0.8, 0.15], 0.15);
-    g.block("paint_slate", [0.7, -0.86, -2.2], [3.7, 0.86, -1.0], 0.12);
+    s.add(GUNMETAL, Kind::RoundBox { h: [6.3, 0.9, 1.0], r: 0.45 }, &Xf::at([0.2, 0.0, 0.95]), 0.0);
+    s.add(PHOSPHATE, Kind::Capsule { a: [-5.2, 0.0, 1.95], b: [5.4, 0.0, 1.95], r: 0.52 }, &Xf::ID, 0.55);
+    // the sighting tube on the spine, a reticle in it
+    s.add(PHOSPHATE, Kind::RoundBox { h: [1.2, 0.48, 0.42], r: 0.3 }, &Xf::at([-0.2, 0.0, 2.75]), 0.35);
+    s.add("paint_slate", Kind::RoundBox { h: [3.0, 0.85, 0.9], r: 0.45 }, &Xf::at([-0.8, 0.0, -0.35]), 0.6);
+    s.add("paint_slate", Kind::RoundBox { h: [1.6, 0.88, 0.8], r: 0.3 }, &Xf::at([2.2, 0.0, -1.3]), 0.45);
     let cell = Xf::turn(1, -0.12).then(&Xf::at([2.2, 0.0, -2.1]));
-    g.block_at(POLYMER, [-1.2, -0.62, -4.2], [1.2, 0.62, 0.1], 0.2, &cell);
-    g.block_at(PHOSPHATE, [-1.3, -0.68, -4.5], [1.3, 0.68, -4.1], 0.08, &cell);
+    s.add(POLYMER, Kind::RoundBox { h: [1.15, 0.62, 2.1], r: 0.35 }, &Xf::at([0.0, 0.0, -2.05]).then(&cell), 0.2);
+    // the shroud: heavy, fluted along its sides, ringed
+    s.add(GUNMETAL, Kind::Cyl { x0: 6.0, x1: 14.9, r: 1.08, e: 0.3 }, &bore, 0.7);
+    for y in [-1.08, 1.08] {
+        s.cut(Kind::Capsule { a: [7.2, y, 1.0], b: [13.6, y, 1.0], r: 0.26 }, &Xf::ID, 0.1);
+    }
+    grooves(&mut s, 7.4, 13.4, 1.0, 1.08, 0.12, &bore);
+    s.add(PHOSPHATE, Kind::Cyl { x0: 14.5, x1: 15.15, r: 1.14, e: 0.18 }, &bore, 0.1);
+    s.add(GUNMETAL, Kind::Cyl { x0: 15.0, x1: 19.8, r: 0.3, e: 0.0 }, &bore, 0.0);
+    s.add(GUNMETAL, Kind::Cyl { x0: 19.4, x1: 21.8, r: 0.52, e: 0.14 }, &bore, 0.2);
+    s.cut(Kind::Cyl { x0: 20.6, x1: 22.5, r: 0.18, e: 0.0 }, &bore, 0.04);
+    for x in [20.0, 20.7] {
+        s.cut(Kind::RoundBox { h: [0.13, 0.9, 0.2], r: 0.06 }, &Xf::at([x, 0.0, 1.0]), 0.04);
+    }
+    // the stock: a buffer tube, a skeleton frame, a butt
+    s.add(PHOSPHATE, Kind::Cyl { x0: -12.6, x1: -5.8, r: 0.55, e: 0.1 }, &bore, 0.3);
+    s.add(POLYMER, Kind::Capsule { a: [-13.2, 0.0, 1.35], b: [-7.0, 0.0, 1.45], r: 0.48 }, &Xf::ID, 0.3);
+    s.add(POLYMER, Kind::Capsule { a: [-13.2, 0.0, -2.1], b: [-8.6, 0.0, -0.2], r: 0.48 }, &Xf::ID, 0.3);
+    s.add(POLYMER, Kind::RoundBox { h: [0.4, 0.75, 2.2], r: 0.35 }, &Xf::at([-13.5, 0.0, -0.35]), 0.45);
+    s.paint(GRIP, Kind::RoundBox { h: [0.6, 2.0, 3.0], r: 0.0 }, &Xf::at([-14.2, 0.0, -0.35]));
+    s.add(EDGE, Kind::Capsule { a: [-4.8, 0.85, 1.3], b: [-4.1, 1.15, 1.3], r: 0.17 }, &Xf::ID, 0.1);
+    grip(&mut s, -3.4, -1.2);
+    g.sculpted(&s);
+    for p in [[-5.2, 0.9, 0.45], [5.6, 0.9, 0.45], [-4.0, 0.86, -0.7], [1.0, 0.86, -0.7]] {
+        g.screw(p, 1);
+    }
+    g.glowing("cyan", &[[-1.42, 0.0], [-1.42, 0.05]], 8, &Xf::at([0.0, 0.0, 2.8]));
+    g.turned(GUNMETAL, &[[-1.41, 0.0], [-1.41, 0.26], [-1.38, 0.3], [-1.3, 0.3], [-1.3, 0.0]], 16, &Xf::at([0.0, 0.0, 2.8]));
     let mut lamp = Mesh::default();
     lamp.cuboid([-0.5, 0.6, -3.4], [-0.1, 0.65, -3.25], TILE);
     g.put(&glow("cyan"), lamp, &cell);
-    // the left side: the port cover, the charging handle, screws
-    g.block(GUNMETAL, [-1.6, 0.84, 0.55], [2.6, 0.92, 1.4], 0.04);
-    g.block(EDGE, [-5.0, 0.85, 1.1], [-4.1, 1.15, 1.45], 0.07);
-    for p in [[-5.2, 0.86, 0.45], [5.6, 0.86, 0.45], [-4.0, 0.81, -0.7], [3.0, 0.81, -0.7]] {
-        g.screw(p, 1);
-    }
-    g.rail(-5.8, 6.4, 1.9, 0.5);
-    // the handguard: squared, slotted side panels, a short rail on top
-    g.block(PHOSPHATE, [6.3, -0.95, -0.2], [15.0, 0.95, 1.95], 0.38);
-    for y in [0.92, -0.99] {
-        g.block(SLOTS, [7.2, y, 0.2], [14.2, y + 0.07, 1.45], 0.02);
-    }
-    g.rail(6.6, 9.4, 1.95, 0.5);
-    g.turned(GUNMETAL, &rod(15.0, 19.8, 0.3), 12, &bore);
-    // the muzzle brake: ports, and the glow a long way down its bore
-    g.turned(
-        GUNMETAL,
-        &[
-            [19.5, 0.0],
-            [19.5, 0.46],
-            [20.0, 0.46],
-            [20.0, 0.36],
-            [20.3, 0.36],
-            [20.3, 0.46],
-            [20.7, 0.46],
-            [20.7, 0.36],
-            [21.0, 0.36],
-            [21.0, 0.46],
-            [21.8, 0.46],
-            [21.8, 0.17],
-            [20.6, 0.17],
-            [20.6, 0.0],
-        ],
-        16,
-        &bore,
-    );
-    g.glowing("cyan", &[[20.65, 0.12], [20.65, 0.0]], 10, &bore);
-    // the stock on its buffer tube, a rubber pad
-    g.turned(PHOSPHATE, &bar(-12.6, -6.0, 0.55, 0.08), 16, &bore);
-    g.prism(POLYMER, &[[-9.0, 1.7], [-13.4, 1.7], [-13.4, -2.6], [-12.2, -2.6], [-9.0, -0.4]], 0.72);
-    g.block(GRIP, [-14.0, -0.78, -2.7], [-13.35, 0.78, 1.8], 0.2);
-    // the reflex sight: a mount, a closed hood, a faint reticle
-    g.block(GUNMETAL, [-1.2, -0.42, 2.15], [0.9, 0.42, 2.35], 0.05);
-    for y in [-0.46, 0.36] {
-        g.block(PHOSPHATE, [-1.0, y, 2.35], [0.8, y + 0.1, 3.05], 0.04);
-    }
-    g.block(PHOSPHATE, [-1.0, -0.46, 2.98], [0.8, 0.46, 3.15], 0.06);
-    g.block(EDGE, [-0.4, 0.46, 2.5], [0.0, 0.56, 2.8], 0.03);
-    g.glow_block("cyan", [0.6, -0.025, 2.7], [0.64, 0.025, 2.75]);
-    // a low folding front sight
-    g.block(PHOSPHATE, [13.6, -0.35, 2.35], [14.4, 0.35, 2.6], 0.05);
-    g.pistol_grip(-3.4, -1.2);
+    g.glowing("cyan", &[[20.65, 0.13], [20.65, 0.0]], 10, &bore);
     let tag_barrel = [15.0, 0.0, 1.0];
     // the cooling sleeve that spins: fins, end rings, three steel bars
     let mut b = Gun::default();
     b.turned(GUNMETAL, &rod(0.0, 4.5, 0.4), 16, &Xf::ID);
     for k in 0..9 {
         let x = 0.45 + 0.42 * k as f32;
-        b.turned(SOOT, &bar(x, x + 0.16, 0.6, 0.03), 16, &Xf::ID);
+        b.turned(SOOT, &[[x, 0.4], [x, 0.56], [x + 0.06, 0.62], [x + 0.12, 0.62], [x + 0.18, 0.56], [x + 0.18, 0.4]], 16, &Xf::ID);
     }
-    b.turned(PHOSPHATE, &bar(-0.05, 0.4, 0.66, 0.06), 16, &Xf::ID);
-    b.turned(PHOSPHATE, &bar(4.15, 4.55, 0.66, 0.06), 16, &Xf::ID);
+    b.turned(PHOSPHATE, &bar(-0.05, 0.4, 0.68, 0.12), 16, &Xf::ID);
+    b.turned(PHOSPHATE, &bar(4.15, 4.55, 0.68, 0.12), 16, &Xf::ID);
     for k in 0..3 {
-        let mut bar_m = Mesh::default();
-        bar_m.cuboid([0.4, -0.07, 0.56], [4.15, 0.07, 0.66], TILE);
-        b.put(&shader(EDGE), bar_m, &Xf::turn(0, k as f32 * TAU / 3.0));
+        let place = Xf::turn(0, k as f32 * TAU / 3.0);
+        b.turned(EDGE, &bar(0.4, 4.15, 0.08, 0.04), 8, &Xf::at([0.0, 0.0, 0.6]).then(&place));
     }
     let muzzle = [21.8, 0.0, 1.0];
     Weapon {
@@ -460,48 +411,56 @@ fn pulse_carbine() -> Weapon {
     }
 }
 
-/// Scatter Coil: a coil shotgun. A phosphated receiver with a side carrier
-/// of brass charge caps, a ribbed barrel under a slotted heat shield, a
-/// painted capacitor tube under it, a ridged forend, a finned choke and a
-/// steel muzzle with a faint glow deep in the bore, a polymer stock.
+/// Scatter Coil: a coil shotgun. A heavy rounded receiver with a side
+/// carrier of brass charge caps, a thick barrel cast together with the
+/// painted capacitor tube under it, a perforated heat shield, copper
+/// coil rings at the front, a heavy muzzle with a faint glow deep in the
+/// bore, a ribbed pump, a skeleton stock.
 fn scatter_coil() -> Weapon {
     let mut g = Gun::default();
-    let bore = Xf::at([0.0, 0.0, 1.3]);
-    let under = Xf::at([0.0, 0.0, 0.1]);
-    g.block(PHOSPHATE, [-5.5, -0.9, -0.3], [5.0, 0.9, 2.0], 0.15);
-    g.block(GUNMETAL, [-2.0, -0.6, -0.36], [3.0, 0.6, -0.25], 0.03);
-    g.block(PHOSPHATE, [-4.2, 0.88, 0.1], [1.2, 1.05, 1.35], 0.06);
+    let mut s = Sculpt::default();
+    let bore = Xf::at([0.0, 0.0, 1.35]);
+    let under = Xf::at([0.0, 0.0, 0.15]);
+    s.add(GUNMETAL, Kind::RoundBox { h: [5.2, 1.0, 1.25], r: 0.55 }, &Xf::at([-0.2, 0.0, 0.85]), 0.0);
+    s.add(PHOSPHATE, Kind::RoundBox { h: [2.7, 0.25, 0.62], r: 0.2 }, &Xf::at([-1.5, 1.0, 0.72]), 0.2);
+    s.add(GUNMETAL, Kind::Cyl { x0: 4.4, x1: 21.4, r: 0.6, e: 0.1 }, &bore, 0.5);
+    s.add("paint_olive", Kind::Cyl { x0: 4.4, x1: 17.6, r: 0.55, e: 0.2 }, &under, 0.45);
+    s.add(PHOSPHATE, Kind::RoundBox { h: [5.4, 0.48, 0.17], r: 0.12 }, &Xf::at([11.4, 0.0, 2.05]), 0.25);
+    for k in 0..9 {
+        s.cut(Kind::Cyl { x0: -0.5, x1: 0.5, r: 0.19, e: 0.0 }, &Xf::axis(2).then(&Xf::at([6.8 + 1.15 * k as f32, 0.0, 2.1])), 0.04);
+    }
+    s.add(GUNMETAL, Kind::Cyl { x0: 21.2, x1: 22.4, r: 0.74, e: 0.18 }, &bore, 0.15);
+    s.cut(Kind::Cyl { x0: 21.0, x1: 23.0, r: 0.33, e: 0.0 }, &bore, 0.05);
+    // the pump: ribbed
+    s.add(POLYMER, Kind::RoundBox { h: [3.0, 0.9, 0.78], r: 0.45 }, &Xf::at([11.5, 0.0, 0.2]), 0.12);
+    for k in 0..6 {
+        let x = 9.3 + 0.85 * k as f32;
+        s.cut(Kind::RoundBox { h: [0.1, 1.2, 0.22], r: 0.05 }, &Xf::at([x, 0.0, -0.55]), 0.05);
+        for y in [-0.92, 0.92] {
+            s.cut(Kind::RoundBox { h: [0.1, 0.12, 0.45], r: 0.05 }, &Xf::at([x, y, 0.25]), 0.05);
+        }
+    }
+    // the stock: a heavy frame with a hole through it, a butt
+    let tilt = Xf::turn(1, 0.17).then(&Xf::at([-10.6, 0.0, -0.6]));
+    s.add(POLYMER, Kind::RoundBox { h: [5.0, 0.72, 1.55], r: 0.55 }, &tilt, 0.8);
+    s.cut(Kind::Ellipsoid { r: [2.4, 2.0, 0.65] }, &Xf::at([-0.4, 0.0, -0.2]).then(&tilt), 0.25);
+    s.add(POLYMER, Kind::RoundBox { h: [0.42, 0.8, 2.3], r: 0.35 }, &Xf::at([-15.9, 0.0, -1.1]), 0.4);
+    s.paint(GRIP, Kind::RoundBox { h: [0.6, 2.0, 3.0], r: 0.0 }, &Xf::at([-16.6, 0.0, -1.1]));
+    grip(&mut s, -3.6, -0.3);
+    g.sculpted(&s);
     for k in 0..4 {
         let x = -3.5 + 1.25 * k as f32;
-        g.turned(BRASS, &bar(0.0, 0.4, 0.27, 0.05), 12, &Xf::axis(1).then(&Xf::at([x, 1.04, 0.72])));
+        g.turned(BRASS, &bar(0.0, 0.4, 0.27, 0.08), 12, &Xf::axis(1).then(&Xf::at([x, 1.2, 0.72])));
     }
-    for p in [[-5.0, 0.91, 1.6], [4.5, 0.91, 1.6]] {
+    for p in [[-5.0, 1.0, 1.7], [4.4, 1.0, 1.7]] {
         g.screw(p, 1);
     }
-    g.turned(GUNMETAL, &rod(5.0, 21.8, 0.46), 16, &bore);
-    g.block(PHOSPHATE, [5.0, -0.18, 1.74], [21.4, 0.18, 1.9], 0.04);
-    g.turned(SLOTS, &[[6.0, 0.62], [16.8, 0.62]], 12, &bore);
-    g.turned("paint_olive", &[[5.0, 0.0], [5.0, 0.52], [17.5, 0.52], [17.5, 0.0]], 16, &under);
-    g.turned(PHOSPHATE, &bar(17.4, 18.0, 0.5, 0.08), 16, &under);
-    g.block(PHOSPHATE, [16.8, -0.66, -0.5], [17.6, 0.66, 1.95], 0.1);
+    g.glowing("cyan", &[[21.05, 0.26], [21.05, 0.0]], 12, &bore);
     for k in 0..6 {
-        let x = 19.2 + 0.4 * k as f32;
-        g.turned(SOOT, &bar(x, x + 0.18, 0.66, 0.03), 16, &bore);
+        g.turned(COPPER, &ring(18.4 + 0.45 * k as f32, 0.28, 0.6, 0.16), 24, &bore);
     }
-    g.turned(GUNMETAL, &[[21.7, 0.0], [21.7, 0.58], [22.4, 0.58], [22.4, 0.3], [21.0, 0.3], [21.0, 0.0]], 16, &bore);
-    g.glowing("cyan", &[[21.05, 0.22], [21.05, 0.0]], 12, &bore);
-    g.turned(EDGE, &rod(0.0, 0.16, 0.07), 8, &Xf::axis(2).then(&Xf::at([21.0, 0.0, 1.88])));
-    // the forend: a polymer slide with grip ridges
-    g.block(POLYMER, [8.5, -0.82, -0.62], [14.5, 0.82, 0.86], 0.32);
-    for k in 0..7 {
-        let x = 9.0 + 0.8 * k as f32;
-        g.block(POLYMER, [x, -0.9, -0.45], [x + 0.32, 0.9, 0.7], 0.1);
-    }
-    // the stock, its rubber pad, the grip
-    g.prism(POLYMER, &[[-5.5, 1.85], [-15.2, 1.3], [-16.0, 1.0], [-16.0, -3.2], [-15.2, -3.4], [-6.2, -0.5]], 0.74);
-    g.block(GRIP, [-16.6, -0.8, -3.45], [-15.95, 0.8, 1.35], 0.2);
-    g.pistol_grip(-3.6, -0.3);
-    let muzzle = [22.4, 0.0, 1.3];
+    g.turned(EDGE, &rod(0.0, 0.16, 0.08), 8, &Xf::axis(2).then(&Xf::at([21.6, 0.0, 2.05])));
+    let muzzle = [22.4, 0.0, 1.35];
     Weapon {
         name: "scatter_coil",
         model: g.model("scatter_coil", &[("tag_flash", Tag::at(muzzle))]),
@@ -512,48 +471,41 @@ fn scatter_coil() -> Weapon {
     }
 }
 
-/// Slag Lobber: a single-shot launcher for slag rounds. A big-bore steel
-/// barrel under a perforated heat shroud, the glow far down the bore, a
-/// phosphated receiver, a ladder sight, a slag canister clamped on the
-/// left with a sight glass, a vertical foregrip, a folding wire stock.
+/// Slag Lobber: a single-shot launcher for slag rounds. A big-bore barrel
+/// with forged ribs and a heavy muzzle collar, the glow far down the bore,
+/// a rounded receiver, a slag canister cast onto the left with bands and
+/// a sight glass, ladder and post sights, a foregrip, a wire stock.
 fn slag_lobber() -> Weapon {
     let mut g = Gun::default();
+    let mut s = Sculpt::default();
     let bore = Xf::at([0.0, 0.0, 1.6]);
-    g.block(PHOSPHATE, [-4.5, -1.0, 0.0], [4.2, 1.0, 2.5], 0.18);
-    g.turned(GUNMETAL, &[[4.0, 0.0], [4.0, 1.1], [15.4, 1.1], [15.4, 0.82], [12.0, 0.82], [12.0, 0.0]], 24, &bore);
-    g.turned(SLOTS, &[[5.4, 1.42], [13.0, 1.42]], 24, &bore);
-    for x in [5.0, 13.0] {
-        g.turned(PHOSPHATE, &band(x, x + 0.45, 1.1, 0.4), 24, &bore);
+    let can = Xf::at([0.0, 1.75, 0.95]);
+    s.add(GUNMETAL, Kind::RoundBox { h: [4.4, 1.1, 1.35], r: 0.6 }, &Xf::at([0.0, 0.0, 1.25]), 0.0);
+    s.add(GUNMETAL, Kind::Cyl { x0: 3.4, x1: 15.0, r: 1.32, e: 0.3 }, &bore, 0.6);
+    grooves(&mut s, 5.0, 11.4, 0.8, 1.32, 0.17, &bore);
+    s.add(PHOSPHATE, Kind::Cyl { x0: 14.4, x1: 16.0, r: 1.55, e: 0.3 }, &bore, 0.2);
+    s.cut(Kind::Cyl { x0: 11.6, x1: 17.0, r: 0.86, e: 0.0 }, &bore, 0.12);
+    s.add(GUNMETAL, Kind::Capsule { a: [-3.0, 0.0, 0.0], b: [3.0, 0.0, 0.0], r: 0.74 }, &can, 0.35);
+    s.add(PHOSPHATE, Kind::RoundBox { h: [0.8, 0.32, 0.12], r: 0.06 }, &Xf::at([1.6, 0.0, 2.92]), 0.1);
+    s.add(PHOSPHATE, Kind::RoundBox { h: [0.1, 0.34, 0.5], r: 0.05 }, &Xf::at([1.5, 0.0, 3.45]), 0.06);
+    s.add(PHOSPHATE, Kind::RoundBox { h: [0.5, 0.3, 0.2], r: 0.08 }, &Xf::at([14.1, 0.0, 3.05]), 0.15);
+    s.add(EDGE, Kind::Capsule { a: [14.1, 0.0, 3.1], b: [14.1, 0.0, 3.55], r: 0.08 }, &Xf::ID, 0.04);
+    s.add(POLYMER, Kind::RoundBox { h: [0.75, 0.6, 1.8], r: 0.5 }, &Xf::at([7.7, 0.0, -1.2]), 0.45);
+    for y in [-0.7, 0.7] {
+        s.add(PHOSPHATE, Kind::Capsule { a: [-4.2, y, 2.0], b: [-12.0, y, 1.5], r: 0.2 }, &Xf::ID, 0.2);
+        s.add(PHOSPHATE, Kind::Capsule { a: [-4.2, y, 0.4], b: [-12.0, y, -1.9], r: 0.2 }, &Xf::ID, 0.2);
     }
-    g.turned(GUNMETAL, &[[14.9, 1.05], [14.9, 1.3], [16.0, 1.3], [16.0, 0.82], [15.4, 0.82]], 24, &bore);
-    g.glowing("molten", &[[12.05, 0.7], [12.05, 0.0]], 16, &bore);
-    // the ladder sight and the front post
-    g.block(PHOSPHATE, [0.8, -0.32, 2.5], [2.4, 0.32, 2.75], 0.05);
-    g.block(PHOSPHATE, [1.4, -0.36, 2.75], [1.6, 0.36, 3.7], 0.04);
-    g.block(EDGE, [1.38, -0.25, 3.3], [1.62, 0.25, 3.42], 0.02);
-    g.block(PHOSPHATE, [13.6, -0.3, 2.95], [14.6, 0.3, 3.2], 0.05);
-    g.block(EDGE, [14.0, -0.07, 3.2], [14.2, 0.07, 3.6], 0.02);
-    // the canister on the left: clamps, sight glass
-    let can = Xf::at([0.0, 1.85, 1.0]);
-    g.turned(GUNMETAL, &capsule(-3.2, 3.2, 0.72), 20, &can);
-    for x in [-2.0, 1.0] {
-        g.block(EDGE, [x, 0.95, 0.7], [x + 0.5, 1.3, 1.3], 0.06);
-        g.turned(PHOSPHATE, &band(x, x + 0.5, 0.72, 0.05), 20, &can);
+    s.add(GRIP, Kind::RoundBox { h: [0.4, 1.0, 2.2], r: 0.35 }, &Xf::at([-12.2, 0.0, -0.25]), 0.3);
+    grip(&mut s, -2.6, 0.0);
+    g.sculpted(&s);
+    g.glowing("molten", &[[11.65, 0.75], [11.65, 0.0]], 16, &bore);
+    g.glow_block("molten", [-1.0, 2.47, 0.85], [0.6, 2.5, 1.05]);
+    for x in [-1.6, 1.6] {
+        g.turned(PHOSPHATE, &ring(x, 0.3, 0.74, 0.1), 24, &can);
     }
-    g.glow_block("molten", [-1.2, 2.53, 0.9], [0.6, 2.58, 1.1]);
-    g.block(EDGE, [-4.4, 1.0, 1.3], [-3.2, 1.25, 1.7], 0.06);
-    for p in [[-3.9, 1.01, 0.5], [3.6, 1.01, 0.5], [3.6, 1.01, 2.0]] {
+    for p in [[-3.6, 1.1, 2.0], [3.4, 1.1, 2.0]] {
         g.screw(p, 1);
     }
-    // foregrip, grip, the folding stock
-    g.block(POLYMER, [7.0, -0.6, -3.4], [8.5, 0.6, 0.6], 0.38);
-    g.pistol_grip(-2.6, 0.0);
-    for y in [-0.7, 0.7] {
-        g.cable(PHOSPHATE, &[[-4.5, y, 2.0], [-12.0, y, 1.5]], 0.2);
-        g.cable(PHOSPHATE, &[[-4.5, y, 0.4], [-12.0, y, -1.9]], 0.2);
-    }
-    g.block(PHOSPHATE, [-5.0, -0.9, 0.2], [-4.4, 0.9, 2.2], 0.1);
-    g.block(GRIP, [-12.6, -1.0, -2.4], [-11.8, 1.0, 1.9], 0.25);
     let muzzle = [16.0, 0.0, 1.6];
     Weapon {
         name: "slag_lobber",
@@ -565,26 +517,33 @@ fn slag_lobber() -> Weapon {
     }
 }
 
-/// Arc Welder: an arc projector. A phosphated housing with a slotted vent
-/// panel and a painted cover with a warning label, a steel shroud with
-/// cooling rings, and deep inside it a ribbed ceramic insulator and two
-/// copper electrodes; a gas tank slung under the shroud with its
-/// regulator and dial, the power cable out of the back.
+/// Arc Welder: an arc projector. A rounded housing with vents cut in its
+/// flank and painted covers, a copper coil wound on a spine on top, a
+/// tapered emitter with cooling grooves and, deep inside it, a ribbed
+/// ceramic insulator and two electrodes; a gas tank cast under the
+/// emitter with its bands, regulator and dial; the power cable behind.
 fn arc_welder() -> Weapon {
     let mut g = Gun::default();
+    let mut s = Sculpt::default();
     let axis = Xf::at([0.0, 0.0, 1.2]);
-    g.block(PHOSPHATE, [-6.0, -1.0, -0.2], [3.5, 1.0, 2.6], 0.35);
-    g.block(SLOTS, [-5.0, 0.97, 0.5], [-1.6, 1.04, 1.9], 0.03);
-    g.block("paint_cream", [-1.3, 0.97, 0.4], [2.8, 1.06, 2.1], 0.06);
-    g.block(HAZARD, [0.2, 1.05, 1.55], [1.8, 1.08, 1.95], 0.01);
-    g.block("paint_cream", [-5.2, -1.06, 0.4], [2.8, -0.97, 2.1], 0.06);
-    g.turned(PHOSPHATE, &bar(3.4, 4.2, 1.0, 0.1), 20, &axis);
-    // the shroud and, deep inside, the insulator and electrodes
-    g.turned(GUNMETAL, &[[4.1, 0.0], [4.1, 0.95], [10.7, 0.95], [11.1, 0.82], [11.1, 0.72], [9.4, 0.72], [9.4, 0.0]], 24, &axis);
-    for k in 0..5 {
-        let x = 5.0 + 0.75 * k as f32;
-        g.turned(SOOT, &band(x, x + 0.25, 0.95, 0.14), 24, &axis);
+    let spine = Xf::at([0.0, 0.0, 2.65]);
+    let tank = Xf::at([0.0, 0.0, -0.55]);
+    s.add(GUNMETAL, Kind::RoundBox { h: [4.8, 1.05, 1.4], r: 0.7 }, &Xf::at([-1.2, 0.0, 1.2]), 0.0);
+    s.paint("paint_cream", Kind::RoundBox { h: [3.0, 2.0, 0.75], r: 0.0 }, &Xf::at([-0.6, 0.0, 1.2]));
+    for k in 0..6 {
+        s.cut(Kind::RoundBox { h: [0.11, 0.3, 0.55], r: 0.06 }, &Xf::at([-5.0 + 0.48 * k as f32, 1.05, 1.25]), 0.04);
     }
+    s.add(PHOSPHATE, Kind::Capsule { a: [-4.2, 0.0, 0.0], b: [2.2, 0.0, 0.0], r: 0.45 }, &spine, 0.45);
+    s.add(COPPER, Kind::Cyl { x0: -3.2, x1: 1.0, r: 0.56, e: 0.12 }, &spine, 0.08);
+    grooves(&mut s, -2.8, 0.6, 0.4, 0.56, 0.07, &spine);
+    s.add(GUNMETAL, Kind::Cone { x0: 3.4, x1: 10.9, r0: 1.08, r1: 0.92 }, &axis, 0.55);
+    grooves(&mut s, 4.6, 7.4, 0.7, 1.02, 0.12, &axis);
+    s.add(PHOSPHATE, Kind::Cyl { x0: 10.4, x1: 11.15, r: 1.0, e: 0.18 }, &axis, 0.1);
+    s.cut(Kind::Cyl { x0: 9.4, x1: 12.0, r: 0.72, e: 0.0 }, &axis, 0.08);
+    s.add(GUNMETAL, Kind::Capsule { a: [4.3, 0.0, 0.0], b: [10.2, 0.0, 0.0], r: 0.55 }, &tank, 0.4);
+    s.add(POLYMER, Kind::Cone { x0: -7.6, x1: -5.8, r0: 0.5, r1: 0.72 }, &Xf::at([0.0, 0.0, 0.8]), 0.3);
+    grip(&mut s, -2.8, -0.2);
+    g.sculpted(&s);
     let mut ribs = vec![[9.4, 0.0], [9.4, 0.5]];
     for k in 0..2 {
         let x = 9.45 + 0.35 * k as f32;
@@ -598,24 +557,17 @@ fn arc_welder() -> Weapon {
         g.turned(EDGE, &[[10.75, 0.0], [10.75, 0.1], [10.95, 0.03], [11.0, 0.0]], 8, &rod_at);
     }
     g.glowing("violet", &[[10.85, 0.0], [10.85, 0.08], [11.0, 0.04], [11.05, 0.0]], 8, &axis);
-    // the gas tank under the shroud, its straps, regulator and dial
-    let tank = Xf::at([0.0, 0.0, -0.55]);
-    g.turned(GUNMETAL, &capsule(4.2, 10.4, 0.55), 20, &tank);
+    g.turned(BRASS, &rod(3.4, 4.4, 0.26), 12, &tank);
     for x in [5.2, 9.0] {
-        g.turned(EDGE, &band(x, x + 0.3, 0.55, 0.05), 20, &tank);
-        g.block(PHOSPHATE, [x, -0.15, -0.1], [x + 0.3, 0.15, 0.3], 0.03);
+        g.turned(EDGE, &ring(x, 0.28, 0.55, 0.07), 24, &tank);
     }
-    g.turned(BRASS, &rod(3.4, 4.3, 0.26), 12, &tank);
-    let dial = Xf::axis(1).then(&Xf::at([3.8, 0.25, -0.55]));
-    g.turned(EDGE, &bar(0.0, 0.25, 0.34, 0.05), 16, &dial);
+    let dial = Xf::axis(1).then(&Xf::at([3.9, 0.25, -0.55]));
+    g.turned(EDGE, &bar(0.0, 0.25, 0.34, 0.08), 16, &dial);
     g.turned(CERAMIC, &[[0.26, 0.28], [0.26, 0.0]], 16, &dial);
-    // the power cable and its strain relief
-    g.turned(POLYMER, &[[-7.6, 0.0], [-7.6, 0.5], [-6.0, 0.7], [-6.0, 0.0]], 16, &Xf::at([0.0, 0.0, 0.8]));
     g.cable(CABLE, &[[-7.5, 0.0, 0.8], [-8.6, 0.0, 0.4], [-9.4, 0.3, -1.8], [-9.0, 0.8, -5.0], [-8.0, 1.2, -8.0]], 0.42);
-    for p in [[-5.5, 1.01, 2.2], [3.0, 1.01, 2.2], [-5.5, 1.01, 0.1], [3.0, 1.01, 0.1]] {
+    for p in [[-5.6, 1.05, 2.1], [2.8, 1.05, 2.1], [2.8, 1.05, 0.3]] {
         g.screw(p, 1);
     }
-    g.pistol_grip(-2.8, -0.2);
     let muzzle = [11.2, 0.0, 1.2];
     Weapon {
         name: "arc_welder",
@@ -627,63 +579,65 @@ fn arc_welder() -> Weapon {
     }
 }
 
-/// Coil Lance: a long rifle with a coil accelerator. A phosphated chassis
-/// with painted side covers and a rail, the coils sealed in a squared
-/// shroud with slotted sides and a narrow charge window along its top, a
-/// muzzle block, a precision stock with a cheek riser, a charge cell, and
-/// a slim scope with turrets on rings.
+/// Coil Lance: a long rifle with a coil accelerator. A rounded receiver
+/// with painted flanks, a long shroud with windows cut through it onto the
+/// copper coils and the glowing charge core, a heavy muzzle block, a
+/// skeleton precision stock with a cheek riser, a charge cell, and a slim
+/// scope on rings.
 fn coil_lance() -> Weapon {
     let mut g = Gun::default();
+    let mut s = Sculpt::default();
     let bore = Xf::at([0.0, 0.0, 1.1]);
-    g.block(PHOSPHATE, [-7.0, -0.9, -0.3], [7.2, 0.9, 1.9], 0.15);
-    for y in [0.86, -0.96] {
-        g.block("paint_navy", [-6.0, y, 0.2], [6.0, y + 0.1, 1.5], 0.04);
+    s.add(GUNMETAL, Kind::RoundBox { h: [7.1, 0.95, 1.15], r: 0.5 }, &Xf::at([0.1, 0.0, 0.8]), 0.0);
+    s.paint("paint_navy", Kind::RoundBox { h: [6.0, 2.0, 0.55], r: 0.0 }, &Xf::at([0.0, 0.0, 0.8]));
+    s.add(GUNMETAL, Kind::RoundBox { h: [10.1, 0.95, 1.15], r: 0.55 }, &Xf::at([17.1, 0.0, 0.85]), 0.45);
+    for k in 0..7 {
+        s.cut(Kind::RoundBox { h: [0.85, 1.3, 0.42], r: 0.2 }, &Xf::at([9.4 + 2.5 * k as f32, 0.0, 1.0]), 0.1);
     }
-    g.rail(-6.5, 6.5, 1.9, 0.5);
-    // the shroud: slotted sides, steel rails flanking the charge window
-    g.block(PHOSPHATE, [7.0, -0.95, -0.3], [27.2, 0.95, 1.95], 0.3);
-    for y in [0.92, -0.99] {
-        g.block(SLOTS, [8.0, y, 0.2], [26.4, y + 0.07, 1.5], 0.02);
+    for k in 0..7 {
+        let x = 9.4 + 2.5 * k as f32;
+        for j in 0..3 {
+            s.add(COPPER, Kind::Torus { x: x - 0.5 + 0.5 * j as f32, big: 0.5, r: 0.17 }, &bore, 0.02);
+        }
     }
-    for y in [-0.3, 0.12] {
-        g.block(EDGE, [8.0, y, 1.9], [26.4, y + 0.18, 2.1], 0.04);
+    s.add(PHOSPHATE, Kind::RoundBox { h: [0.75, 1.08, 1.3], r: 0.35 }, &Xf::at([27.6, 0.0, 0.85]), 0.3);
+    s.cut(Kind::Cyl { x0: 27.6, x1: 29.0, r: 0.26, e: 0.0 }, &bore, 0.06);
+    // the stock: top and bottom bars, a butt, a cheek riser
+    s.add("paint_navy", Kind::Capsule { a: [-18.0, 0.0, 1.3], b: [-6.8, 0.0, 1.4], r: 0.55 }, &Xf::ID, 0.4);
+    s.add("paint_navy", Kind::Capsule { a: [-18.0, 0.0, -2.4], b: [-8.6, 0.0, -0.4], r: 0.6 }, &Xf::ID, 0.4);
+    s.add("paint_navy", Kind::RoundBox { h: [0.45, 0.8, 2.2], r: 0.38 }, &Xf::at([-18.3, 0.0, -0.5]), 0.45);
+    s.paint(GRIP, Kind::RoundBox { h: [0.6, 2.0, 3.0], r: 0.0 }, &Xf::at([-19.0, 0.0, -0.5]));
+    s.add(POLYMER, Kind::RoundBox { h: [3.0, 0.55, 0.32], r: 0.28 }, &Xf::at([-13.0, 0.0, 2.3]), 0.35);
+    s.add(POLYMER, Kind::RoundBox { h: [1.3, 0.6, 1.4], r: 0.35 }, &Xf::at([1.9, 0.0, -1.55]), 0.3);
+    // the scope rings and mounts
+    for x in [-2.5, 1.3] {
+        s.add(PHOSPHATE, Kind::RoundBox { h: [0.28, 0.4, 0.5], r: 0.12 }, &Xf::at([x, 0.0, 2.4]), 0.15);
     }
+    grip(&mut s, -3.6, -0.3);
+    g.sculpted(&s);
     let mut core = Mesh::default();
-    core.cuboid([8.2, -0.05, 1.9], [26.2, 0.05, 1.93], TILE);
-    g.put(CHARGE, core, &Xf::ID);
-    g.block(PHOSPHATE, [27.2, -1.0, -0.4], [28.4, 1.0, 2.0], 0.2);
-    g.turned(GUNMETAL, &[[28.3, 0.0], [28.3, 0.48], [28.6, 0.48], [28.6, 0.22], [27.9, 0.22], [27.9, 0.0]], 16, &bore);
+    core.lathe(&rod(8.0, 27.0, 0.24), 12, TILE);
+    g.put(CHARGE, core, &bore);
     let mut front = Mesh::default();
-    front.lathe(&[[27.95, 0.18], [27.95, 0.0]], 12, TILE);
+    front.lathe(&[[28.0, 0.2], [28.0, 0.0]], 12, TILE);
     g.put(CHARGE, front, &bore);
-    // the stock, cheek riser on two posts, pad; the grip and charge cell
-    g.prism("paint_navy", &[[-7.0, 1.6], [-18.0, 1.4], [-18.5, 1.0], [-18.5, -2.6], [-17.5, -3.0], [-9.0, -1.0], [-7.0, -0.3]], 0.8);
-    g.block(POLYMER, [-16.0, -0.6, 1.95], [-10.0, 0.6, 2.6], 0.22);
-    for x in [-15.0, -11.4] {
-        g.block(EDGE, [x, -0.12, 1.4], [x + 0.4, 0.12, 2.0], 0.04);
-    }
-    g.block(GRIP, [-19.1, -0.85, -3.0], [-18.45, 0.85, 1.6], 0.2);
-    g.pistol_grip(-3.6, -0.3);
-    g.block(POLYMER, [0.6, -0.6, -2.9], [3.2, 0.6, -0.25], 0.18);
     let mut window = Mesh::default();
-    window.cuboid([-4.0, 0.95, 0.6], [-1.0, 0.98, 0.8], TILE);
-    g.put(CHARGE, window, &Xf::ID);
-    for p in [[-6.4, 0.97, 0.3], [6.6, 0.91, 0.3], [-6.4, 0.97, 1.5], [6.6, 0.91, 1.5]] {
-        g.screw(p, 1);
-    }
-    // the scope: tube, bells, turrets, rings
+    window.cuboid([-0.4, 0.98, -1.9], [0.6, 1.02, -1.7], TILE);
+    g.put(CHARGE, window, &Xf::at([1.9, -0.39, 0.0]));
     let scope = Xf::at([0.0, 0.0, 3.3]);
+    for x in [-2.5, 1.3] {
+        g.turned(PHOSPHATE, &ring(x, 0.5, 0.38, 0.12), 24, &scope);
+    }
     g.turned(GUNMETAL, &[[-5.6, 0.0], [-5.6, 0.52], [-4.2, 0.52], [-3.5, 0.38], [2.2, 0.38], [3.3, 0.6], [4.8, 0.6], [4.8, 0.0]], 24, &scope);
     let mut eyepiece = Mesh::default();
     eyepiece.lathe(&[[-5.62, 0.0], [-5.62, 0.4]], 16, TILE);
     g.put(CHARGE, eyepiece, &scope);
-    g.turned(EDGE, &bar(0.0, 0.45, 0.24, 0.04), 16, &Xf::axis(2).then(&Xf::at([-0.6, 0.0, 3.62])));
-    g.turned(EDGE, &bar(0.0, 0.45, 0.24, 0.04), 16, &Xf::axis(1).then(&Xf::at([-0.6, 0.34, 3.3])));
-    for x in [-2.8, 1.0] {
-        g.turned(PHOSPHATE, &band(x, x + 0.55, 0.38, 0.08), 20, &scope);
-        g.block(PHOSPHATE, [x, -0.4, 2.4], [x + 0.55, 0.4, 2.95], 0.05);
+    g.turned(EDGE, &bar(0.0, 0.45, 0.24, 0.08), 16, &Xf::axis(2).then(&Xf::at([-0.6, 0.0, 3.62])));
+    g.turned(EDGE, &bar(0.0, 0.45, 0.24, 0.08), 16, &Xf::axis(1).then(&Xf::at([-0.6, 0.34, 3.3])));
+    for p in [[-6.4, 0.95, 0.3], [6.6, 0.95, 0.3], [-6.4, 0.95, 1.4], [6.6, 0.95, 1.4]] {
+        g.screw(p, 1);
     }
-    let muzzle = [28.6, 0.0, 1.1];
+    let muzzle = [28.4, 0.0, 1.1];
     Weapon {
         name: "coil_lance",
         model: g.model("coil_lance", &[("tag_flash", Tag::at(muzzle))]),
@@ -770,7 +724,7 @@ fn metals(size: usize) -> Vec<Material> {
             name: GUNMETAL,
             albedo: Rgba::from_fn(size, size, |u, v| {
                 let k = 0.85 + 0.15 * brushed(u, v, 11) + 0.4 * scratches(u, v, 12);
-                rgb([0.12, 0.125, 0.14], k)
+                rgb([0.2, 0.205, 0.22], k)
             }),
             normal: normal_map(size, size, 1.5, |u, v| brushed(u, v, 11) * 0.02 - scratches(u, v, 12) * 0.03),
             orm: Rgba::from_fn(size, size, |u, v| orm(1.0, 0.3 + 0.12 * fbm(u, v, 4, 3, 13) - 0.08 * scratches(u, v, 12), 1.0)),
@@ -792,7 +746,7 @@ fn metals(size: usize) -> Vec<Material> {
             albedo: Rgba::from_fn(size, size, |u, v| {
                 let w = winding(v);
                 let patina = ((fbm(u, v, 4, 3, 31) - 0.6) * 4.0).clamp(0.0, 1.0) * (1.0 - w);
-                rgb(mix([0.86, 0.5, 0.32], [0.32, 0.52, 0.42], patina), 0.55 + 0.45 * w)
+                rgb(mix([0.42, 0.24, 0.15], [0.22, 0.33, 0.28], patina), 0.55 + 0.35 * w)
             }),
             normal: normal_map(size, size, 4.0, |_, v| winding(v) * 0.12),
             orm: Rgba::from_fn(size, size, |u, v| {
@@ -829,7 +783,7 @@ fn metals(size: usize) -> Vec<Material> {
             name: PHOSPHATE,
             albedo: Rgba::from_fn(size, size, |u, v| {
                 let k = 0.88 + 0.12 * fbm(u, v, 64, 2, 91) + 0.25 * scratches(u, v, 92);
-                rgb([0.13, 0.135, 0.13], k)
+                rgb([0.17, 0.175, 0.17], k)
             }),
             normal: normal_map(size, size, 1.5, |u, v| fbm(u, v, 96, 2, 91) * 0.03 - scratches(u, v, 92) * 0.02),
             orm: Rgba::from_fn(size, size, |u, v| orm(1.0, 0.58 - 0.2 * scratches(u, v, 92) + 0.06 * fbm(u, v, 4, 3, 93), 1.0)),
@@ -928,7 +882,9 @@ mod tests {
             }
             assert_eq!(&weapon.model.to_md3()[0..4], b"IDP3");
             let tris: usize = weapon.model.surfaces.iter().map(|s| s.triangles.len()).sum();
-            assert!(tris > 800 && tris < 12000, "{}: {tris} triangles", weapon.name);
+            assert!(tris > 800 && tris < 45_000, "{}: {tris} triangles", weapon.name);
+            // MD3_MAX_SURFACES
+            assert!(weapon.model.surfaces.len() <= 32, "{}: {} surfaces", weapon.name, weapon.model.surfaces.len());
         }
     }
 
@@ -957,9 +913,6 @@ mod tests {
         let mut m = Mesh::default();
         m.lathe(&bar(-2.0, 2.0, 1.0, 0.2), 12, 8.0);
         check(&m, [0.0; 3]);
-        let mut c = Mesh::default();
-        c.lathe(&capsule(-3.0, 3.0, 1.0), 12, 8.0);
-        check(&c, [0.0; 3]);
         let mut tube = Mesh::default();
         tube.tube(&[[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]], 0.5, 8, 8.0);
         check(&tube, [2.5, 0.0, 0.0]);

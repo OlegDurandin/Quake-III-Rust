@@ -11,6 +11,7 @@ pub mod guns;
 pub mod hud;
 pub mod kit;
 pub mod md3;
+pub mod sdf;
 pub mod sound;
 
 use std::path::Path;

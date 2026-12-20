@@ -107,10 +107,12 @@ Each step is a small commit; `cargo test` and clippy after each.
    menu, connect screen).
 4. Weapons and items: the Ferrovane profile in bg, game and cgame;
    weapon models and effects (done: `fv-content::guns` models the six
-   weapons as foundry tools built like real engineered hardware, in PBR
-   materials: phosphated steel receivers, polymer pistol grips with
-   trigger guards, accessory rails, slotted heat shields, screws, sights
-   and a scope, muted paints worn to steel at the edges; the Pulse
+   weapons as foundry tools, sculpted from signed distance fields
+   (`fv-content::sdf`: shapes blended with fillets, cut, painted by
+   region, meshed by surface nets with smooth normals), so their forms
+   are cast and forged, not faceted: heavy rounded receivers, fluted and
+   ribbed barrels, glows deep in the bores, dark gunmetal and phosphated
+   steel with muted painted panels, in PBR materials; the Pulse
    Carbine's coil spins while firing; each weapon has its own
    first-person mount, drawn 2.5 times life size and as many times
    farther off (a narrower view model field of view, which keeps the
