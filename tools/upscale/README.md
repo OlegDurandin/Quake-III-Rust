@@ -65,6 +65,30 @@ The full run takes about 20 minutes on an M2 Pro. With the pack, maps load in ab
 
 To go back to the retail textures, delete `zz_hires.pk3`.
 
+## Matching the colours
+
+Real-ESRGAN takes the bright speckle of a noisy texture (stone grain,
+metal grit) for noise and wipes it out, so such textures come out darker
+as a whole. In the first pack a fifth of the images were darker by more
+than 3% of luminance, the worst by 10%. `hires-match` (crate `q3-hires`)
+fixes that after `upscale.py`:
+
+```
+cargo build --release -p q3-hires
+B="$HOME/Library/Application Support/Quake3/baseq3"
+target/release/hires-match --base ../Quake-III-Arena/build/baseq3 \
+    --pak "$B/zz_hires.pk3" --out "$B/zz_hires.matched.pk3"
+mv "$B/zz_hires.matched.pk3" "$B/zz_hires.pk3"
+```
+
+Each image is shrunk to the retail size and compared with the retail
+image. The difference is blurred over one retail texel and added back,
+enlarged. The mean colour becomes the retail one, and the network's
+fine detail stays. After it, the brightness shift of every image is
+within 0.3%. The run takes a few seconds. JPEGs are written at quality
+95 with the `jpeg-encoder` crate, TGAs with or without alpha as they
+were.
+
 ## Normal maps
 
 `hires-normals` (crate `q3-hires`) makes `zz_hires_n.pk3`, a pack of
@@ -132,7 +156,7 @@ every bright texel shines alike. With them:
 - The kind of surface comes from the texture's name and folder:
   `metalbridge06` and `base_support/` are metal, `pitted_rust2` is
   rusted metal, `largeblockfloor3` and `gothic_wall/` are stone,
-  `pewter_shiney` is polished metal. Each kind has a base roughness:
+  `pewter_shiney` and `chrome_metal` are polished metal (plain pewter is dull). Each kind has a base roughness:
   polished metal 0.3, metal 0.42, rusted metal 0.55, painted panels 0.6,
   wood 0.7, stone 0.85.
 - Local contrast (grime, pits, grain) and texels darker than their
@@ -151,7 +175,7 @@ To go back to the gloss from the luminance, delete `zz_materials.pk3`.
 `hires-check` compares each image of a pack with the retail image it
 replaces. It shrinks the image back to the retail size and writes one
 CSV line per image, the worst first: the colour error, the alpha error,
-and the share of texels that pass an alpha test (`GE128`) before and
+the shift of the mean luminance, and the share of texels that pass an alpha test (`GE128`) before and
 after.
 
 ```

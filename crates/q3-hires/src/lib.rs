@@ -25,6 +25,7 @@
 //!   atlases, so they clamp at the edges.
 
 pub mod check;
+pub mod matching;
 pub mod materials;
 pub mod pack;
 pub mod zip;
@@ -180,6 +181,22 @@ pub fn normal_map(rgba: &[u8], w: usize, h: usize, p: &Params) -> Vec<u8> {
             let l = (ds * ds + dt * dt + 1.0).sqrt();
             let enc = |v: f32| ((v / l * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
             out.extend_from_slice(&[enc(-ds), enc(dt), enc(1.0)]);
+        }
+    }
+    out
+}
+
+/// An uncompressed 32-bit TGA of RGBA rows top down, written bottom up
+/// as retail's.
+pub fn tga32(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    out.extend_from_slice(&(w as u16).to_le_bytes());
+    out.extend_from_slice(&(h as u16).to_le_bytes());
+    out.extend_from_slice(&[32, 8]);
+    out.reserve(w * h * 4);
+    for row in rgba.chunks_exact(w * 4).take(h).rev() {
+        for p in row.as_chunks::<4>().0 {
+            out.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
         }
     }
     out

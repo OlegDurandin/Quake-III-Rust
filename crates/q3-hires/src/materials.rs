@@ -32,7 +32,7 @@ pub struct Kind {
     pub contrast_gain: f32,
 }
 
-/// Polished metal: chrome, pewter, the `_shiny` variants.
+/// Polished metal: chrome, steel, the `_shiny` variants.
 pub const SHINY_METAL: Kind = Kind { metal: true, roughness: 0.3, contrast_gain: 1.0 };
 /// Worked metal: plates, grates, supports, pipes.
 pub const METAL: Kind = Kind { metal: true, roughness: 0.42, contrast_gain: 1.5 };
@@ -95,18 +95,19 @@ pub fn classify(name: &str) -> Option<Kind> {
         ORGANIC
     } else if any(&["wood"]) {
         WOOD
-    } else if any(&["chrome", "shiny", "shiney", "pewter", "zinc", "steel"]) {
+    } else if any(&["chrome", "shiny", "shiney", "steel"]) {
         SHINY_METAL
     } else if any(&["rust"]) {
         RUSTY_METAL
-    } else if any(&["brick", "block", "stone", "concrete", "stucco", "marble", "dirt", "sand", "tile", "column", "tower", "skull"]) {
+    } else if any(&["brick", "block", "stone", "concrete", "stucco", "marble", "sand", "tile", "column", "tower", "skull"]) {
         STONE
     } else if any(&[
-        "metal", "met", "iron", "grate", "grill", "girder", "pipe", "pip", "support", "bridge", "clang", "diamond", "plate", "panel", "techfloor",
+        "metal", "met", "iron", "pewter", "zinc", "grate", "grill", "girder", "pipe", "pip", "support", "bridge", "clang", "diamond", "plate", "panel", "techfloor",
         "mech", "spider", "wire", "cable", "fence", "steed", "train", "atech", "comp", "gold", "brass", "copper", "bronze", "tin",
     ]) {
         METAL
-    } else if folder.starts_with("textures/gothic_") || folder.starts_with("textures/stone") {
+    } else if any(&["dirt"]) || folder.starts_with("textures/gothic_") || folder.starts_with("textures/stone") {
+        // after metal: "dirty_pewter" is metal
         STONE
     } else if ["textures/base_support", "textures/base_trim", "textures/base_door", "textures/base_light"].contains(&folder)
         || folder.starts_with("models/weapons")
@@ -196,6 +197,8 @@ mod tests {
         assert_eq!(classify("textures/gothic_floor/largeblockfloor3.jpg"), Some(STONE));
         assert_eq!(classify("textures/gothic_trim/stucco7top.jpg"), Some(STONE));
         assert_eq!(classify("textures/base_trim/pewter_shiney.tga"), Some(SHINY_METAL));
+        // pewter is dull: polished, a light one burnt out white under a lamp
+        assert_eq!(classify("textures/base_trim/dirty_pewter.jpg"), Some(METAL));
         assert_eq!(classify("textures/base_wall/redmet.jpg"), Some(METAL));
         assert_eq!(classify("textures/base_trim/dark_tin2.tga"), Some(METAL));
         assert_eq!(classify("textures/base_wall/basewall01.jpg"), Some(PAINTED));

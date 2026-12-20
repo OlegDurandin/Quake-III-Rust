@@ -77,6 +77,21 @@ pub fn build(
     dump: Option<&Path>,
     make: impl Fn(&Job, RawImage) -> Option<Vec<u8>> + Sync,
 ) -> io::Result<usize> {
+    build_files(paks, jobs, out, dump, |job, data| decode(&job.name, data).and_then(|pic| make(job, pic)))
+}
+
+/// [`build`] with `make` given each job's file as it is in its pak.
+pub fn build_raw(paks: &[ZipArchive], jobs: &[Job], out: &Path, make: impl Fn(&Job, &[u8]) -> Option<Vec<u8>> + Sync) -> io::Result<usize> {
+    build_files(paks, jobs, out, None, make)
+}
+
+fn build_files(
+    paks: &[ZipArchive],
+    jobs: &[Job],
+    out: &Path,
+    dump: Option<&Path>,
+    make: impl Fn(&Job, &[u8]) -> Option<Vec<u8>> + Sync,
+) -> io::Result<usize> {
     let tmp = out.with_extension("pk3.tmp");
     let zip = Mutex::new(StoredZip::new(io::BufWriter::with_capacity(1 << 22, std::fs::File::create(&tmp)?)));
     let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -89,7 +104,7 @@ pub fn build(
                         eprintln!("{}: unreadable", job.name);
                         continue;
                     };
-                    let Some(file) = decode(&job.name, &data).and_then(|pic| make(job, pic)) else { continue };
+                    let Some(file) = make(job, &data) else { continue };
                     if let Some(dir) = dump {
                         let path = dir.join(&job.out_name);
                         let _ = std::fs::create_dir_all(path.parent().unwrap_or(dir));

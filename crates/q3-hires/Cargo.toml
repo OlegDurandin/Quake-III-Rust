@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+jpeg-encoder = "0.7.1"
 q3-common.workspace = true
 q3-renderer.workspace = true
 
@@ -21,3 +22,7 @@ path = "src/bin/hires-check.rs"
 [[bin]]
 name = "hires-materials"
 path = "src/bin/hires-materials.rs"
+
+[[bin]]
+name = "hires-match"
+path = "src/bin/hires-match.rs"

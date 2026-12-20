@@ -12,6 +12,10 @@ pub struct Diff {
     pub colour: f32,
     /// Mean absolute difference of alpha, 0..1.
     pub alpha: f32,
+    /// The upscale's mean luminance less the original's, -1..1: the
+    /// upscaler takes bright speckle for noise and wipes it out, which
+    /// darkens a noisy texture as a whole.
+    pub brightness: f32,
     /// The share of texels with alpha at least 128 (what `alphaFunc
     /// GE128` keeps) in the original and in the upscale (its own texels,
     /// as the game tests them: a bar one texel wide, filtered back, may
@@ -24,7 +28,7 @@ impl Diff {
     /// One number to sort by, worst highest: colour, alpha and the change
     /// in alpha-test coverage (which shows as holes or solid grates).
     pub fn score(&self) -> f32 {
-        self.colour + self.alpha + 2.0 * (self.coverage_after - self.coverage_before).abs()
+        self.colour + self.alpha + 2.0 * self.brightness.abs() + 2.0 * (self.coverage_after - self.coverage_before).abs()
     }
 }
 
@@ -38,6 +42,8 @@ pub fn compare(small: &[u8], w: usize, h: usize, big: &[u8], bw: usize, bh: usiz
     let s = bw / w;
     let inv = 1.0 / (s * s) as f32;
     let (mut colour, mut alpha, mut before, mut after) = (0f64, 0f64, 0usize, 0usize);
+    let mut shift = 0f64;
+    let lum = |p: [f32; 3]| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
     for y in 0..h {
         for x in 0..w {
             let mut acc = [0f32; 4];
@@ -53,6 +59,7 @@ pub fn compare(small: &[u8], w: usize, h: usize, big: &[u8], bw: usize, bh: usiz
             }
             let o = &small[(y * w + x) * 4..][..4];
             colour += (0..3).map(|c| (acc[c] * inv - o[c] as f32).abs() as f64).sum::<f64>() / 3.0;
+            shift += (lum([acc[0] * inv, acc[1] * inv, acc[2] * inv]) - lum([o[0] as f32, o[1] as f32, o[2] as f32])) as f64;
             let a = acc[3] * inv;
             alpha += (a - o[3] as f32).abs() as f64;
             before += (o[3] >= 128) as usize;
@@ -64,6 +71,7 @@ pub fn compare(small: &[u8], w: usize, h: usize, big: &[u8], bw: usize, bh: usiz
         height: h,
         colour: (colour / n / 255.0) as f32,
         alpha: (alpha / n / 255.0) as f32,
+        brightness: (shift / n / 255.0) as f32,
         coverage_before: (before as f64 / n) as f32,
         coverage_after: (after as f64 / (n * (s * s) as f64)) as f32,
     })
@@ -108,7 +116,7 @@ mod tests {
     fn a_faithful_upscale_has_no_error() {
         let small: Vec<u8> = (0..4 * 3 * 4).map(|i| (i * 13 % 256) as u8).collect();
         let d = compare(&small, 4, 3, &blow_up(&small, 4, 3, 4), 16, 12).unwrap();
-        assert_eq!((d.colour, d.alpha), (0.0, 0.0));
+        assert_eq!((d.colour, d.alpha, d.brightness), (0.0, 0.0, 0.0));
         assert_eq!(d.coverage_before, d.coverage_after);
         assert_eq!(d.score(), 0.0);
     }
@@ -126,6 +134,14 @@ mod tests {
         assert!((d.alpha - 0.5).abs() < 1e-6);
         assert_eq!((d.coverage_before, d.coverage_after), (0.5, 1.0));
         assert!(d.score() > 1.0);
+    }
+
+    #[test]
+    fn darkening_shows() {
+        let small = [200u8, 200, 200, 255].repeat(4);
+        let big = [100u8, 100, 100, 255].repeat(16);
+        let d = compare(&small, 2, 2, &big, 4, 4).unwrap();
+        assert!((d.brightness + 100.0 / 255.0).abs() < 1e-3, "{}", d.brightness);
     }
 
     #[test]

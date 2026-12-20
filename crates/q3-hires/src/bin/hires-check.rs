@@ -7,8 +7,8 @@
 //!
 //! Each image of the pack is box-filtered back to the retail size
 //! ([`q3_hires::check::compare`]) and compared: the colour and alpha
-//! errors, and how much of the image passes an alpha test (`GE128`)
-//! before and after. One CSV line an image, the worst first. `--dump`
+//! errors, the shift of the mean luminance, and how much of the image
+//! passes an alpha test (`GE128`) before and after. One CSV line an image, the worst first. `--dump`
 //! also writes each pair as a TGA there ([`q3_hires::check::pair`]).
 
 use std::collections::HashMap;
@@ -76,11 +76,11 @@ fn main() -> std::io::Result<()> {
     });
     let mut rows = rows.into_inner().unwrap();
     rows.sort_by(|a, b| b.1.score().total_cmp(&a.1.score()));
-    println!("name,width,height,colour_error,alpha_error,alpha_tested_before,alpha_tested_after");
+    println!("name,width,height,colour_error,alpha_error,brightness_shift,alpha_tested_before,alpha_tested_after");
     for (name, d) in rows {
         println!(
-            "{name},{},{},{:.4},{:.4},{:.4},{:.4}",
-            d.width, d.height, d.colour, d.alpha, d.coverage_before, d.coverage_after
+            "{name},{},{},{:.4},{:.4},{:.4},{:.4},{:.4}",
+            d.width, d.height, d.colour, d.alpha, d.brightness, d.coverage_before, d.coverage_after
         );
     }
     Ok(())
