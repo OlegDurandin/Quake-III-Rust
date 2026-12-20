@@ -48,13 +48,14 @@ by the crate [`fv-content`](crates/fv-content):
 | `gfx/fv/menuback.tga` | `menuback_image`: a casting hall in silhouette against the pour's glow | original, GPL-2.0-or-later |
 | `scripts/fv_engine.shader` | `SHADERS`: the console, the menu background, the character sheet, white | original, GPL-2.0-or-later |
 | `models/players/drone/*`, `scripts/fv_drone.shader` | `drone`: the maintenance drone's three MD3 parts, poses, `animation.cfg`, skins, body textures and icons, the lens shaders | original, GPL-2.0-or-later |
-| `models/fv/weapons/*`, `models/fv/items/*`, `models/fv/*.tga`, `models/gibs/*`, `icons/fv/*`, `scripts/fv_kit.shader` | `kit`: the six weapons, their flashes, the hand, the slag glob, the pickups, the scrap, metal and flash textures, icons, shaders | original, GPL-2.0-or-later |
+| `models/fv/weapons/*`, `models/fv/items/*`, `models/fv/*.tga`, `models/gibs/*`, `icons/fv/*`, `scripts/fv_kit.shader` | `kit`: the weapons' flashes, the default hand, the slag glob, the pickups, the scrap, metal and flash textures, icons, shaders | original, GPL-2.0-or-later |
 | `textures/fv/concrete.*`, `metal_panel.*`, `painted_metal.*` | the reference room's `materials` (above) | original, GPL-2.0-or-later |
 | `textures/fv/scorched_steel.*` | `arena::scorched_steel`: temper-coloured bands, soot, hammered relief | original, GPL-2.0-or-later |
 | `textures/fv/slag.tga`, `lamp.tga` | `arena::slag`: a melt under a cracked crust; `arena::lamp`: a diffuser behind a wire guard | original, GPL-2.0-or-later |
 | `env/fv/sky_*.tga` | `arena::sky_images`: a pale, cold overcast | original, GPL-2.0-or-later |
 | `scripts/fv_arena.shader` | `arena::shader_text`: the sky, the slag, the lamp, the jump pads' trigger | original, GPL-2.0-or-later |
 | `maps/fv_pour_hall.bsp` | `arena::map_text` (the Pour Hall), compiled by the Rust q3map (BSP, vis, light) | original, GPL-2.0-or-later |
+| `models/fv/weapons/<weapon>{,_barrel,_hand}.md3`, `models/fv/gun/*` (colour, `_n`, `_orm`), `scripts/fv_guns.shader` | `guns`: the six weapons, their turning drums and first-person mounts, sixteen PBR materials made from noise (six paints, gunmetal, worn edge steel, copper windings, brass, rubber, hazard stripes, ceramic, perforated steel, braided cable, soot) | original, GPL-2.0-or-later |
 | `models/weaphits/{bullet,ring02,boom01}.md3` | `effects`: flat impact cards the cgame's explosions are drawn on | original, GPL-2.0-or-later |
 | `maps/fv_pour_hall.aas` | the bots' navigation, compiled from the `.bsp` by the Rust bspc | original, GPL-2.0-or-later |
 | `botfiles/*`, `scripts/bots.txt` | `bots`: the weapon and item configs, `fv_bot.h`, the drones' characters, weapon and item weights and chat lines, written for this game | original, GPL-2.0-or-later |

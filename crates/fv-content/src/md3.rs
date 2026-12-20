@@ -216,6 +216,68 @@ impl Model {
     }
 }
 
+/// A placement: a linear map (rotations, scales) then a move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Xf {
+    /// Columns: where x, y and z go.
+    pub m: [[f32; 3]; 3],
+    pub t: [f32; 3],
+}
+
+impl Xf {
+    pub const ID: Xf = Xf { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] };
+
+    /// A move by `t`.
+    pub fn at(t: [f32; 3]) -> Xf {
+        Xf { t, ..Xf::ID }
+    }
+
+    /// A turn by `a` radians about axis `k` (0 x, 1 y, 2 z), right-handed.
+    pub fn turn(k: usize, a: f32) -> Xf {
+        let (s, c) = a.sin_cos();
+        let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+        let mut m = Xf::ID.m;
+        m[u][u] = c;
+        m[u][v] = s;
+        m[v][u] = -s;
+        m[v][v] = c;
+        Xf { m, t: [0.0; 3] }
+    }
+
+    /// The lathe's x axis turned onto axis `k`: x → k (y for 1, z for 2).
+    pub fn axis(k: usize) -> Xf {
+        match k {
+            0 => Xf::ID,
+            1 => Xf { m: [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] },
+            _ => Xf { m: [[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]], t: [0.0; 3] },
+        }
+    }
+
+    /// A scale per axis.
+    pub fn scale(s: [f32; 3]) -> Xf {
+        Xf { m: [[s[0], 0.0, 0.0], [0.0, s[1], 0.0], [0.0, 0.0, s[2]]], t: [0.0; 3] }
+    }
+
+    pub fn vector(&self, v: [f32; 3]) -> [f32; 3] {
+        let m = &self.m;
+        [
+            m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2],
+            m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2],
+            m[0][2] * v[0] + m[1][2] * v[1] + m[2][2] * v[2],
+        ]
+    }
+
+    pub fn point(&self, p: [f32; 3]) -> [f32; 3] {
+        let v = self.vector(p);
+        [v[0] + self.t[0], v[1] + self.t[1], v[2] + self.t[2]]
+    }
+
+    /// `self`, then `next`.
+    pub fn then(&self, next: &Xf) -> Xf {
+        Xf { m: self.m.map(|c| next.vector(c)), t: next.point(self.t) }
+    }
+}
+
 /// A mesh being built in one frame: vertices, texture coordinates and
 /// counter-clockwise triangles.
 #[derive(Debug, Clone, Default)]
@@ -367,12 +429,238 @@ impl Mesh {
         }
     }
 
+    /// Applies `xf` to the positions and normals.
+    pub fn transform(&mut self, xf: &Xf) {
+        for v in &mut self.verts {
+            v.pos = xf.point(v.pos);
+            v.normal = normalize(xf.vector(v.normal));
+        }
+    }
+
+    /// A flat polygon (3 or 4 corners) whose front faces `n`, whatever
+    /// order `p` is in; mapped by projecting onto the plane most facing `n`
+    /// at `tile` units a repeat.
+    fn facet(&mut self, p: &[[f32; 3]], n: [f32; 3], tile: f32) {
+        let face = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+        let flip = face[0] * n[0] + face[1] * n[1] + face[2] * n[2] < 0.0;
+        let a = [n[0].abs(), n[1].abs(), n[2].abs()];
+        let (u, v) = if a[0] >= a[1] && a[0] >= a[2] {
+            (1, 2)
+        } else if a[1] >= a[2] {
+            (0, 2)
+        } else {
+            (0, 1)
+        };
+        let base = self.verts.len() as u32;
+        for q in p {
+            self.verts.push(Vertex { pos: *q, normal: n });
+            self.st.push([q[u] / tile, -q[v] / tile]);
+        }
+        let k = p.len() as u32;
+        for i in 1..k - 1 {
+            self.triangles.push(if flip { [base, base + i + 1, base + i] } else { [base, base + i, base + i + 1] });
+        }
+    }
+
+    /// A box from `lo` to `hi` with its edges cut at 45° by `bevel`: the
+    /// six faces go into `self`, the twelve edge strips and eight corners
+    /// into `edges` (drawn in another material: the worn metal a painted
+    /// part shows at its edges). Texture repeating every `tile` units.
+    pub fn bevel_box(&mut self, edges: &mut Mesh, lo: [f32; 3], hi: [f32; 3], bevel: f32, tile: f32) {
+        let c = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5];
+        let h = [(hi[0] - lo[0]) * 0.5, (hi[1] - lo[1]) * 0.5, (hi[2] - lo[2]) * 0.5];
+        let b = bevel.min(h[0]).min(h[1]).min(h[2]) * 0.999;
+        // a point given per axis as (sign, inset)
+        let at = |s: [f32; 3], inset: [bool; 3]| {
+            let mut p = [0.0; 3];
+            for k in 0..3 {
+                p[k] = c[k] + s[k] * (h[k] - if inset[k] { b } else { 0.0 });
+            }
+            p
+        };
+        for a in 0..3 {
+            let (u, v) = ((a + 1) % 3, (a + 2) % 3);
+            for sa in [-1.0f32, 1.0] {
+                let mut n = [0.0; 3];
+                n[a] = sa;
+                let corner = |su: f32, sv: f32| {
+                    let mut s = [0.0; 3];
+                    s[a] = sa;
+                    s[u] = su;
+                    s[v] = sv;
+                    let mut inset = [true; 3];
+                    inset[a] = false;
+                    at(s, inset)
+                };
+                self.facet(&[corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], n, tile);
+            }
+        }
+        for a in 0..3 {
+            let c2 = (a + 1) % 3;
+            let t = (a + 2) % 3;
+            for sa in [-1.0f32, 1.0] {
+                for sc in [-1.0f32, 1.0] {
+                    let mut n = [0.0; 3];
+                    n[a] = sa;
+                    n[c2] = sc;
+                    let p = |on_a: bool, st: f32| {
+                        let mut s = [0.0; 3];
+                        s[a] = sa;
+                        s[c2] = sc;
+                        s[t] = st;
+                        let mut inset = [true; 3];
+                        if on_a {
+                            inset[a] = false;
+                        } else {
+                            inset[c2] = false;
+                        }
+                        at(s, inset)
+                    };
+                    edges.facet(&[p(true, -1.0), p(true, 1.0), p(false, 1.0), p(false, -1.0)], normalize(n), tile);
+                }
+            }
+        }
+        for sx in [-1.0f32, 1.0] {
+            for sy in [-1.0f32, 1.0] {
+                for sz in [-1.0f32, 1.0] {
+                    let s = [sx, sy, sz];
+                    edges.facet(&[at(s, [false, true, true]), at(s, [true, false, true]), at(s, [true, true, false])], normalize(s), tile);
+                }
+            }
+        }
+    }
+
+    /// A solid of revolution about the x axis: `profile` is (x, radius)
+    /// points, in order; `sides` facets around. Neighbouring segments
+    /// share their normal where they meet at less than 35° (curved), a
+    /// crease otherwise (machined). An end with a radius above zero is
+    /// left open: start and end the profile on the axis to close it.
+    /// Texture: u around (`round(2π r_max / tile)` repeats), v along the
+    /// profile's length at `tile` units a repeat.
+    pub fn lathe(&mut self, profile: &[[f32; 2]], sides: usize, tile: f32) {
+        let segs: Vec<([f32; 2], f32)> = profile
+            .windows(2)
+            .map(|w| {
+                let (dx, dr) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+                let l = (dx * dx + dr * dr).sqrt().max(1e-6);
+                ([-dr / l, dx / l], l)
+            })
+            .collect();
+        let rmax = profile.iter().fold(0.0f32, |m, p| m.max(p[1]));
+        let urep = ((TAU * rmax / tile).round()).max(1.0);
+        let smooth = |a: [f32; 2], b: [f32; 2]| {
+            if a[0] * b[0] + a[1] * b[1] > 0.82 {
+                let s = [a[0] + b[0], a[1] + b[1]];
+                let l = (s[0] * s[0] + s[1] * s[1]).sqrt();
+                [s[0] / l, s[1] / l]
+            } else {
+                a
+            }
+        };
+        let mut along = 0.0;
+        for (i, (n, l)) in segs.iter().enumerate() {
+            let n0 = if i > 0 { smooth(*n, segs[i - 1].0) } else { *n };
+            let n1 = if i + 1 < segs.len() { smooth(*n, segs[i + 1].0) } else { *n };
+            let (p0, p1) = (profile[i], profile[i + 1]);
+            let (v0, v1) = (along / tile, (along + l) / tile);
+            along += l;
+            if p0[1] <= 0.0 && p1[1] <= 0.0 {
+                continue;
+            }
+            let base = self.verts.len() as u32;
+            for k in 0..=sides {
+                let ang = k as f32 / sides as f32 * TAU;
+                let (s, c) = ang.sin_cos();
+                for (p, nn, v) in [(p0, n0, v0), (p1, n1, v1)] {
+                    self.verts.push(Vertex { pos: [p[0], p[1] * c, p[1] * s], normal: normalize([nn[0], nn[1] * c, nn[1] * s]) });
+                    self.st.push([k as f32 / sides as f32 * urep, v]);
+                }
+            }
+            for k in 0..sides as u32 {
+                let (a, b) = (base + 2 * k, base + 2 * k + 2);
+                // (x, y, z) right-handed, the angle turning y to z: going
+                // up the profile and round is counter-clockwise from out
+                self.triangles.push([a, b, b + 1]);
+                self.triangles.push([a, b + 1, a + 1]);
+            }
+        }
+    }
+
+    /// A round tube of `radius` along the polyline `path` (a cable or a
+    /// hose), `sides` facets, open ends; u around, v along at `tile`.
+    pub fn tube(&mut self, path: &[[f32; 3]], radius: f32, sides: usize, tile: f32) {
+        let dir = |i: usize| {
+            let (a, b) = (path[i.saturating_sub(1)], path[(i + 1).min(path.len() - 1)]);
+            normalize(sub(b, a))
+        };
+        // a frame carried along the path without twisting
+        let t0 = dir(0);
+        let up = if t0[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+        let mut side = normalize(cross(t0, up));
+        let mut along = 0.0;
+        let base = self.verts.len() as u32;
+        for i in 0..path.len() {
+            let t = dir(i);
+            let d = side[0] * t[0] + side[1] * t[1] + side[2] * t[2];
+            side = normalize([side[0] - d * t[0], side[1] - d * t[1], side[2] - d * t[2]]);
+            let other = cross(t, side);
+            if i > 0 {
+                let s = sub(path[i], path[i - 1]);
+                along += (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+            }
+            for k in 0..=sides {
+                let ang = k as f32 / sides as f32 * TAU;
+                let (s, c) = ang.sin_cos();
+                let n = [side[0] * c + other[0] * s, side[1] * c + other[1] * s, side[2] * c + other[2] * s];
+                let p = path[i];
+                self.verts.push(Vertex { pos: [p[0] + n[0] * radius, p[1] + n[1] * radius, p[2] + n[2] * radius], normal: n });
+                self.st.push([k as f32 / sides as f32, along / tile]);
+            }
+        }
+        let row = sides as u32 + 1;
+        for i in 0..path.len() as u32 - 1 {
+            for k in 0..sides as u32 {
+                let (a, b) = (base + i * row + k, base + (i + 1) * row + k);
+                self.triangles.push([a, a + 1, b + 1]);
+                self.triangles.push([a, b + 1, b]);
+            }
+        }
+    }
+
     /// Appends `other`.
     pub fn append(&mut self, other: &Mesh) {
         let base = self.verts.len() as u32;
         self.verts.extend_from_slice(&other.verts);
         self.st.extend_from_slice(&other.st);
         self.triangles.extend(other.triangles.iter().map(|t| t.map(|i| i + base)));
+    }
+
+    /// The mesh cut into pieces of at most `max_verts` vertices and
+    /// `max_tris` triangles (MD3's surfaces hold under 1000 vertices,
+    /// `SHADER_MAX_VERTEXES`), whole triangles each.
+    pub fn split(&self, max_verts: usize, max_tris: usize) -> Vec<Mesh> {
+        let mut out = vec![Mesh::default()];
+        let mut map: Vec<u32> = vec![u32::MAX; self.verts.len()];
+        for t in &self.triangles {
+            let cur = out.last().unwrap();
+            let new = t.iter().filter(|&&i| map[i as usize] == u32::MAX).count();
+            if cur.verts.len() + new > max_verts || cur.triangles.len() >= max_tris {
+                out.push(Mesh::default());
+                map.fill(u32::MAX);
+            }
+            let cur = out.last_mut().unwrap();
+            let tri = t.map(|i| {
+                if map[i as usize] == u32::MAX {
+                    map[i as usize] = cur.verts.len() as u32;
+                    cur.verts.push(self.verts[i as usize]);
+                    cur.st.push(self.st[i as usize]);
+                }
+                map[i as usize]
+            });
+            cur.triangles.push(tri);
+        }
+        out.retain(|m| !m.triangles.is_empty());
+        out
     }
 
     /// A one-frame surface of this mesh.

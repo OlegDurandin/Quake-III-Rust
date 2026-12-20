@@ -7,6 +7,7 @@ pub mod bots;
 pub mod drone;
 pub mod effects;
 pub mod font;
+pub mod guns;
 pub mod hud;
 pub mod kit;
 pub mod md3;
@@ -215,11 +216,22 @@ fn build_drone(game: &Path) -> std::io::Result<()> {
 
 /// The weapons, pickups, scrap, their textures, shaders and icons.
 fn build_kit(game: &Path) -> std::io::Result<()> {
-    for w in kit::weapons() {
+    for w in guns::weapons() {
         write(game, &format!("models/fv/weapons/{}.md3", w.name), &w.model.to_md3())?;
+        if let Some(barrel) = &w.barrel {
+            write(game, &format!("models/fv/weapons/{}_barrel.md3", w.name), &barrel.to_md3())?;
+        }
+        write(game, &format!("models/fv/weapons/{}_hand.md3", w.name), &w.hand.to_md3())?;
         write(game, &format!("models/fv/weapons/{}_flash.md3", w.name), &kit::flash(w.name, w.flash).to_md3())?;
         write(game, &format!("icons/fv/{}.tga", w.name), &kit::icon(w.name).tga())?;
     }
+    for m in guns::materials(512) {
+        let base = guns::shader(m.name);
+        write(game, &format!("{base}.tga"), &m.albedo.tga())?;
+        write(game, &format!("{base}_n.png"), &m.normal.png())?;
+        write(game, &format!("{base}_orm.png"), &m.orm.png())?;
+    }
+    write(game, "scripts/fv_guns.shader", guns::shader_script().as_bytes())?;
     write(game, "models/fv/weapons/hand.md3", &kit::hand().to_md3())?;
     write(game, "models/fv/weapons/slag_glob.md3", &kit::slag_glob().to_md3())?;
     write(game, "models/fv/weapons/arc_spark.md3", &kit::arc_spark().to_md3())?;
@@ -245,7 +257,7 @@ fn build_kit(game: &Path) -> std::io::Result<()> {
 pub fn build(game: &Path) -> std::io::Result<()> {
     write(game, "default.cfg", DEFAULT_CFG.as_bytes())?;
     write(game, "scripts/fv_engine.shader", SHADERS.as_bytes())?;
-    write(game, "scripts/shaderlist.txt", b"fv_engine\nfv_drone\nfv_kit\nfv_effects\nfv_hud\n")?;
+    write(game, "scripts/shaderlist.txt", b"fv_engine\nfv_drone\nfv_kit\nfv_guns\nfv_effects\nfv_hud\n")?;
     write(game, "gfx/2d/bigchars.tga", &font::sheet(512).tga())?;
     write(game, "gfx/fv/console.tga", &console_image().tga())?;
     write(game, "gfx/fv/glow.tga", &glow_image().tga())?;

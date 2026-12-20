@@ -280,6 +280,19 @@ impl Cg {
         if model.h_model != 0 {
             imp.r_add_ref_entity_to_scene(&model)?;
         }
+        // MISSIONPACK's CG_Item: a weapon's barrel on its tag_barrel, not
+        // turning. Retail baseq3 leaves it out; Ferrovane's weapons have
+        // moving parts the pickups would miss without it.
+        if item.gi_type == IT_WEAPON && model.h_model != 0 && q3_bg::profile::ferrovane() {
+            let barrel_model = self.cg_weapons[item.gi_tag as usize].barrel_model;
+            if barrel_model != 0 {
+                let mut barrel = RefEntity { h_model: barrel_model, renderfx: model.renderfx, ..Default::default() };
+                self.position_entity_on_tag(imp, &mut barrel, &model, model.h_model, "tag_barrel");
+                barrel.axis = model.axis;
+                barrel.non_normalized_axes = model.non_normalized_axes;
+                imp.r_add_ref_entity_to_scene(&barrel)?;
+            }
+        }
         if self.cv.cg_simple_items.integer == 0
             && matches!(item.gi_type, IT_HEALTH | IT_POWERUP)
             && self.cg_items[i].models[1] != 0

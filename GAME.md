@@ -106,7 +106,11 @@ Each step is a small commit; `cargo test` and clippy after each.
 3. Menus: the `fv-ui` module (main menu, match set-up, settings, in-game
    menu, connect screen).
 4. Weapons and items: the Ferrovane profile in bg, game and cgame;
-   weapon models and effects.
+   weapon models and effects (done: `fv-content::guns` models the six
+   weapons as foundry tools in PBR materials, painted housings worn to
+   steel at the edges, copper windings, rubber grips; the Rivet Punch,
+   Pulse Carbine and Scatter Coil have a drum that spins while firing;
+   each weapon has its own first-person mount).
 5. Opponents: drone models with animation, bot data files, AAS (done:
    `fv-content::bots` writes the weapon and item configs, the four
    drones' characters, weights and chat lines, and `scripts/bots.txt`;

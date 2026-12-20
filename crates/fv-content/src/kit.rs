@@ -1,5 +1,5 @@
-//! Ferrovane's weapons and pickups (GAME.md), made in code: the six
-//! weapons with their muzzle flashes and the first-person mount, the slag
+//! Ferrovane's pickups and weapon odds and ends (GAME.md), made in code:
+//! the weapons' muzzle flashes and default first-person mount, the slag
 //! glob, the plating, coolant, ammunition and the Overclock cog, their
 //! textures and shaders, and the scrap the drones break into.
 //!
@@ -37,146 +37,6 @@ pub const GLOWS: [(&str, [f32; 3]); 5] = [
 fn model(name: &str, parts: Vec<(Mesh, String)>, tags: &[(&str, Tag)]) -> Model {
     let surfaces = parts.iter().enumerate().map(|(i, (m, shader))| m.surface(&format!("{name}_{i}"), shader)).collect();
     static_model(name, surfaces, tags)
-}
-
-/// One weapon: its model and where its muzzle is.
-pub struct Weapon {
-    pub name: &'static str,
-    pub model: Model,
-    pub muzzle: [f32; 3],
-    /// The flash colour (a glow name).
-    pub flash: &'static str,
-}
-
-/// The six weapons.
-pub fn weapons() -> Vec<Weapon> {
-    let mut out = Vec::new();
-
-    // Rivet Punch: a pneumatic ram in a squat chamber
-    {
-        let mut body = Mesh::default();
-        body.cylinder(0, -4.0, 8.0, [0.0, 0.0], 4.5, 12);
-        body.cuboid([-6.0, -2.0, -8.0], [-1.0, 2.0, -2.0], 16.0); // grip
-        let mut ram = Mesh::default();
-        ram.cylinder(0, 8.0, 14.0, [0.0, 0.0], 2.0, 8);
-        ram.cuboid([14.0, -4.0, -4.0], [18.0, 4.0, 4.0], 16.0);
-        let mut hose = Mesh::default();
-        hose.cylinder(0, -6.0, 6.0, [4.0, 5.0], 1.0, 6);
-        let muzzle = [18.0, 0.0, 0.0];
-        out.push(Weapon {
-            name: "rivet_punch",
-            model: model("rivet_punch", vec![(body, DARK.into()), (ram, STEEL.into()), (hose, BRASS.into())], &[("tag_flash", Tag::at(muzzle))]),
-            muzzle,
-            flash: "amber",
-        });
-    }
-    // Pulse Carbine: a slim receiver, a barrel with cyan coil rings
-    {
-        let mut body = Mesh::default();
-        body.cuboid([-8.0, -1.5, -2.0], [10.0, 1.5, 2.5], 16.0);
-        body.cuboid([-3.0, -1.2, -7.0], [0.0, 1.2, -2.0], 16.0); // grip
-        body.cuboid([-16.0, -1.0, -3.0], [-8.0, 1.0, 1.0], 16.0); // stock
-        let mut barrel = Mesh::default();
-        barrel.cylinder(0, 10.0, 24.0, [0.0, 1.0], 1.0, 8);
-        let mut rings = Mesh::default();
-        for k in 0..4 {
-            let x = 12.0 + 3.0 * k as f32;
-            rings.cylinder(0, x, x + 1.2, [0.0, 1.0], 1.8, 10);
-        }
-        let muzzle = [24.0, 0.0, 1.0];
-        out.push(Weapon {
-            name: "pulse_carbine",
-            model: model("pulse_carbine", vec![(body, STEEL.into()), (barrel, DARK.into()), (rings, glow("cyan"))], &[("tag_flash", Tag::at(muzzle))]),
-            muzzle,
-            flash: "cyan",
-        });
-    }
-    // Scatter Coil: a wide flat body with three emitters side by side
-    {
-        let mut body = Mesh::default();
-        body.cuboid([-6.0, -6.0, -2.0], [12.0, 6.0, 3.0], 16.0);
-        body.cuboid([-3.0, -1.5, -8.0], [1.0, 1.5, -2.0], 16.0);
-        let mut emitters = Mesh::default();
-        let mut caps = Mesh::default();
-        for y in [-4.0, 0.0, 4.0] {
-            emitters.cylinder(0, 12.0, 20.0, [y, 0.5], 1.6, 8);
-            caps.cylinder(0, 19.0, 20.5, [y, 0.5], 1.2, 8);
-        }
-        let muzzle = [20.5, 0.0, 0.5];
-        out.push(Weapon {
-            name: "scatter_coil",
-            model: model("scatter_coil", vec![(body, DARK.into()), (emitters, COPPER.into()), (caps, glow("cyan"))], &[("tag_flash", Tag::at(muzzle))]),
-            muzzle,
-            flash: "cyan",
-        });
-    }
-    // Slag Lobber: a crucible on a short tube, with cooling fins
-    {
-        let mut body = Mesh::default();
-        body.cylinder(0, -4.0, 14.0, [0.0, 0.0], 3.0, 10);
-        body.cuboid([-3.0, -1.5, -8.0], [1.0, 1.5, -2.0], 16.0);
-        let mut crucible = Mesh::default();
-        crucible.cylinder(2, 2.0, 9.0, [2.0, 0.0], 4.0, 12);
-        let mut fins = Mesh::default();
-        for k in 0..4 {
-            let x = 4.0 + 2.5 * k as f32;
-            fins.cuboid([x, -4.5, -1.0], [x + 0.8, 4.5, 1.0], 16.0);
-        }
-        let mut melt = Mesh::default();
-        melt.cylinder(2, 8.8, 9.2, [2.0, 0.0], 3.4, 12);
-        let muzzle = [14.0, 0.0, 0.0];
-        out.push(Weapon {
-            name: "slag_lobber",
-            model: model("slag_lobber", vec![(body, DARK.into()), (crucible, BRASS.into()), (fins, STEEL.into()), (melt, glow("molten"))], &[("tag_flash", Tag::at(muzzle))]),
-            muzzle,
-            flash: "molten",
-        });
-    }
-    // Arc Welder: two electrodes with a gap, a gas tank underneath
-    {
-        let mut body = Mesh::default();
-        body.cuboid([-6.0, -2.0, -1.0], [8.0, 2.0, 3.0], 16.0);
-        body.cuboid([-3.0, -1.2, -7.0], [0.0, 1.2, -1.0], 16.0);
-        let mut tank = Mesh::default();
-        tank.cylinder(0, -4.0, 8.0, [0.0, -3.5], 2.2, 10);
-        let mut prongs = Mesh::default();
-        prongs.cylinder(0, 8.0, 18.0, [-1.6, 1.0], 0.7, 6);
-        prongs.cylinder(0, 8.0, 18.0, [1.6, 1.0], 0.7, 6);
-        let mut tips = Mesh::default();
-        tips.sphere([18.0, -1.6, 1.0], 0.9, 4, 6);
-        tips.sphere([18.0, 1.6, 1.0], 0.9, 4, 6);
-        let muzzle = [19.0, 0.0, 1.0];
-        out.push(Weapon {
-            name: "arc_welder",
-            model: model("arc_welder", vec![(body, STEEL.into()), (tank, BRASS.into()), (prongs, COPPER.into()), (tips, glow("violet"))], &[("tag_flash", Tag::at(muzzle))]),
-            muzzle,
-            flash: "violet",
-        });
-    }
-    // Coil Lance: a long rail wrapped in copper coils
-    {
-        let mut body = Mesh::default();
-        body.cuboid([-10.0, -1.5, -2.5], [6.0, 1.5, 2.0], 16.0);
-        body.cuboid([-3.0, -1.2, -8.0], [0.0, 1.2, -2.5], 16.0);
-        let mut rails = Mesh::default();
-        rails.cuboid([6.0, -1.8, 1.5], [32.0, -0.8, 2.5], 16.0);
-        rails.cuboid([6.0, 0.8, 1.5], [32.0, 1.8, 2.5], 16.0);
-        let mut coils = Mesh::default();
-        for k in 0..6 {
-            let x = 8.0 + 4.0 * k as f32;
-            coils.cylinder(0, x, x + 2.0, [0.0, 2.0], 2.6, 10);
-        }
-        let mut core = Mesh::default();
-        core.cylinder(0, 6.0, 31.0, [0.0, 2.0], 0.5, 6);
-        let muzzle = [32.0, 0.0, 2.0];
-        out.push(Weapon {
-            name: "coil_lance",
-            model: model("coil_lance", vec![(body, DARK.into()), (rails, STEEL.into()), (coils, COPPER.into()), (core, glow("amber"))], &[("tag_flash", Tag::at(muzzle))]),
-            muzzle,
-            flash: "amber",
-        });
-    }
-    out
 }
 
 /// A weapon's muzzle flash: two crossed quads at the origin (the engine
@@ -450,17 +310,6 @@ pub fn icon(name: &str) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_weapon_has_a_muzzle_tag_and_fits() {
-        let w = weapons();
-        assert_eq!(w.len(), 6);
-        for weapon in &w {
-            assert_eq!(weapon.model.tag_names, ["tag_flash"]);
-            let b = weapon.model.to_md3();
-            assert_eq!(&b[0..4], b"IDP3");
-        }
-    }
 
     #[test]
     fn every_item_of_the_list_has_a_model() {
