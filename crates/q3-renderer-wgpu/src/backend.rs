@@ -286,14 +286,23 @@ impl WgpuBackend {
         self.probe_face_size = size;
     }
 
-    /// Makes the shaders whose material maps are mostly metal reflect in
-    /// `r_ssr` ([`crate::reflect::MATERIAL_REFLECT`]); off by default.
+    /// Has the static pass reflect the reflection probes (`LitKey::env`);
+    /// off by default.
     pub fn set_env_reflections(&mut self, on: bool) {
         self.env_reflect = on;
     }
 
+    /// Makes the shaders whose material maps are mostly metal reflect in
+    /// `r_ssr` ([`crate::reflect::MATERIAL_REFLECT`]); off by default.
     pub fn set_metal_reflectors(&mut self, on: bool) {
         self.frame.borrow_mut().metal_reflect = on;
+    }
+
+    /// Makes the self-lit stages of the shaders with
+    /// `q3map_surfacelight` brighter than white by `gain`
+    /// ([`crate::stage::emissive_scale`]); 0, the default, for none.
+    pub fn set_emissive(&mut self, gain: f32) {
+        self.frame.borrow_mut().emissive = gain;
     }
 
     /// Draws the present step of every frame (and of screenshots) with

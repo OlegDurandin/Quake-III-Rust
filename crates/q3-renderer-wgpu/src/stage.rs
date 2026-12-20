@@ -327,6 +327,47 @@ fn model_diffuse_stage(tr: &TrRenderer, stage: usize) -> bool {
         && matches!(tr.back_end.current_entity, EntityRef::Scene(_))
 }
 
+/// How much brighter than white the shader's light makes a self-lit
+/// stage: `log10(q3map_surfacelight) / 4`, between 0.5 and 1.25 (lava's
+/// 150 about half of a ceiling lamp's 10000; the compiler scales the light
+/// by the area too, so this is only a hint).
+fn surface_light_weight(surface_light: f32) -> f32 {
+    (surface_light.max(1.0).log10() / 4.0).clamp(0.5, 1.25)
+}
+
+/// The colour scale of stage `stage` (our extension, stage.wgsl's
+/// `EMISSIVE`): `1 + gain * weight` for the self-lit stages of a shader
+/// with `q3map_surfacelight` (not a sky): its additive stages that are not
+/// lightmaps (the glow over a lamp's lit texture: `blendFunc GL_ONE
+/// GL_ONE`), and in a shader without a lightmap (lava, flames) its stages
+/// that are opaque or additive and not lit by the vertexes or the light
+/// grid. Lamps and lava then go above white in the HDR scene, so bloom
+/// picks them up and the tone curve keeps them bright. 1 for the rest and
+/// while `gain` ([`Frame::emissive`]) is 0. The light they give is in the
+/// lightmaps already (q3map's surface lights), so it lights nothing more.
+pub(crate) fn emissive_scale(tr: &TrRenderer, frame: &Frame, stage: usize) -> f32 {
+    let gain = frame.emissive;
+    let sh = &tr.tr.shaders[tr.tess.shader];
+    if gain <= 0.0 || sh.surface_light <= 0.0 || sh.is_sky {
+        return 1.0;
+    }
+    let st = &sh.stages[stage];
+    let lightmap = |st: &q3_renderer::ShaderStage| st.bundle.iter().any(|b| b.is_lightmap || b.vertex_lightmap);
+    if lightmap(st) || st.bundle[0].tc_gen == q3_renderer::TexCoordGen::EnvironmentMapped {
+        return 1.0;
+    }
+    let blend = st.state_bits & (GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS);
+    let additive = blend == GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE;
+    let unlit = !sh.stages.iter().any(lightmap)
+        && (blend == 0 || additive)
+        && matches!(st.rgb_gen, ColorGen::Identity | ColorGen::IdentityLighting | ColorGen::Waveform | ColorGen::Const);
+    if additive || unlit {
+        1.0 + gain * surface_light_weight(sh.surface_light)
+    } else {
+        1.0
+    }
+}
+
 /// Whether stage `stage` (just drawn) gets the static pass: an opaque
 /// lightmap-times-diffuse stage of an opaque shader.
 fn wants_static_pass(tr: &TrRenderer, lit: &LightingSettings, stage: usize, env: u32) -> bool {
@@ -383,7 +424,7 @@ impl WgpuTessSink {
                 };
                 let t0 = bind_animated_image(tr, frame, stage, 0);
                 let t1 = bind_animated_image(tr, frame, stage, 1);
-                let k = key(tr, frame, state_bits, cull, polygon_offset, tex_env);
+                let k = key(tr, frame, state_bits, cull, polygon_offset, tex_env).with_emissive(emissive_scale(tr, frame, stage));
                 frame.draw(k, t0, Some(t1), indices, base);
                 if stage == 0 {
                     self.shadow_caster(tr, frame, base, indices, t0, state_bits);
@@ -406,7 +447,7 @@ impl WgpuTessSink {
                 } else {
                     bind_animated_image(tr, frame, stage, 0)
                 };
-                let k = key(tr, frame, state_bits, cull, polygon_offset, TexEnv::None);
+                let k = key(tr, frame, state_bits, cull, polygon_offset, TexEnv::None).with_emissive(emissive_scale(tr, frame, stage));
                 frame.draw(k, t0, None, indices, base);
                 if stage == 0 {
                     self.shadow_caster(tr, frame, base, indices, t0, state_bits);
@@ -952,5 +993,30 @@ impl TessSink for WgpuTessSink {
         }
         frame.batch_indices = None;
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_light_weight_grows_with_the_light() {
+        assert_eq!(surface_light_weight(0.0), 0.5);
+        assert_eq!(surface_light_weight(10.0), 0.5);
+        let lava = surface_light_weight(150.0);
+        let lamp = surface_light_weight(10_000.0);
+        assert!(lava > 0.5 && lava < lamp, "{lava} {lamp}");
+        assert!((lamp - 1.0).abs() < 1e-6);
+        assert_eq!(surface_light_weight(500_000.0), 1.25);
+    }
+
+    #[test]
+    fn emissive_key_is_none_at_one_or_less() {
+        let t = crate::pipelines::TargetFormats { color: wgpu::TextureFormat::Rgba16Float, sample_count: 1, depth: None };
+        let k = PipelineKey::new(GLS_DEFAULT, CullType::FrontSided, false, false, TexEnv::None, false, t);
+        assert_eq!(k.with_emissive(1.0), k);
+        assert_eq!(k.with_emissive(0.5), k);
+        assert_eq!(k.with_emissive(3.0).emissive, 300);
     }
 }

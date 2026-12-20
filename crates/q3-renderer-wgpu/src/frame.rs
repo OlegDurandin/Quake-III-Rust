@@ -140,6 +140,9 @@ pub struct Frame {
     /// Metals of the material maps reflect too ([`crate::reflect`];
     /// another back end's choice).
     pub metal_reflect: bool,
+    /// The self-lit stages' gain (our extension, another back end's
+    /// choice; 0, the default, for none): [`crate::stage::emissive_scale`].
+    pub emissive: f32,
     /// The static pass reflects the reflection probes (`LitKey::env`):
     /// asked for and the map's probes are ready.
     pub env: bool,
@@ -186,6 +189,7 @@ impl Frame {
             motion: Default::default(),
             ssr: false,
             metal_reflect: false,
+            emissive: 0.0,
             env: false,
             reflect: Vec::new(),
             reflect_start: 0,

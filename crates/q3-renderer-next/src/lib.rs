@@ -145,6 +145,10 @@ struct NextCvars {
     particles: CvarRef,
     /// `r_decals`: the projected decals of the map's `fx_decal`.
     decals: CvarRef,
+    /// `r_emissive`: how much brighter than white the self-lit stages of
+    /// lamps and lava go (`q3_renderer_wgpu::WgpuBackend::set_emissive`);
+    /// 0 as retail.
+    emissive: CvarRef,
 }
 
 /// `r_pbr` (archived, latched: the lit pipelines are made in `R_Init`):
@@ -261,6 +265,7 @@ impl NextBackend {
             self.gi.set(GiSettings { mode: GiMode::from_cvar(c.gi.integer()), strength: finite(c.gi_strength.value(), 16.0) });
             self.particles.set(ParticleSettings { enabled: c.particles.integer() != 0 });
             self.decal_settings.set(DecalSettings { enabled: c.decals.integer() != 0 });
+            self.base.set_emissive(finite(c.emissive.value(), 8.0));
         }
     }
 }
@@ -277,6 +282,7 @@ impl Backend for NextBackend {
             gi_strength: com.cvars.get("r_giStrength", "1", flags::ARCHIVE),
             particles: com.cvars.get("r_particles", "1", flags::ARCHIVE),
             decals: com.cvars.get("r_decals", "1", flags::ARCHIVE),
+            emissive: com.cvars.get("r_emissive", "2", flags::ARCHIVE),
         });
         self.read_cvars();
         self.cubic_lightmaps = cubic_lightmaps_enabled(com);
