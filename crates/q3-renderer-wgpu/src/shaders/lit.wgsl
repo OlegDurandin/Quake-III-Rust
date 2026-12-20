@@ -17,7 +17,8 @@
 //
 // The shadowed dlight pass (r_dlightShadows) is this file with
 // dlight_shadow in place of its stub, and group 2 bound; tc1.x is then the
-// light's slot.
+// light's slot. The static pass with reflection probes (LitKey::env) is
+// this file with env.wgsl in place of env_light's stub, and group 3 bound.
 //
 // Every vector is in the entity's local space (tess.xyz's): the dlight
 // vector, the light direction, the normal and the view origin come from
@@ -31,6 +32,10 @@ override SPECULAR: bool = false;
 override DELUXE: bool = false;
 override SPECULAR_SCALE: f32 = 0.25;
 override CLIP_PLANE: bool = false;
+// the scales of a metal's and a dielectric's reflection of the reflection
+// probes (env_light)
+const ENV_METAL: f32 = 0.5;
+const ENV_DIELECTRIC: f32 = 1.0;
 
 struct DrawUniforms {
     modelview: mat4x4<f32>,
@@ -176,6 +181,15 @@ fn dlight_shadow(l: vec3<f32>, n: vec3<f32>, slot: f32) -> f32 {
     return 1.0;
 }
 
+// The environment's reflection at `pos` (local space) for the normal `n`,
+// the direction to the eye `v` and roughness `rough` (0..1), alpha 1; or
+// none (alpha 0). This stub is replaced by env.wgsl in the module of the
+// static pass with reflection probes (pipelines::lit_env_source); keep its
+// text as pipelines.rs's ENV_STUB.
+fn env_light(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let ng = geometric_normal(i);
@@ -239,6 +253,30 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         // lightmap times the albedo) instead of being added
         if (SPECULAR && material(lum).y > 0.5) {
             out = vec4<f32>(0.0, 0.0, 0.0, ratio + (1.0 - a) * specular(nb, l, v, lum));
+        }
+        // the environment's reflection (reflection probes): an authored
+        // material's roughness, else rough by the luminance; none where
+        // the lightmap is dark (the probe sees the lit room, not the
+        // corner)
+        let mat = material(lum);
+        let rough = select(0.8 - 0.4 * clamp(lum, 0.0, 1.0), mat.x, mat.z > 0.0);
+        let e = env_light(i.pos, nb, v, rough);
+        if (e.a > 0.0) {
+            let nv = clamp(dot(nb, v), 0.0, 1.0);
+            let occ = clamp(luminance(lm) * 2.0, 0.0, 1.0);
+            if (mat.y > 0.5) {
+                // a metal reflects in its own colour: the blend multiplies
+                // what is on screen (albedo times lightmap), so the
+                // reflection over the lightmap; added to the map's own
+                // light, which stays (the look of the game)
+                let refl = luminance(e.rgb) / max(luminance(lm), 0.05);
+                out.a = out.a + min(refl, 4.0) * (ENV_METAL * occ);
+            } else {
+                // Schlick with a dielectric's 0.04, the grazing rise
+                // damped by roughness
+                let f = 0.04 + (max(1.0 - rough, 0.04) - 0.04) * pow(1.0 - nv, 5.0);
+                out = vec4<f32>(out.rgb + e.rgb * (f * occ * ENV_DIELECTRIC), out.a);
+            }
         }
     } else {
         // the model specular from the entity's light

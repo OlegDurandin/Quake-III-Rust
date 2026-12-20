@@ -140,6 +140,9 @@ pub struct Frame {
     /// Metals of the material maps reflect too ([`crate::reflect`];
     /// another back end's choice).
     pub metal_reflect: bool,
+    /// The static pass reflects the reflection probes (`LitKey::env`):
+    /// asked for and the map's probes are ready.
+    pub env: bool,
     /// The reflective surfaces of the recorded views ([`crate::reflect`]).
     pub reflect: Vec<ReflectDraw>,
     /// The first of [`Frame::reflect`] not yet given to an
@@ -183,6 +186,7 @@ impl Frame {
             motion: Default::default(),
             ssr: false,
             metal_reflect: false,
+            env: false,
             reflect: Vec::new(),
             reflect_start: 0,
             volumetric: false,

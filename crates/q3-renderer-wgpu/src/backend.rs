@@ -237,6 +237,8 @@ pub struct WgpuBackend {
     probe_face_size: u32,
     probe_set: Option<Rc<q3_renderer::probes::ProbeSet>>,
     probes: Option<crate::probes::ProbeMaps>,
+    /// The static pass reflects the probes (another back end's choice).
+    env_reflect: bool,
 }
 
 impl WgpuBackend {
@@ -272,6 +274,7 @@ impl WgpuBackend {
             probe_face_size: 0,
             probe_set: None,
             probes: None,
+            env_reflect: false,
         }
     }
 
@@ -285,6 +288,10 @@ impl WgpuBackend {
 
     /// Makes the shaders whose material maps are mostly metal reflect in
     /// `r_ssr` ([`crate::reflect::MATERIAL_REFLECT`]); off by default.
+    pub fn set_env_reflections(&mut self, on: bool) {
+        self.env_reflect = on;
+    }
+
     pub fn set_metal_reflectors(&mut self, on: bool) {
         self.frame.borrow_mut().metal_reflect = on;
     }
@@ -428,6 +435,7 @@ impl WgpuBackend {
         self.post = post_cvars(cv);
         f.ssr = self.post.ssr.is_some();
         f.volumetric = self.post.volumetric.is_some();
+        f.env = self.env_reflect && self.probes.as_ref().is_some_and(|m| m.ready() && self.probe_set.as_ref().is_some_and(|s| Rc::ptr_eq(s, &m.set)));
         drop(f);
     }
 
@@ -961,6 +969,14 @@ impl WgpuBackend {
             gpu.queue.write_buffer(&gfx.uniforms.buffer, 0, &ubytes);
         }
 
+        // the probes for the static pass's reflections (their mip levels
+        // made on first use, before the passes reading them)
+        let env_group = if frame.ops.iter().any(|op| matches!(op, Op::Draw(d) if d.key.lit.env)) {
+            self.probes.as_mut().and_then(|m| m.env_group(device, encoder, pipelines.env_bind_group_layout())).cloned()
+        } else {
+            None
+        };
+
         // pipelines and texture bind groups of the draws
         let mut resolved = Vec::with_capacity(frame.ops.len());
         for op in &frame.ops {
@@ -989,6 +1005,8 @@ impl WgpuBackend {
         // what group 2 of the current pass holds: 1 the sun's maps, 2 the
         // dlights'
         let mut group2 = 0u8;
+        // group 3 of the current pass holds the probes (LitKey::env)
+        let mut group3 = false;
         for (op, res) in frame.ops.iter().zip(&resolved) {
             match op {
                 Op::ShadowMap(i) => {
@@ -1139,6 +1157,7 @@ impl WgpuBackend {
                             p.set_vertex_buffer(0, gfx.vertices.buffer.slice(..));
                             p.set_index_buffer(gfx.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
                             group2 = 0;
+                            group3 = false;
                             cur_pipeline = None;
                             cur_viewport = None;
                             cur_uniform = None;
@@ -1175,6 +1194,14 @@ impl WgpuBackend {
                         if group2 != 2 {
                             group2 = 2;
                             p.set_bind_group(2, shadow.group(), &[ShadowTarget::offset(v)]);
+                        }
+                    } else if d.key.lit.env {
+                        // the static pass with reflections: the probes in
+                        // group 3 (none since the map changed: not drawn)
+                        let Some(env) = &env_group else { continue };
+                        if !group3 {
+                            group3 = true;
+                            p.set_bind_group(3, env, &[]);
                         }
                     }
                     if cur_pipeline != Some(d.key) {

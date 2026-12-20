@@ -33,7 +33,9 @@
 //!   light grid (`q3_renderer::light_bounce`, `r_lightBounce`).
 //! - reflection probes: cube maps of the world captured at a map's first
 //!   frames, where `r_ssr`'s rays miss (`r_probes`); metals of the
-//!   material maps reflect (`r_ssrMetals`).
+//!   material maps reflect (`r_ssrMetals`); the lit shader reflects
+//!   them on lightmapped walls and floors, blurred by roughness
+//!   (`r_envReflect`).
 
 pub mod ao;
 pub mod decals;
@@ -283,6 +285,9 @@ impl Backend for NextBackend {
         // metals reflect in r_ssr too, 0 only retail's chrome and metal
         // floors
         self.base.set_metal_reflectors(com.cvars.get("r_ssrMetals", "1", flags::ARCHIVE | flags::LATCH).integer() != 0);
+        // r_envReflect (archived, latched): 1 (default) the static pass
+        // reflects the reflection probes (needs r_probes), 0 not
+        self.base.set_env_reflections(com.cvars.get("r_envReflect", "1", flags::ARCHIVE | flags::LATCH).integer() != 0);
         self.base.set_shader_patches(shader_patches(com));
         self.base.request_features(gi::FEATURES);
         let stages: Vec<Box<dyn ViewStage>> = vec![

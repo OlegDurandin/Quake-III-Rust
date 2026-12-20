@@ -118,6 +118,20 @@ pub fn lit_shadow_wgsl() -> String {
     LIT_WGSL.replace(DLIGHT_SHADOW_STUB, DLIGHT_SHADOW_WGSL)
 }
 
+/// WGSL of the environment's reflection from the reflection probes (our
+/// extension), which takes the place of [`ENV_STUB`] in [`LIT_WGSL`] for
+/// the static pass with [`LitKey::env`]; group 3 is then
+/// [`PipelineCache::env_bind_group_layout`] ([`crate::probes`]).
+pub const ENV_WGSL: &str = include_str!("shaders/env.wgsl");
+
+/// The stub of `env_light` in lit.wgsl (no group 3: no reflection).
+pub const ENV_STUB: &str = "fn env_light(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n";
+
+/// [`LIT_WGSL`] with the probes' reflection, patched.
+pub fn lit_env_source(patches: &[ShaderPatch]) -> String {
+    patch_source(&LIT_WGSL.replace(ENV_STUB, ENV_WGSL), patches)
+}
+
 /// A replacement of one function of the lit and sun shadow shaders, by
 /// which another back end changes the lighting without copying the
 /// shaders ([`PipelineCache::with_patches`]). `stub` is the function's
@@ -328,6 +342,9 @@ pub struct LitKey {
     /// with [`DLIGHT_SHADOW_WGSL`], group 2 the maps
     /// ([`crate::dlightshadow`]).
     pub dlight_shadow: bool,
+    /// The static pass with the environment's reflection from the
+    /// reflection probes: lit.wgsl with [`ENV_WGSL`], group 3 the probes.
+    pub env: bool,
 }
 
 /// Group 0 binding 0 (`DrawUniforms` in stage.wgsl), bound with a dynamic
@@ -693,6 +710,8 @@ pub struct PipelineCache {
     lit_module: wgpu::ShaderModule,
     /// lit.wgsl with the dlight shadow lookup ([`lit_shadow_wgsl`]).
     lit_shadow_module: wgpu::ShaderModule,
+    /// lit.wgsl with the probes' reflection ([`lit_env_source`]).
+    lit_env_module: wgpu::ShaderModule,
     shadow_module: wgpu::ShaderModule,
     view_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
@@ -700,6 +719,10 @@ pub struct PipelineCache {
     /// Group 2 of the sun shadow receivers, and their layout.
     shadow_layout: wgpu::BindGroupLayout,
     receive_layout: wgpu::PipelineLayout,
+    /// Group 3 of the static pass with reflection probes, and its layout
+    /// (group 2 unused).
+    env_layout: wgpu::BindGroupLayout,
+    env_pipeline_layout: wgpu::PipelineLayout,
     polygon_offset: PolygonOffset,
     line_mode: bool,
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
@@ -723,6 +746,8 @@ impl PipelineCache {
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit"), source: wgpu::ShaderSource::Wgsl(lit_source(false, patches).into()) });
         let lit_shadow_module = device
             .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit dlight shadow"), source: wgpu::ShaderSource::Wgsl(lit_source(true, patches).into()) });
+        let lit_env_module =
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit env"), source: wgpu::ShaderSource::Wgsl(lit_env_source(patches).into()) });
         let shadow_module =
             device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 sun shadow"), source: wgpu::ShaderSource::Wgsl(patch_source(SHADOW_WGSL, patches).into()) });
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -799,17 +824,53 @@ impl PipelineCache {
             bind_group_layouts: &[Some(&view_layout), Some(&texture_layout), Some(&shadow_layout)],
             immediate_size: 0,
         });
+        let env_entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let env_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("q3 reflection probes"),
+            entries: &[
+                env_entry(
+                    0,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::CubeArray,
+                        multisampled: false,
+                    },
+                ),
+                env_entry(1, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                env_entry(
+                    2,
+                    wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                ),
+                env_entry(
+                    3,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                ),
+                env_entry(4, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+            ],
+        });
+        let env_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("q3 lit env"),
+            bind_group_layouts: &[Some(&view_layout), Some(&texture_layout), None, Some(&env_layout)],
+            immediate_size: 0,
+        });
         let line_mode = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         PipelineCache {
             module,
             lit_module,
             lit_shadow_module,
+            lit_env_module,
             shadow_module,
             view_layout,
             texture_layout,
             pipeline_layout,
             shadow_layout,
             receive_layout,
+            env_layout,
+            env_pipeline_layout,
             polygon_offset,
             line_mode,
             pipelines: HashMap::new(),
@@ -823,6 +884,13 @@ impl PipelineCache {
     /// offset).
     pub fn shadow_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.shadow_layout
+    }
+
+    /// Group 3 layout of the static pass with [`LitKey::env`]: the probes'
+    /// cube array, its sampler, the probes (storage), the cell grid
+    /// (`texture_3d<u32>`) and the grid's uniforms (env.wgsl).
+    pub fn env_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.env_layout
     }
 
     /// The depth-only pipeline drawing a sun shadow caster under alpha
@@ -928,6 +996,8 @@ impl PipelineCache {
             (&self.shadow_module, &shadow_constants, LitVertex::LAYOUT)
         } else if l.dlight_shadow {
             (&self.lit_shadow_module, &lit_constants, LitVertex::LAYOUT)
+        } else if l.env {
+            (&self.lit_env_module, &lit_constants, LitVertex::LAYOUT)
         } else if lit {
             (&self.lit_module, &lit_constants, LitVertex::LAYOUT)
         } else {
@@ -938,6 +1008,8 @@ impl PipelineCache {
             (&self.receive_layout, "vs_receive", "fs_receive")
         } else if l.dlight_shadow {
             (&self.receive_layout, "vs_main", "fs_main")
+        } else if l.env {
+            (&self.env_pipeline_layout, "vs_main", "fs_main")
         } else {
             (&self.pipeline_layout, "vs_main", "fs_main")
         };

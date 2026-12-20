@@ -376,7 +376,9 @@ mod tests {
                 for bits in 0..32u32 {
                     // the dlight pass's shadowed variant too
                     let dlight_shadow = bits & 16 != 0 && pass == LitPass::Dlight;
-                    let lit = LitKey { pass, normal_map: bits & 1 != 0, specular: bits & 2 != 0, deluxe: bits & 4 != 0, specular_scale: 250, dlight_shadow };
+                    // and the static pass's with the probes' reflection
+                    let env = bits & 16 != 0 && pass == LitPass::Static;
+                    let lit = LitKey { pass, normal_map: bits & 1 != 0, specular: bits & 2 != 0, deluxe: bits & 4 != 0, specular_scale: 250, dlight_shadow, env };
                     let k = PipelineKey::new(q3_renderer::GLS_DEPTHFUNC_EQUAL, CullType::FrontSided, false, false, TexEnv::None, bits & 8 != 0, targets());
                     cache.get(&device, k.with_lit(lit));
                 }
@@ -471,7 +473,7 @@ mod tests {
 
             let stage_key = PipelineKey::new(GLS_DEPTHMASK_TRUE, CullType::TwoSided, false, false, TexEnv::Modulate, false, targets());
             let stage_pipeline = cache.get(&device, stage_key).clone();
-            let lit_key = LitKey { pass: LitPass::Static, normal_map: true, specular: false, deluxe: true, specular_scale: 250, dlight_shadow: false };
+            let lit_key = LitKey { pass: LitPass::Static, normal_map: true, specular: false, deluxe: true, specular_scale: 250, dlight_shadow: false, env: false };
             let static_key = PipelineKey::new(q3_renderer::GLS_DEPTHFUNC_EQUAL, CullType::TwoSided, false, false, TexEnv::None, false, targets()).with_lit(lit_key);
             let static_pipeline = cache.get(&device, static_key).clone();
 

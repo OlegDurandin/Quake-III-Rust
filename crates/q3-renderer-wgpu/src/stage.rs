@@ -294,6 +294,7 @@ fn lit_key(lit: &LightingSettings, pass: LitPass, normal_map: bool) -> LitKey {
         deluxe: lit.deluxe && pass == LitPass::Static,
         specular_scale: (lit.specular_scale * 1000.0).round() as u16,
         dlight_shadow: false,
+        env: false,
     }
 }
 
@@ -691,7 +692,10 @@ impl WgpuTessSink {
         }
         let lit = self.lit;
         let normal = normal_binding(tr, &lit, diffuse);
-        let lit_key = lit_key(&lit, LitPass::Static, normal.is_some());
+        // the probes' reflection: world surfaces only (the shader takes the
+        // local position for the world's), never in a probe's own face
+        let env = frame.env && tr.back_end.current_entity == EntityRef::World && tr.back_end.refdef.probe_layer.is_none();
+        let lit_key = LitKey { env, ..lit_key(&lit, LitPass::Static, normal.is_some()) };
         let view = ori.view_origin;
         let t = &*tr.tess;
         let grid = &self.grid;
