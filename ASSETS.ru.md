@@ -48,6 +48,14 @@
 | `gfx/fv/console.tga`, `glow.tga` | `console_image`, `glow_image`: стальные панели, заклёпки, отсвет печи | оригинал, GPL-2.0-or-later |
 | `gfx/fv/menuback.tga` | `menuback_image`: силуэт литейного цеха на фоне отсвета расплава | оригинал, GPL-2.0-or-later |
 | `scripts/fv_engine.shader` | `SHADERS`: консоль, фон меню, лист символов, white | оригинал, GPL-2.0-or-later |
+| `models/players/drone/*`, `scripts/fv_drone.shader` | `drone`: три MD3-части ремонтного дрона, позы, `animation.cfg`, скины, текстуры корпуса и иконки, шейдеры линзы | оригинал, GPL-2.0-or-later |
+| `models/fv/weapons/*`, `models/fv/items/*`, `models/fv/*.tga`, `models/gibs/*`, `icons/fv/*`, `scripts/fv_kit.shader` | `kit`: шесть видов оружия, их вспышки, рука, сгусток шлака, подбираемые предметы, обломки, текстуры металла и вспышек, иконки, шейдеры | оригинал, GPL-2.0-or-later |
+| `textures/fv/concrete.*`, `metal_panel.*`, `painted_metal.*` | `materials` эталонной комнаты (выше) | оригинал, GPL-2.0-or-later |
+| `textures/fv/scorched_steel.*` | `arena::scorched_steel`: полосы цветов побежалости, копоть, кованый рельеф | оригинал, GPL-2.0-or-later |
+| `textures/fv/slag.tga`, `lamp.tga` | `arena::slag`: расплав под треснувшей коркой; `arena::lamp`: рассеиватель за проволочной решёткой | оригинал, GPL-2.0-or-later |
+| `env/fv/sky_*.tga` | `arena::sky_images`: бледная холодная облачность | оригинал, GPL-2.0-or-later |
+| `scripts/fv_arena.shader` | `arena::shader_text`: небо, шлак, лампа, триггер прыжковых площадок | оригинал, GPL-2.0-or-later |
+| `maps/fv_pour_hall.bsp` | `arena::map_text` (Pour Hall), скомпилирована Rust-q3map (BSP, vis, light) | оригинал, GPL-2.0-or-later |
 
 ## Через какие инструменты проходит контент
 

@@ -80,6 +80,21 @@ reads no file from the retail paks. `tools/ferrovane/check.sh` checks it
 before a release: the game runs with an empty retail directory, and the
 binary and data hold no Quake names.
 
+## The arena: the Pour Hall
+
+`fv_pour_hall` (`crates/fv-content/src/arena.rs`), 2304×1536 units,
+448 high. A casting floor in the middle with a channel of molten slag
+across it (it burns; one bridge over it), a raised wing at each end lit
+cold through a skylight, gantries along both long walls (stairs up from
+the wings' corners, two jump pads from the floor), four steel pillars
+holding the roof beams, and work lamps hung under the beams. All six
+weapons but the Rivet Punch lie in the hall (the Coil Lance and the Arc
+Welder on the gantries, the Slag Lobber on a wing); the heavy plating is
+on the bridge. Eight starts. `fvdata` compiles it with our q3map (BSP,
+vis, light with `-extra -dirty`). On the `next` renderer at 2560×1440 on
+the M5 Pro a walk over its six views runs at about 246 fps (frames
+2–12 ms).
+
 ## Steps
 
 Each step is a small commit; `cargo test` and clippy after each.
@@ -94,5 +109,5 @@ Each step is a small commit; `cargo test` and clippy after each.
    weapon models and effects.
 5. Opponents: drone models with animation, bot data files, AAS.
 6. Sound and music, synthesized.
-7. The arena level.
+7. The arena level (done: the Pour Hall, above).
 8. Packaging (`.app`, icon), the trademark check, screenshots and FPS.

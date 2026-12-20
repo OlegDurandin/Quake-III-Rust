@@ -8,6 +8,10 @@ publish = false
 
 [dependencies]
 q3-content.workspace = true
+q3-map.workspace = true
+
+[dev-dependencies]
+q3-bg.workspace = true
 
 [[bin]]
 name = "fvdata"

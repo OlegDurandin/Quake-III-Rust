@@ -36,7 +36,10 @@ pub struct Tag {
 impl Tag {
     /// A tag at `origin` with the model's own axes.
     pub fn at(origin: [f32; 3]) -> Tag {
-        Tag { origin, axis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }
+        Tag {
+            origin,
+            axis: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        }
     }
 
     /// A tag at `origin` turned by `pitch` (about y, nose down positive)
@@ -47,7 +50,10 @@ impl Tag {
         let forward = [cp * cy, cp * sy, -sp];
         let left = [-sy, cy, 0.0];
         let up = [sp * cy, sp * sy, cp];
-        Tag { origin, axis: [forward, left, up] }
+        Tag {
+            origin,
+            axis: [forward, left, up],
+        }
     }
 }
 
@@ -111,8 +117,19 @@ impl Model {
     /// match, or if it exceeds the engine's limits (1000 vertices, 64
     /// surfaces).
     pub fn to_md3(&self) -> Vec<u8> {
-        assert!(self.frames > 0 && self.surfaces.len() <= 32, "{}: frames or surfaces", self.name);
-        assert_eq!(self.tags.len(), if self.tag_names.is_empty() { self.tags.len() } else { self.frames });
+        assert!(
+            self.frames > 0 && self.surfaces.len() <= 32,
+            "{}: frames or surfaces",
+            self.name
+        );
+        assert_eq!(
+            self.tags.len(),
+            if self.tag_names.is_empty() {
+                self.tags.len()
+            } else {
+                self.frames
+            }
+        );
         let mut out = Vec::new();
         let header = 108;
         let frames_size = 56 * self.frames;
@@ -143,7 +160,10 @@ impl Model {
             for _ in 0..3 {
                 put_f32(&mut out, 0.0);
             }
-            let r = (0..3).map(|k| lo[k].abs().max(hi[k].abs()).powi(2)).sum::<f32>().sqrt();
+            let r = (0..3)
+                .map(|k| lo[k].abs().max(hi[k].abs()).powi(2))
+                .sum::<f32>()
+                .sqrt();
             put_f32(&mut out, r);
             put_str(&mut out, &format!("frame{f}"), 16);
         }
@@ -165,10 +185,31 @@ impl Model {
         // surfaces
         for s in &self.surfaces {
             let nv = s.st.len();
-            assert!(nv > 0 && nv < 1000, "{}/{}: {nv} vertices", self.name, s.name);
-            assert_eq!(s.frames.len(), self.frames, "{}/{}: frames", self.name, s.name);
-            assert!(s.frames.iter().all(|f| f.len() == nv), "{}/{}: vertices per frame", self.name, s.name);
-            assert!(s.triangles.iter().flatten().all(|&i| (i as usize) < nv), "{}/{}: index", self.name, s.name);
+            assert!(
+                nv > 0 && nv < 1000,
+                "{}/{}: {nv} vertices",
+                self.name,
+                s.name
+            );
+            assert_eq!(
+                s.frames.len(),
+                self.frames,
+                "{}/{}: frames",
+                self.name,
+                s.name
+            );
+            assert!(
+                s.frames.iter().all(|f| f.len() == nv),
+                "{}/{}: vertices per frame",
+                self.name,
+                s.name
+            );
+            assert!(
+                s.triangles.iter().flatten().all(|&i| (i as usize) < nv),
+                "{}/{}: index",
+                self.name,
+                s.name
+            );
             let start = out.len();
             let shaders = 108;
             let tris = shaders + 68;
@@ -202,7 +243,10 @@ impl Model {
             for frame in &s.frames {
                 for v in frame {
                     for k in 0..3 {
-                        let q = (v.pos[k] * 64.0).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                        let q = (v.pos[k] * 64.0)
+                            .round()
+                            .clamp(i16::MIN as f32, i16::MAX as f32)
+                            as i16;
                         out.extend_from_slice(&q.to_le_bytes());
                     }
                     out.extend_from_slice(&encode_normal(v.normal).to_le_bytes());
@@ -230,7 +274,11 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 fn normalize(a: [f32; 3]) -> [f32; 3] {
@@ -245,7 +293,10 @@ impl Mesh {
         let n = normalize(cross(sub(p[1], p[0]), sub(p[3], p[0])));
         let base = self.verts.len() as u32;
         for i in 0..4 {
-            self.verts.push(Vertex { pos: p[i], normal: n });
+            self.verts.push(Vertex {
+                pos: p[i],
+                normal: n,
+            });
             self.st.push(uv[i]);
         }
         self.triangles.push([base, base + 1, base + 2]);
@@ -259,18 +310,44 @@ impl Mesh {
         let [x1, y1, z1] = hi;
         let t = |a: f32, b: f32| [a / tile, b / tile];
         // +x, -x, +y, -y, +z, -z
-        self.quad([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], [t(y0, z0), t(y1, z0), t(y1, z1), t(y0, z1)]);
-        self.quad([[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]], [t(y1, z0), t(y0, z0), t(y0, z1), t(y1, z1)]);
-        self.quad([[x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]], [t(x1, z0), t(x0, z0), t(x0, z1), t(x1, z1)]);
-        self.quad([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [t(x0, z0), t(x1, z0), t(x1, z1), t(x0, z1)]);
-        self.quad([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [t(x0, y0), t(x1, y0), t(x1, y1), t(x0, y1)]);
-        self.quad([[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]], [t(x0, y1), t(x1, y1), t(x1, y0), t(x0, y0)]);
+        self.quad(
+            [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+            [t(y0, z0), t(y1, z0), t(y1, z1), t(y0, z1)],
+        );
+        self.quad(
+            [[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]],
+            [t(y1, z0), t(y0, z0), t(y0, z1), t(y1, z1)],
+        );
+        self.quad(
+            [[x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]],
+            [t(x1, z0), t(x0, z0), t(x0, z1), t(x1, z1)],
+        );
+        self.quad(
+            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+            [t(x0, z0), t(x1, z0), t(x1, z1), t(x0, z1)],
+        );
+        self.quad(
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+            [t(x0, y0), t(x1, y0), t(x1, y1), t(x0, y1)],
+        );
+        self.quad(
+            [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]],
+            [t(x0, y1), t(x1, y1), t(x1, y0), t(x0, y0)],
+        );
     }
 
     /// A cylinder along `axis` (0 x, 1 y, 2 z) from `a` to `b` on it, at
     /// (`c0`, `c1`) on the other two axes, `radius`, `sides` facets, with
     /// caps.
-    pub fn cylinder(&mut self, axis: usize, a: f32, b: f32, centre: [f32; 2], radius: f32, sides: usize) {
+    pub fn cylinder(
+        &mut self,
+        axis: usize,
+        a: f32,
+        b: f32,
+        centre: [f32; 2],
+        radius: f32,
+        sides: usize,
+    ) {
         let (u, v) = match axis {
             0 => (1, 2),
             1 => (2, 0),
@@ -284,14 +361,25 @@ impl Mesh {
             p
         };
         for i in 0..sides {
-            let (a0, a1) = (i as f32 / sides as f32 * TAU, (i + 1) as f32 / sides as f32 * TAU);
+            let (a0, a1) = (
+                i as f32 / sides as f32 * TAU,
+                (i + 1) as f32 / sides as f32 * TAU,
+            );
             let (s0, s1) = (i as f32 / sides as f32, (i + 1) as f32 / sides as f32);
             let base = self.verts.len() as u32;
-            for (t, ang, uv) in [(a, a0, [s0, 0.0]), (a, a1, [s1, 0.0]), (b, a1, [s1, 1.0]), (b, a0, [s0, 1.0])] {
+            for (t, ang, uv) in [
+                (a, a0, [s0, 0.0]),
+                (a, a1, [s1, 0.0]),
+                (b, a1, [s1, 1.0]),
+                (b, a0, [s0, 1.0]),
+            ] {
                 let mut n = [0.0; 3];
                 n[u] = ang.cos();
                 n[v] = ang.sin();
-                self.verts.push(Vertex { pos: point(t, ang), normal: n });
+                self.verts.push(Vertex {
+                    pos: point(t, ang),
+                    normal: n,
+                });
                 self.st.push(uv);
             }
             self.triangles.push([base, base + 1, base + 2]);
@@ -309,14 +397,21 @@ impl Mesh {
             self.st.push([0.5, 0.5]);
             for i in 0..sides {
                 let ang = i as f32 / sides as f32 * TAU;
-                self.verts.push(Vertex { pos: point(t, ang), normal: n });
+                self.verts.push(Vertex {
+                    pos: point(t, ang),
+                    normal: n,
+                });
                 self.st.push([0.5 + 0.5 * ang.cos(), 0.5 + 0.5 * ang.sin()]);
             }
             for i in 0..sides as u32 {
                 let (p, q) = (base + 1 + i, base + 1 + (i + 1) % sides as u32);
                 // (u, v, axis) is right-handed, so p → q turns about
                 // +axis: counter-clockwise seen from the far cap's outside
-                self.triangles.push(if sign > 0.0 { [base, p, q] } else { [base, q, p] });
+                self.triangles.push(if sign > 0.0 {
+                    [base, p, q]
+                } else {
+                    [base, q, p]
+                });
             }
         }
     }
@@ -329,8 +424,16 @@ impl Mesh {
             for s in 0..=sides {
                 let th = s as f32 / sides as f32 * TAU;
                 let n = [phi.sin() * th.cos(), phi.sin() * th.sin(), phi.cos()];
-                self.verts.push(Vertex { pos: [centre[0] + radius * n[0], centre[1] + radius * n[1], centre[2] + radius * n[2]], normal: n });
-                self.st.push([s as f32 / sides as f32, r as f32 / rings as f32]);
+                self.verts.push(Vertex {
+                    pos: [
+                        centre[0] + radius * n[0],
+                        centre[1] + radius * n[1],
+                        centre[2] + radius * n[2],
+                    ],
+                    normal: n,
+                });
+                self.st
+                    .push([s as f32 / sides as f32, r as f32 / rings as f32]);
             }
         }
         let row = sides as u32 + 1;
@@ -372,7 +475,8 @@ impl Mesh {
         let base = self.verts.len() as u32;
         self.verts.extend_from_slice(&other.verts);
         self.st.extend_from_slice(&other.st);
-        self.triangles.extend(other.triangles.iter().map(|t| t.map(|i| i + base)));
+        self.triangles
+            .extend(other.triangles.iter().map(|t| t.map(|i| i + base)));
     }
 
     /// A one-frame surface of this mesh.
@@ -393,7 +497,11 @@ pub fn static_model(name: &str, surfaces: Vec<Surface>, tags: &[(&str, Tag)]) ->
         name: name.to_owned(),
         frames: 1,
         tag_names: tags.iter().map(|(n, _)| n.to_string()).collect(),
-        tags: if tags.is_empty() { vec![] } else { vec![tags.iter().map(|(_, t)| *t).collect()] },
+        tags: if tags.is_empty() {
+            vec![]
+        } else {
+            vec![tags.iter().map(|(_, t)| *t).collect()]
+        },
         surfaces,
     }
 }
@@ -410,7 +518,11 @@ mod tests {
     fn a_box_writes_a_consistent_md3() {
         let mut m = Mesh::default();
         m.cuboid([-4.0, -4.0, 0.0], [4.0, 4.0, 8.0], 16.0);
-        let model = static_model("box", vec![m.surface("box", "fv/box")], &[("tag_flash", Tag::at([4.0, 0.0, 4.0]))]);
+        let model = static_model(
+            "box",
+            vec![m.surface("box", "fv/box")],
+            &[("tag_flash", Tag::at([4.0, 0.0, 4.0]))],
+        );
         let b = model.to_md3();
         assert_eq!(&b[0..4], b"IDP3");
         assert_eq!(read_i32(&b, 4), 15);
@@ -446,10 +558,17 @@ mod tests {
         for t in &m.triangles {
             let [a, b, c] = t.map(|i| m.verts[i as usize].pos);
             let n = cross(sub(b, a), sub(c, a));
-            let centre = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0, (a[2] + b[2] + c[2]) / 3.0];
+            let centre = [
+                (a[0] + b[0] + c[0]) / 3.0,
+                (a[1] + b[1] + c[1]) / 3.0,
+                (a[2] + b[2] + c[2]) / 3.0,
+            ];
             // degenerate triangles at the sphere's poles have no direction
             let area = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            assert!(area < 1e-6 || n[0] * centre[0] + n[1] * centre[1] + n[2] * centre[2] > 0.0, "{t:?}");
+            assert!(
+                area < 1e-6 || n[0] * centre[0] + n[1] * centre[1] + n[2] * centre[2] > 0.0,
+                "{t:?}"
+            );
         }
     }
 }

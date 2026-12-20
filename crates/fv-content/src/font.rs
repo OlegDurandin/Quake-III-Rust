@@ -119,7 +119,10 @@ pub fn glyph(c: u8) -> Option<&'static str> {
 
 /// Whether dot (`col`, `row`) of glyph `g` is lit.
 pub fn lit(g: &str, col: usize, row: usize) -> bool {
-    g.split('/').nth(row).and_then(|r| r.as_bytes().get(col)).is_some_and(|&b| b == b'#')
+    g.split('/')
+        .nth(row)
+        .and_then(|r| r.as_bytes().get(col))
+        .is_some_and(|&b| b == b'#')
 }
 
 /// The character sheet: `size`×`size` texels, 16×16 cells, white dots
@@ -137,7 +140,10 @@ pub fn sheet(size: usize) -> Rgba {
         let (cx, cy) = ((px / cell) as usize, (py / cell) as usize);
         let c = (cy * 16 + cx) as u8 & 0x7f;
         let Some(g) = glyph(c) else { return 0.0 };
-        let (lx, ly) = (px - cx as f32 * cell - pitch_x * 0.5, py - cy as f32 * cell - pitch_y * 0.5);
+        let (lx, ly) = (
+            px - cx as f32 * cell - pitch_x * 0.5,
+            py - cy as f32 * cell - pitch_y * 0.5,
+        );
         if lx < 0.0 || ly < 0.0 {
             return 0.0;
         }
@@ -145,18 +151,31 @@ pub fn sheet(size: usize) -> Rgba {
         if col >= COLS || row >= ROWS || !lit(g, col, row) {
             return 0.0;
         }
-        let (fx, fy) = (lx / pitch_x - col as f32 - 0.5, ly / pitch_y - row as f32 - 0.5);
-        if fx.abs() * 2.0 <= fill && fy.abs() * 2.0 <= fill { 1.0 } else { 0.0 }
+        let (fx, fy) = (
+            lx / pitch_x - col as f32 - 0.5,
+            ly / pitch_y - row as f32 - 0.5,
+        );
+        if fx.abs() * 2.0 <= fill && fy.abs() * 2.0 <= fill {
+            1.0
+        } else {
+            0.0
+        }
     };
     // 4×4 samples a texel for smooth edges
     let n = 4;
     let texel = 1.0 / size as f32;
     Rgba::from_fn(size, size, |u, v| {
-        let (x0, y0) = ((u - 0.5 * texel) * size as f32, (v - 0.5 * texel) * size as f32);
+        let (x0, y0) = (
+            (u - 0.5 * texel) * size as f32,
+            (v - 0.5 * texel) * size as f32,
+        );
         let mut sum = 0.0;
         for j in 0..n {
             for i in 0..n {
-                sum += coverage(x0 + (i as f32 + 0.5) / n as f32, y0 + (j as f32 + 0.5) / n as f32);
+                sum += coverage(
+                    x0 + (i as f32 + 0.5) / n as f32,
+                    y0 + (j as f32 + 0.5) / n as f32,
+                );
             }
         }
         [1.0, 1.0, 1.0, sum / (n * n) as f32]
@@ -171,18 +190,34 @@ mod tests {
     fn printable_ascii_has_glyphs_of_the_grid() {
         for c in 32..127u8 {
             let g = glyph(c).unwrap_or_else(|| panic!("no glyph for {:?}", c as char));
-            let rows: Vec<&str> = if g.is_empty() { vec![] } else { g.split('/').collect() };
+            let rows: Vec<&str> = if g.is_empty() {
+                vec![]
+            } else {
+                g.split('/').collect()
+            };
             assert!(rows.len() <= ROWS, "{:?}: {} rows", c as char, rows.len());
             for r in rows {
                 assert_eq!(r.len(), COLS, "{:?}: row {r:?}", c as char);
-                assert!(r.bytes().all(|b| b == b'#' || b == b'.'), "{:?}: row {r:?}", c as char);
+                assert!(
+                    r.bytes().all(|b| b == b'#' || b == b'.'),
+                    "{:?}: row {r:?}",
+                    c as char
+                );
             }
         }
     }
 
     #[test]
     fn glyphs_that_look_alike_differ() {
-        for (a, b) in [(b'0', b'O'), (b'5', b'S'), (b'2', b'Z'), (b'1', b'l'), (b'8', b'B'), (b'6', b'G'), (b'9', b'g')] {
+        for (a, b) in [
+            (b'0', b'O'),
+            (b'5', b'S'),
+            (b'2', b'Z'),
+            (b'1', b'l'),
+            (b'8', b'B'),
+            (b'6', b'G'),
+            (b'9', b'g'),
+        ] {
             assert_ne!(glyph(a), glyph(b), "{} and {}", a as char, b as char);
         }
     }
@@ -194,7 +229,10 @@ mod tests {
         // the cell of ' ' is empty, the block cursor's is mostly lit
         let cell_sum = |c: usize| -> u32 {
             let (x0, y0) = ((c % 16) * 16, (c / 16) * 16);
-            (0..16).flat_map(|y| (0..16).map(move |x| (x, y))).map(|(x, y)| alpha(x0 + x, y0 + y) as u32).sum()
+            (0..16)
+                .flat_map(|y| (0..16).map(move |x| (x, y)))
+                .map(|(x, y)| alpha(x0 + x, y0 + y) as u32)
+                .sum()
         };
         assert_eq!(cell_sum(b' ' as usize), 0);
         assert!(cell_sum(11) > cell_sum(b'.' as usize) * 10);

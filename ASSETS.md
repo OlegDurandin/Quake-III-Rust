@@ -47,6 +47,14 @@ by the crate [`fv-content`](crates/fv-content):
 | `gfx/fv/console.tga`, `glow.tga` | `console_image`, `glow_image`: steel panels, rivets, furnace glow | original, GPL-2.0-or-later |
 | `gfx/fv/menuback.tga` | `menuback_image`: a casting hall in silhouette against the pour's glow | original, GPL-2.0-or-later |
 | `scripts/fv_engine.shader` | `SHADERS`: the console, the menu background, the character sheet, white | original, GPL-2.0-or-later |
+| `models/players/drone/*`, `scripts/fv_drone.shader` | `drone`: the maintenance drone's three MD3 parts, poses, `animation.cfg`, skins, body textures and icons, the lens shaders | original, GPL-2.0-or-later |
+| `models/fv/weapons/*`, `models/fv/items/*`, `models/fv/*.tga`, `models/gibs/*`, `icons/fv/*`, `scripts/fv_kit.shader` | `kit`: the six weapons, their flashes, the hand, the slag glob, the pickups, the scrap, metal and flash textures, icons, shaders | original, GPL-2.0-or-later |
+| `textures/fv/concrete.*`, `metal_panel.*`, `painted_metal.*` | the reference room's `materials` (above) | original, GPL-2.0-or-later |
+| `textures/fv/scorched_steel.*` | `arena::scorched_steel`: temper-coloured bands, soot, hammered relief | original, GPL-2.0-or-later |
+| `textures/fv/slag.tga`, `lamp.tga` | `arena::slag`: a melt under a cracked crust; `arena::lamp`: a diffuser behind a wire guard | original, GPL-2.0-or-later |
+| `env/fv/sky_*.tga` | `arena::sky_images`: a pale, cold overcast | original, GPL-2.0-or-later |
+| `scripts/fv_arena.shader` | `arena::shader_text`: the sky, the slag, the lamp, the jump pads' trigger | original, GPL-2.0-or-later |
+| `maps/fv_pour_hall.bsp` | `arena::map_text` (the Pour Hall), compiled by the Rust q3map (BSP, vis, light) | original, GPL-2.0-or-later |
 
 ## Tools the content goes through
 

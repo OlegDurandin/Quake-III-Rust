@@ -35,7 +35,11 @@ pub const GLOWS: [(&str, [f32; 3]); 5] = [
 ];
 
 fn model(name: &str, parts: Vec<(Mesh, String)>, tags: &[(&str, Tag)]) -> Model {
-    let surfaces = parts.iter().enumerate().map(|(i, (m, shader))| m.surface(&format!("{name}_{i}"), shader)).collect();
+    let surfaces = parts
+        .iter()
+        .enumerate()
+        .map(|(i, (m, shader))| m.surface(&format!("{name}_{i}"), shader))
+        .collect();
     static_model(name, surfaces, tags)
 }
 
@@ -65,7 +69,15 @@ pub fn weapons() -> Vec<Weapon> {
         let muzzle = [18.0, 0.0, 0.0];
         out.push(Weapon {
             name: "rivet_punch",
-            model: model("rivet_punch", vec![(body, DARK.into()), (ram, STEEL.into()), (hose, BRASS.into())], &[("tag_flash", Tag::at(muzzle))]),
+            model: model(
+                "rivet_punch",
+                vec![
+                    (body, DARK.into()),
+                    (ram, STEEL.into()),
+                    (hose, BRASS.into()),
+                ],
+                &[("tag_flash", Tag::at(muzzle))],
+            ),
             muzzle,
             flash: "amber",
         });
@@ -86,7 +98,15 @@ pub fn weapons() -> Vec<Weapon> {
         let muzzle = [24.0, 0.0, 1.0];
         out.push(Weapon {
             name: "pulse_carbine",
-            model: model("pulse_carbine", vec![(body, STEEL.into()), (barrel, DARK.into()), (rings, glow("cyan"))], &[("tag_flash", Tag::at(muzzle))]),
+            model: model(
+                "pulse_carbine",
+                vec![
+                    (body, STEEL.into()),
+                    (barrel, DARK.into()),
+                    (rings, glow("cyan")),
+                ],
+                &[("tag_flash", Tag::at(muzzle))],
+            ),
             muzzle,
             flash: "cyan",
         });
@@ -105,7 +125,15 @@ pub fn weapons() -> Vec<Weapon> {
         let muzzle = [20.5, 0.0, 0.5];
         out.push(Weapon {
             name: "scatter_coil",
-            model: model("scatter_coil", vec![(body, DARK.into()), (emitters, COPPER.into()), (caps, glow("cyan"))], &[("tag_flash", Tag::at(muzzle))]),
+            model: model(
+                "scatter_coil",
+                vec![
+                    (body, DARK.into()),
+                    (emitters, COPPER.into()),
+                    (caps, glow("cyan")),
+                ],
+                &[("tag_flash", Tag::at(muzzle))],
+            ),
             muzzle,
             flash: "cyan",
         });
@@ -127,7 +155,16 @@ pub fn weapons() -> Vec<Weapon> {
         let muzzle = [14.0, 0.0, 0.0];
         out.push(Weapon {
             name: "slag_lobber",
-            model: model("slag_lobber", vec![(body, DARK.into()), (crucible, BRASS.into()), (fins, STEEL.into()), (melt, glow("molten"))], &[("tag_flash", Tag::at(muzzle))]),
+            model: model(
+                "slag_lobber",
+                vec![
+                    (body, DARK.into()),
+                    (crucible, BRASS.into()),
+                    (fins, STEEL.into()),
+                    (melt, glow("molten")),
+                ],
+                &[("tag_flash", Tag::at(muzzle))],
+            ),
             muzzle,
             flash: "molten",
         });
@@ -148,7 +185,16 @@ pub fn weapons() -> Vec<Weapon> {
         let muzzle = [19.0, 0.0, 1.0];
         out.push(Weapon {
             name: "arc_welder",
-            model: model("arc_welder", vec![(body, STEEL.into()), (tank, BRASS.into()), (prongs, COPPER.into()), (tips, glow("violet"))], &[("tag_flash", Tag::at(muzzle))]),
+            model: model(
+                "arc_welder",
+                vec![
+                    (body, STEEL.into()),
+                    (tank, BRASS.into()),
+                    (prongs, COPPER.into()),
+                    (tips, glow("violet")),
+                ],
+                &[("tag_flash", Tag::at(muzzle))],
+            ),
             muzzle,
             flash: "violet",
         });
@@ -171,7 +217,16 @@ pub fn weapons() -> Vec<Weapon> {
         let muzzle = [32.0, 0.0, 2.0];
         out.push(Weapon {
             name: "coil_lance",
-            model: model("coil_lance", vec![(body, DARK.into()), (rails, STEEL.into()), (coils, COPPER.into()), (core, glow("amber"))], &[("tag_flash", Tag::at(muzzle))]),
+            model: model(
+                "coil_lance",
+                vec![
+                    (body, DARK.into()),
+                    (rails, STEEL.into()),
+                    (coils, COPPER.into()),
+                    (core, glow("amber")),
+                ],
+                &[("tag_flash", Tag::at(muzzle))],
+            ),
             muzzle,
             flash: "amber",
         });
@@ -184,17 +239,37 @@ pub fn weapons() -> Vec<Weapon> {
 pub fn flash(name: &str, colour: &str) -> Model {
     let mut m = Mesh::default();
     let (l, w) = (10.0, 5.0);
-    m.quad([[0.0, -w, 0.0], [l, -w, 0.0], [l, w, 0.0], [0.0, w, 0.0]], [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
-    m.quad([[0.0, w, 0.0], [l, w, 0.0], [l, -w, 0.0], [0.0, -w, 0.0]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
-    m.quad([[0.0, 0.0, -w], [l, 0.0, -w], [l, 0.0, w], [0.0, 0.0, w]], [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
-    m.quad([[0.0, 0.0, w], [l, 0.0, w], [l, 0.0, -w], [0.0, 0.0, -w]], [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
-    static_model(&format!("{name}_flash"), vec![m.surface("flash", &format!("models/fv/flash_{colour}"))], &[])
+    m.quad(
+        [[0.0, -w, 0.0], [l, -w, 0.0], [l, w, 0.0], [0.0, w, 0.0]],
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+    );
+    m.quad(
+        [[0.0, w, 0.0], [l, w, 0.0], [l, -w, 0.0], [0.0, -w, 0.0]],
+        [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+    );
+    m.quad(
+        [[0.0, 0.0, -w], [l, 0.0, -w], [l, 0.0, w], [0.0, 0.0, w]],
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+    );
+    m.quad(
+        [[0.0, 0.0, w], [l, 0.0, w], [l, 0.0, -w], [0.0, 0.0, -w]],
+        [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+    );
+    static_model(
+        &format!("{name}_flash"),
+        vec![m.surface("flash", &format!("models/fv/flash_{colour}"))],
+        &[],
+    )
 }
 
 /// The first-person mount: no surfaces, a `tag_weapon` that puts the
 /// weapon low on the right of the view.
 pub fn hand() -> Model {
-    static_model("hand", vec![], &[("tag_weapon", Tag::at([4.0, -6.0, -6.0]))])
+    static_model(
+        "hand",
+        vec![],
+        &[("tag_weapon", Tag::at([4.0, -6.0, -6.0]))],
+    )
 }
 
 /// The Slag Lobber's glob.
@@ -229,13 +304,39 @@ pub fn items() -> Vec<(&'static str, Model)> {
             let (x0, y0) = (w * a0.sin(), -w * (1.0 - a0.cos()) * 0.6);
             let (x1, y1) = (w * a1.sin(), -w * (1.0 - a1.cos()) * 0.6);
             let p = |x: f32, y: f32, z: f32| [y, x, z];
-            m.quad([p(x0, y0, z0), p(x1, y1, z0), p(x1, y1, z0 + h), p(x0, y0, z0 + h)], [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
-            m.quad([p(x1, y1 - 1.0, z0), p(x0, y0 - 1.0, z0), p(x0, y0 - 1.0, z0 + h), p(x1, y1 - 1.0, z0 + h)], [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+            m.quad(
+                [
+                    p(x0, y0, z0),
+                    p(x1, y1, z0),
+                    p(x1, y1, z0 + h),
+                    p(x0, y0, z0 + h),
+                ],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            );
+            m.quad(
+                [
+                    p(x1, y1 - 1.0, z0),
+                    p(x0, y0 - 1.0, z0),
+                    p(x0, y0 - 1.0, z0 + h),
+                    p(x1, y1 - 1.0, z0 + h),
+                ],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            );
         }
         m
     };
-    out.push(("plating_scrap", model("plating_scrap", vec![(plate(6.0, 8.0, 0.0), STEEL.into())], &[])));
-    out.push(("plating", model("plating", vec![(plate(12.0, 18.0, 0.0), STEEL.into())], &[])));
+    out.push((
+        "plating_scrap",
+        model(
+            "plating_scrap",
+            vec![(plate(6.0, 8.0, 0.0), STEEL.into())],
+            &[],
+        ),
+    ));
+    out.push((
+        "plating",
+        model("plating", vec![(plate(12.0, 18.0, 0.0), STEEL.into())], &[]),
+    ));
     {
         let mut edge = Mesh::default();
         edge.cuboid([-1.5, -12.0, 18.0], [1.5, 12.0, 20.0], 16.0);
@@ -244,7 +345,14 @@ pub fn items() -> Vec<(&'static str, Model)> {
         let mut second = plate(12.0, 18.0, 0.0);
         second.translate([-2.5, 0.0, 0.0]);
         both.append(&second);
-        out.push(("plating_heavy", model("plating_heavy", vec![(both, STEEL.into()), (edge, glow("amber"))], &[])));
+        out.push((
+            "plating_heavy",
+            model(
+                "plating_heavy",
+                vec![(both, STEEL.into()), (edge, glow("amber"))],
+                &[],
+            ),
+        ));
     }
     // coolant: canisters with a glowing band
     let canister = |r: f32, h: f32| {
@@ -255,17 +363,33 @@ pub fn items() -> Vec<(&'static str, Model)> {
         band.cylinder(2, h * 0.4, h * 0.6, [0.0, 0.0], r + 0.3, 12);
         (shell, band)
     };
-    for (name, r, h) in [("coolant_cell", 3.0, 8.0), ("coolant", 5.0, 14.0), ("coolant_reserve", 8.0, 22.0)] {
+    for (name, r, h) in [
+        ("coolant_cell", 3.0, 8.0),
+        ("coolant", 5.0, 14.0),
+        ("coolant_reserve", 8.0, 22.0),
+    ] {
         let (shell, band) = canister(r, h);
-        out.push((name, model(name, vec![(shell, STEEL.into()), (band, glow("cyan"))], &[])));
+        out.push((
+            name,
+            model(name, vec![(shell, STEEL.into()), (band, glow("cyan"))], &[]),
+        ));
     }
     // ammunition: a small box with the weapon's colour
-    for (name, colour) in [("ammo_pulse", "cyan"), ("ammo_scatter", "green"), ("ammo_slag", "molten"), ("ammo_arc", "violet"), ("ammo_lance", "amber")] {
+    for (name, colour) in [
+        ("ammo_pulse", "cyan"),
+        ("ammo_scatter", "green"),
+        ("ammo_slag", "molten"),
+        ("ammo_arc", "violet"),
+        ("ammo_lance", "amber"),
+    ] {
         let mut boxm = Mesh::default();
         boxm.cuboid([-5.0, -6.0, 0.0], [5.0, 6.0, 8.0], 16.0);
         let mut stripe = Mesh::default();
         stripe.cuboid([-5.3, -6.3, 5.0], [5.3, 6.3, 6.5], 16.0);
-        out.push((name, model(name, vec![(boxm, DARK.into()), (stripe, glow(colour))], &[])));
+        out.push((
+            name,
+            model(name, vec![(boxm, DARK.into()), (stripe, glow(colour))], &[]),
+        ));
     }
     // Overclock: a cog with eight teeth around a glowing hub
     {
@@ -289,7 +413,14 @@ pub fn items() -> Vec<(&'static str, Model)> {
         }
         let mut hub = Mesh::default();
         hub.cylinder(0, -2.0, 2.0, [0.0, 10.0], 3.0, 12);
-        out.push(("overclock", model("overclock", vec![(cog, BRASS.into()), (hub, glow("amber"))], &[])));
+        out.push((
+            "overclock",
+            model(
+                "overclock",
+                vec![(cog, BRASS.into()), (hub, glow("amber"))],
+                &[],
+            ),
+        ));
     }
     out
 }
@@ -297,7 +428,18 @@ pub fn items() -> Vec<(&'static str, Model)> {
 /// The scrap a drone breaks into (the engine's gib models): bent plates,
 /// a gear, a piston, a lens, a coil.
 pub fn scrap() -> Vec<(&'static str, Model)> {
-    let names = ["abdomen", "arm", "brain", "chest", "fist", "foot", "forearm", "intestine", "leg", "skull"];
+    let names = [
+        "abdomen",
+        "arm",
+        "brain",
+        "chest",
+        "fist",
+        "foot",
+        "forearm",
+        "intestine",
+        "leg",
+        "skull",
+    ];
     names
         .iter()
         .enumerate()
@@ -314,8 +456,17 @@ pub fn scrap() -> Vec<(&'static str, Model)> {
                 }
             }
             m.rotate(i as f32 * 0.7, i as f32 * 1.1);
-            let shader = if name == "brain" { glow("cyan") } else if i % 2 == 0 { DARK.to_owned() } else { STEEL.to_owned() };
-            (name, static_model(name, vec![m.surface(name, &shader)], &[]))
+            let shader = if name == "brain" {
+                glow("cyan")
+            } else if i % 2 == 0 {
+                DARK.to_owned()
+            } else {
+                STEEL.to_owned()
+            };
+            (
+                name,
+                static_model(name, vec![m.surface(name, &shader)], &[]),
+            )
         })
         .collect()
 }
@@ -351,14 +502,24 @@ pub fn flash_texture(c: [f32; 3]) -> Rgba {
         let width = 0.25 + 0.75 * (1.0 - u);
         let a = (1.0 - y / width).clamp(0.0, 1.0).powi(2) * along;
         let hot = a * a;
-        [c[0] * a + hot * 0.5, c[1] * a + hot * 0.5, c[2] * a + hot * 0.5, 1.0]
+        [
+            c[0] * a + hot * 0.5,
+            c[1] * a + hot * 0.5,
+            c[2] * a + hot * 0.5,
+            1.0,
+        ]
     })
 }
 
 /// The kit's shader script.
 pub fn shader_script() -> String {
     let mut out = String::from("// Ferrovane: weapons, pickups and scrap\n\n");
-    for (name, tex) in [(STEEL, "steel"), (DARK, "dark_steel"), (COPPER, "copper"), (BRASS, "brass")] {
+    for (name, tex) in [
+        (STEEL, "steel"),
+        (DARK, "dark_steel"),
+        (COPPER, "copper"),
+        (BRASS, "brass"),
+    ] {
         out.push_str(&format!("{name}\n{{\n\t{{\n\t\tmap models/fv/{tex}.tga\n\t\trgbGen lightingDiffuse\n\t}}\n}}\n\n"));
     }
     for (colour, c) in GLOWS {
@@ -377,12 +538,21 @@ pub fn shader_script() -> String {
 }
 
 /// The base colours of the kit's metals.
-pub const METALS: [(&str, [f32; 3]); 4] =
-    [("steel", [0.62, 0.64, 0.66]), ("dark_steel", [0.22, 0.23, 0.25]), ("copper", [0.72, 0.42, 0.25]), ("brass", [0.70, 0.58, 0.30])];
+pub const METALS: [(&str, [f32; 3]); 4] = [
+    ("steel", [0.62, 0.64, 0.66]),
+    ("dark_steel", [0.22, 0.23, 0.25]),
+    ("copper", [0.72, 0.42, 0.25]),
+    ("brass", [0.70, 0.58, 0.30]),
+];
 
 /// An item's icon for the HUD: its shape in its colour on a dark tile.
 pub fn icon(name: &str) -> Rgba {
-    let colour = |n: &str| GLOWS.iter().find(|(c, _)| *c == n).map_or([0.8; 3], |(_, c)| *c);
+    let colour = |n: &str| {
+        GLOWS
+            .iter()
+            .find(|(c, _)| *c == n)
+            .map_or([0.8; 3], |(_, c)| *c)
+    };
     let (shape, c): (u8, [f32; 3]) = match name {
         "plating_scrap" => (b's', [0.7, 0.72, 0.75]),
         "plating" => (b'p', [0.75, 0.78, 0.8]),
@@ -405,10 +575,20 @@ pub fn icon(name: &str) -> Rgba {
         let on = match shape {
             b's' | b'p' | b'P' => {
                 // a shield: a rounded top, a pointed bottom
-                let w = if y < 0.2 { 0.7 } else { 0.7 * (1.0 - (y - 0.2) / 0.7) };
+                let w = if y < 0.2 {
+                    0.7
+                } else {
+                    0.7 * (1.0 - (y - 0.2) / 0.7)
+                };
                 let edge = if shape == b'P' { 0.12 } else { 0.0 };
                 let size = if shape == b's' { 0.6 } else { 1.0 };
-                x.abs() < w * size && y > -0.75 * size && y < 0.9 * size && !(edge > 0.0 && x.abs() < w - edge && y > -0.75 + edge && y < 0.9 - edge * 2.0)
+                x.abs() < w * size
+                    && y > -0.75 * size
+                    && y < 0.9 * size
+                    && !(edge > 0.0
+                        && x.abs() < w - edge
+                        && y > -0.75 + edge
+                        && y < 0.9 - edge * 2.0)
                     || (edge > 0.0 && x.abs() < 0.2 && y.abs() < 0.3)
             }
             b'c' | b'C' | b'R' => {
@@ -417,7 +597,8 @@ pub fn icon(name: &str) -> Rgba {
                     b'C' => 0.45,
                     _ => 0.6,
                 };
-                (x.abs() < w && y.abs() < 0.75) && !(x.abs() < w - 0.12 && (y.abs() > 0.15 && y.abs() < 0.6))
+                (x.abs() < w && y.abs() < 0.75)
+                    && !(x.abs() < w - 0.12 && (y.abs() > 0.15 && y.abs() < 0.6))
             }
             b'o' => {
                 let a = y.atan2(x);
@@ -438,7 +619,11 @@ pub fn icon(name: &str) -> Rgba {
             }
             _ => r < 0.5,
         };
-        let tile = if x.abs() > 0.92 || y.abs() > 0.92 { 0.25 } else { 0.08 };
+        let tile = if x.abs() > 0.92 || y.abs() > 0.92 {
+            0.25
+        } else {
+            0.08
+        };
         if on {
             [c[0], c[1], c[2], 1.0]
         } else {
@@ -465,7 +650,17 @@ mod tests {
     #[test]
     fn every_item_of_the_list_has_a_model() {
         let names: Vec<&str> = items().iter().map(|(n, _)| *n).collect();
-        for n in ["plating_scrap", "plating", "plating_heavy", "coolant_cell", "coolant", "coolant_reserve", "overclock", "ammo_pulse", "ammo_lance"] {
+        for n in [
+            "plating_scrap",
+            "plating",
+            "plating_heavy",
+            "coolant_cell",
+            "coolant",
+            "coolant_reserve",
+            "overclock",
+            "ammo_pulse",
+            "ammo_lance",
+        ] {
             assert!(names.contains(&n), "{n}");
         }
     }
