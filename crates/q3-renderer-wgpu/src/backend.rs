@@ -235,11 +235,20 @@ pub struct WgpuBackend {
     /// front end for (0: none), the probes of the map as the front end
     /// placed them, and their cube maps ([`crate::probes`]).
     probe_face_size: u32,
+    /// Where the list of built pipelines is kept between runs
+    /// ([`PIPELINE_LIST`]), once `init` knows the home path.
+    pipeline_list: Option<std::path::PathBuf>,
     probe_set: Option<Rc<q3_renderer::probes::ProbeSet>>,
     probes: Option<crate::probes::ProbeMaps>,
     /// The static pass reflects the probes (another back end's choice).
     env_reflect: bool,
 }
+
+/// The list of the pipelines built in earlier runs, below
+/// `fs_homepath/<gamedir>` (our extension, [`PipelineCache::prewarm`]).
+pub const PIPELINE_LIST: &str = "pipelines.cache";
+/// How long no new pipeline must come before the list is written.
+const PIPELINE_LIST_QUIET: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl WgpuBackend {
     /// A back end for `window`, which [`Backend::init`] opens, recording
@@ -272,6 +281,7 @@ impl WgpuBackend {
             view_stage: None,
             optional_features: wgpu::Features::empty(),
             probe_face_size: 0,
+            pipeline_list: None,
             probe_set: None,
             probes: None,
             env_reflect: false,
@@ -319,6 +329,21 @@ impl WgpuBackend {
     /// are next made (`R_Init`, `vid_restart`): call it before `init`.
     pub fn set_shader_patches(&mut self, patches: Vec<ShaderPatch>) {
         self.shader_patches = patches;
+    }
+
+    /// Writes the list of built pipelines ([`PIPELINE_LIST`]) if it lacks
+    /// some (our extension; [`PipelineCache::prewarm`] reads it at the next
+    /// `init`).
+    fn save_pipeline_list(&mut self) {
+        let (Some(p), Some(path)) = (self.pipelines.as_mut(), self.pipeline_list.as_ref()) else { return };
+        if p.unsaved_since().is_none() {
+            return;
+        }
+        p.mark_saved();
+        let ok = path.parent().is_none_or(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(path, p.listing()).is_ok();
+        if !ok {
+            com_printf!("Failed to write {}\n", PIPELINE_LIST);
+        }
     }
 
     /// Turns the motion vectors of moving models for `r_taa` on or off
@@ -460,7 +485,7 @@ impl WgpuBackend {
         {
             let mut f = self.frame.borrow_mut();
             f.set_viewport(Viewport { x: 0, y: 0, width: w, height: h, min_depth: 0.0, max_depth: 1.0 });
-            f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: gl_projection_to_wgpu(&ortho_2d(w as f32, h as f32)), clip_plane: [0.0; 4] });
+            f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: gl_projection_to_wgpu(&ortho_2d(w as f32, h as f32)), clip_plane: [0.0; 4], emissive: [0.0; 4] });
             f.clip_plane = false;
         }
         // set time for 2D shaders
@@ -544,7 +569,7 @@ impl WgpuBackend {
     fn clear_color(&mut self, tr: &TrRenderer, rect: [i32; 4], color: [u8; 4]) {
         let mut f = self.frame.borrow_mut();
         let (u, v, clip) = (f.uniforms_value(), f.viewport_value(), f.clip_plane);
-        f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4] });
+        f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4] });
         f.set_viewport(Viewport { x: rect[0], y: rect[1], width: rect[2], height: rect[3], min_depth: 0.0, max_depth: 1.0 });
         f.clip_plane = false;
         let quad = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
@@ -587,7 +612,7 @@ impl WgpuBackend {
             f.set_viewport(Viewport { x: rect[0], y: rect[1], width: rect[2], height: rect[3], min_depth: 0.0, max_depth: 1.0 });
             // clip to the plane of the portal
             let clip_plane = if vp.is_portal { portal_plane_to_eye(portal_clip_plane(&vp)) } else { [0.0; 4] };
-            f.set_uniforms(DrawUniforms { modelview: vp.world.model_matrix, projection: self.view_projection(&vp, false), clip_plane });
+            f.set_uniforms(DrawUniforms { modelview: vp.world.model_matrix, projection: self.view_projection(&vp, false), clip_plane, emissive: [0.0; 4] });
             f.clip_plane = vp.is_portal;
             // our extension: the view's sun shadow map (r_sunShadows)
             crate::shadowmap::begin_view(tr, &mut f);
@@ -912,6 +937,11 @@ impl WgpuBackend {
     /// `RB_SwapBuffers`: finishes the frame and presents it
     /// (`GLimp_EndFrame`).
     fn rb_swap_buffers(&mut self, tr: &mut TrRenderer, com: &mut Common) -> Q3Result<()> {
+        // our extension: the pipeline list, once no new pipeline came for a
+        // while (a write per room, not per pipeline)
+        if self.pipelines.as_ref().and_then(PipelineCache::unsaved_since).is_some_and(|t| t.elapsed() >= PIPELINE_LIST_QUIET) {
+            self.save_pipeline_list();
+        }
         // finish any 2D drawing if needed
         if tr.tess.num_indexes != 0 {
             tr.rb_end_surface()?;
@@ -1523,7 +1553,17 @@ impl Backend for WgpuBackend {
         // our extension: the modern lighting's cvars (latched ones apply here)
         crate::lighting::register(&mut com.cvars);
         let offset = PolygonOffset { factor: tr.cvars.r_offset_factor.value(), units: tr.cvars.r_offset_units.value() };
-        self.pipelines = Some(PipelineCache::with_patches(&gpu.device, offset, &self.shader_patches));
+        let mut pipelines = PipelineCache::with_patches(&gpu.device, offset, &self.shader_patches);
+        // our extension: build the pipelines of earlier runs now, behind
+        // the loading screen, not at their first sight in the game
+        let list = com.fs.home_os_path(PIPELINE_LIST);
+        if let Ok(text) = std::fs::read_to_string(&list) {
+            let t = std::time::Instant::now();
+            let n = pipelines.prewarm(&gpu.device, &text);
+            com_printf!("...prewarmed {} pipelines in {} ms\n", n, t.elapsed().as_millis());
+        }
+        self.pipeline_list = Some(list);
+        self.pipelines = Some(pipelines);
         self.gpu = Some(gpu);
         self.create_gfx(tr);
         Ok(())
@@ -1634,6 +1674,7 @@ impl Backend for WgpuBackend {
     /// `RE_Shutdown`: the textures go (`R_DeleteTextures`); with
     /// `destroy_window` the device and the window too (`GLimp_Shutdown`).
     fn shutdown(&mut self, destroy_window: bool) {
+        self.save_pipeline_list();
         self.textures.clear();
         self.frame.borrow_mut().clear();
         self.pending_post = None;

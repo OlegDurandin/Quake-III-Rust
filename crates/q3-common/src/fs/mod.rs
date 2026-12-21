@@ -686,6 +686,13 @@ impl FileSystem {
         self.read_file(qpath).map(|d| latin1::decode(&d))
     }
 
+    /// Where [`FileSystem::write_file`] puts `qpath`: below
+    /// `fs_homepath/<gamedir>` (our addition, for files written outside
+    /// the frame, such as at shutdown).
+    pub fn home_os_path(&self, qpath: &str) -> PathBuf {
+        self.build_os_path(&self.homepath.string(), &self.gamedir, qpath)
+    }
+
     /// `FS_WriteFile`: writes below `fs_homepath/<gamedir>`.
     pub fn write_file(&mut self, qpath: &str, data: &[u8]) {
         let path = self.build_os_path(&self.homepath.string(), &self.gamedir, qpath);

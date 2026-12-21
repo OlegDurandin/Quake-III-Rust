@@ -360,6 +360,12 @@ pub struct DrawUniforms {
     /// Portal plane in eye space ([`portal_plane_to_eye`]); ignored by
     /// pipelines without `clip_plane`.
     pub clip_plane: [f32; 4],
+    /// Our extension: x how much brighter than white a self-lit stage is
+    /// drawn, as its colour scale minus 1 (0 for the rest; stage.wgsl,
+    /// [`crate::stage::emissive_scale`]). A uniform rather than a pipeline
+    /// constant, so that a lamp first seen (after a teleport) compiles no
+    /// pipeline; y, z, w unused.
+    pub emissive: [f32; 4],
 }
 
 /// Size of [`DrawUniforms`] (the binding's `min_binding_size`).
@@ -665,9 +671,6 @@ pub struct PipelineKey {
     pub stencil: StencilMode,
     /// A lit pass (our extension); [`LitPass::None`] for the stages.
     pub lit: LitKey,
-    /// An emissive stage's brightness scale in hundredths (our
-    /// extension, [`PipelineKey::with_emissive`]); 0 for 1.
-    pub emissive: u16,
     pub color_format: wgpu::TextureFormat,
     pub sample_count: u32,
     pub depth_format: Option<wgpu::TextureFormat>,
@@ -683,7 +686,6 @@ impl PipelineKey {
             clip_plane,
             stencil: StencilMode::None,
             lit: LitKey::default(),
-            emissive: 0,
             color_format: targets.color,
             sample_count: targets.sample_count,
             depth_format: targets.depth,
@@ -698,14 +700,6 @@ impl PipelineKey {
     /// The key of lit pass `lit`.
     pub fn with_lit(self, lit: LitKey) -> PipelineKey {
         PipelineKey { lit, ..self }
-    }
-
-    /// The key of a stage whose colour is scaled by `scale` (stage.wgsl's
-    /// `EMISSIVE`): a self-lit stage made brighter than white for the
-    /// HDR scene (our extension). 1 or less: none.
-    pub fn with_emissive(self, scale: f32) -> PipelineKey {
-        let e = if scale > 1.0 { (scale * 100.0).round().min(u16::MAX as f32) as u16 } else { 0 };
-        PipelineKey { emissive: e, ..self }
     }
 
     pub fn alpha_test(&self) -> AlphaTest {
@@ -739,6 +733,106 @@ pub struct PipelineCache {
     line_mode: bool,
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
     casters: HashMap<AlphaTest, wgpu::RenderPipeline>,
+    /// When a pipeline was last built that the saved list does not have
+    /// ([`PipelineCache::unsaved_since`]); `None` once it is saved.
+    unsaved: Option<std::time::Instant>,
+}
+
+/// The texture formats a saved [`PipelineKey`] may name, by index
+/// ([`PipelineKey::encode`]).
+const SAVED_FORMATS: [wgpu::TextureFormat; 9] = [
+    wgpu::TextureFormat::Rgba16Float,
+    wgpu::TextureFormat::Rgba8Unorm,
+    wgpu::TextureFormat::Bgra8Unorm,
+    wgpu::TextureFormat::Rgba8UnormSrgb,
+    wgpu::TextureFormat::Bgra8UnormSrgb,
+    wgpu::TextureFormat::Depth24PlusStencil8,
+    wgpu::TextureFormat::Depth32Float,
+    wgpu::TextureFormat::Depth24Plus,
+    wgpu::TextureFormat::Depth32FloatStencil8,
+];
+const SAVED_TEX_ENVS: [TexEnv; 5] = [TexEnv::None, TexEnv::Modulate, TexEnv::Add, TexEnv::Decal, TexEnv::Replace];
+const SAVED_STENCILS: [StencilMode; 4] = [StencilMode::None, StencilMode::ShadowIncr, StencilMode::ShadowDecr, StencilMode::NotZero];
+const SAVED_PASSES: [LitPass; 6] = [LitPass::None, LitPass::Dlight, LitPass::Static, LitPass::ModelSpecular, LitPass::ShadowWorld, LitPass::ShadowModel];
+
+/// The most keys [`PipelineCache::prewarm`] builds (a damaged or runaway
+/// list costs at most that).
+pub const MAX_PREWARM: usize = 4096;
+
+impl PipelineKey {
+    /// The key as one line of the saved pipeline list (our extension,
+    /// [`PipelineCache::listing`]): 16 numbers. `None` for a target format
+    /// the list does not know.
+    pub fn encode(&self) -> Option<String> {
+        let idx = |f: wgpu::TextureFormat| SAVED_FORMATS.iter().position(|&s| s == f);
+        let pos = |v: usize| v.to_string();
+        let cull = match self.cull {
+            None => 0,
+            Some(Face::Front) => 1,
+            Some(Face::Back) => 2,
+        };
+        let depth = match self.depth_format {
+            None => 255,
+            Some(f) => idx(f)?,
+        };
+        let l = self.lit;
+        let fields = [
+            self.state_bits as usize,
+            cull,
+            self.polygon_offset as usize,
+            SAVED_TEX_ENVS.iter().position(|&t| t == self.tex_env)?,
+            self.clip_plane as usize,
+            SAVED_STENCILS.iter().position(|&t| t == self.stencil)?,
+            SAVED_PASSES.iter().position(|&t| t == l.pass)?,
+            l.normal_map as usize,
+            l.specular as usize,
+            l.deluxe as usize,
+            l.specular_scale as usize,
+            l.dlight_shadow as usize,
+            l.env as usize,
+            idx(self.color_format)?,
+            self.sample_count as usize,
+            depth,
+        ];
+        Some(fields.map(pos).join(" "))
+    }
+
+    /// The key of a line of [`PipelineKey::encode`]; `None` for one that
+    /// is not 16 numbers in range, or whose blend bits are invalid.
+    pub fn decode(line: &str) -> Option<PipelineKey> {
+        let v: Vec<u32> = line.split_whitespace().map(|t| t.parse().ok()).collect::<Option<_>>()?;
+        let [bits, cull, offset, env, clip, stencil, pass, normal, spec, deluxe, scale, dshadow, envr, color, samples, depth] = v[..] else { return None };
+        let flag = |b: u32| (b <= 1).then_some(b == 1);
+        let at = |i: u32| SAVED_FORMATS.get(i as usize).copied();
+        if bits & !PIPELINE_STATE_BITS != 0 || validate_blend_bits(bits).is_err() || !matches!(samples, 1 | 2 | 4 | 8) {
+            return None;
+        }
+        Some(PipelineKey {
+            state_bits: bits,
+            cull: match cull {
+                0 => None,
+                1 => Some(Face::Front),
+                2 => Some(Face::Back),
+                _ => return None,
+            },
+            polygon_offset: flag(offset)?,
+            tex_env: *SAVED_TEX_ENVS.get(env as usize)?,
+            clip_plane: flag(clip)?,
+            stencil: *SAVED_STENCILS.get(stencil as usize)?,
+            lit: LitKey {
+                pass: *SAVED_PASSES.get(pass as usize)?,
+                normal_map: flag(normal)?,
+                specular: flag(spec)?,
+                deluxe: flag(deluxe)?,
+                specular_scale: u16::try_from(scale).ok()?,
+                dlight_shadow: flag(dshadow)?,
+                env: flag(envr)?,
+            },
+            color_format: at(color)?,
+            sample_count: samples,
+            depth_format: if depth == 255 { None } else { Some(at(depth)?) },
+        })
+    }
 }
 
 impl PipelineCache {
@@ -766,7 +860,8 @@ impl PipelineCache {
             label: Some("q3 draw uniforms"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                // the fragment stage reads `emissive` (stage.wgsl)
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
@@ -887,7 +982,54 @@ impl PipelineCache {
             line_mode,
             pipelines: HashMap::new(),
             casters: HashMap::new(),
+            unsaved: None,
         }
+    }
+
+    /// Every pipeline built so far, one [`PipelineKey::encode`] line each,
+    /// sorted: the list [`PipelineCache::prewarm`] reads back.
+    pub fn listing(&self) -> String {
+        let mut lines: Vec<String> = self.pipelines.keys().filter_map(PipelineKey::encode).collect();
+        lines.sort();
+        lines.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    /// Builds the pipelines of a saved [`PipelineCache::listing`] that are
+    /// not built yet, at most [`MAX_PREWARM`] (our extension): done while
+    /// the renderer starts, so that the first sight of a model or a room
+    /// (after a teleport) compiles no shader mid-game, which costs tens to
+    /// hundreds of milliseconds when the driver's shader cache is cold
+    /// (after a reboot or a new build). Lines it cannot read, and keys the
+    /// device rejects, are skipped.
+    /// Returns how many it built.
+    pub fn prewarm(&mut self, device: &wgpu::Device, listing: &str) -> usize {
+        let mut n = 0;
+        for key in listing.lines().filter_map(PipelineKey::decode).take(MAX_PREWARM) {
+            if key.state_bits & GLS_POLYMODE_LINE != 0 && !self.line_mode {
+                continue;
+            }
+            if !self.pipelines.contains_key(&key) {
+                // a key this device cannot build (a list from another
+                // GPU or settings) is skipped, not an uncaptured error
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let p = self.build(device, &key);
+                if pollster::block_on(scope.pop()).is_none() {
+                    self.pipelines.insert(key, p);
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// When the last pipeline the saved list lacks was built, if any.
+    pub fn unsaved_since(&self) -> Option<std::time::Instant> {
+        self.unsaved
+    }
+
+    /// The list is saved: nothing is missing from it.
+    pub fn mark_saved(&mut self) {
+        self.unsaved = None;
     }
 
     /// Group 2 layout of the sun shadow receivers: the cascades' maps
@@ -982,6 +1124,7 @@ impl PipelineCache {
         if !self.pipelines.contains_key(&key) {
             let p = self.build(device, &key);
             self.pipelines.insert(key, p);
+            self.unsaved = Some(std::time::Instant::now());
         }
         &self.pipelines[&key]
     }
@@ -992,7 +1135,6 @@ impl PipelineCache {
             ("TEX_ENV", key.tex_env.shader_value() as f64),
             ("ATEST", key.alpha_test().shader_value() as f64),
             ("CLIP_PLANE", flag(key.clip_plane)),
-            ("EMISSIVE", if key.emissive == 0 { 1.0 } else { key.emissive as f64 / 100.0 }),
         ];
         let l = key.lit;
         let lit_constants = [
@@ -1389,7 +1531,7 @@ mod tests {
         let offs: Vec<u64> = StageVertex::LAYOUT.attributes.iter().map(|a| a.offset).collect();
         assert_eq!(offs, [0, 12, 20, 28]);
         assert_eq!(StageVertex::LAYOUT.attributes[3].format, wgpu::VertexFormat::Unorm8x4);
-        assert_eq!(DRAW_UNIFORMS_SIZE, 144);
+        assert_eq!(DRAW_UNIFORMS_SIZE, 160);
         assert_eq!(draw_uniforms_stride(&wgpu::Limits::default()), 256);
         // a lit vertex fills exactly two stage vertex slots
         assert_eq!(std::mem::size_of::<LitVertex>(), 2 * std::mem::size_of::<StageVertex>());
@@ -1629,7 +1771,7 @@ mod tests {
 
         let mut prepared = Vec::new();
         for (i, d) in draws.iter().enumerate() {
-            let u = DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: d.clip_plane.unwrap_or([0.0; 4]) };
+            let u = DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: d.clip_plane.unwrap_or([0.0; 4]), emissive: [0.0; 4] };
             g.queue.write_buffer(&ubuf, i as u64 * stride, bytemuck::bytes_of(&u));
             let verts = quad(d.z, d.color, d.ccw);
             let vbuf = dev.create_buffer(&wgpu::BufferDescriptor {
@@ -1734,6 +1876,58 @@ mod tests {
 
     const B: f32 = 128.0 / 255.0;
     const Q: f32 = 64.0 / 255.0;
+
+    /// Keys of every kind, for the saved list's tests.
+    fn sample_keys() -> Vec<PipelineKey> {
+        let t = TargetFormats { color: wgpu::TextureFormat::Rgba16Float, sample_count: 4, depth: Some(wgpu::TextureFormat::Depth24PlusStencil8) };
+        let flat = TargetFormats { color: wgpu::TextureFormat::Rgba8Unorm, sample_count: 1, depth: None };
+        let k = PipelineKey::new(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL, CullType::BackSided, true, true, TexEnv::Modulate, true, t);
+        let lit = LitKey { pass: LitPass::ModelSpecular, normal_map: true, specular: true, deluxe: false, specular_scale: 1250, dlight_shadow: true, env: true };
+        vec![
+            k,
+            k.with_stencil(StencilMode::ShadowDecr),
+            k.with_lit(lit),
+            PipelineKey::new(GLS_DEPTHTEST_DISABLE, CullType::TwoSided, false, false, TexEnv::Replace, false, flat),
+        ]
+    }
+
+    #[test]
+    fn saved_keys_read_back_as_they_were() {
+        for k in sample_keys() {
+            let line = k.encode().expect("known formats");
+            assert_eq!(PipelineKey::decode(&line), Some(k), "{line}");
+        }
+        // damaged lines are skipped, not trusted
+        let good = sample_keys()[0].encode().unwrap();
+        for bad in ["", "1 2 3", &format!("{good} 7"), &good.replacen('1', "x", 1), &good.replace(" 4 5", " 4 99"), &good.replace(" 4 5", " 3 5")] {
+            assert_eq!(PipelineKey::decode(bad), None, "{bad:?}");
+        }
+        // blend bits outside the pipeline's or invalid ones
+        let mut k = sample_keys()[0];
+        k.state_bits = 0x0000_000f;
+        assert_eq!(k.encode().and_then(|l| PipelineKey::decode(&l)), None);
+    }
+
+    #[test]
+    fn gpu_prewarm_builds_a_saved_list() {
+        let Some(g) = gpu() else { return };
+        let mut a = PipelineCache::new(&g.device, PolygonOffset::default());
+        for k in sample_keys() {
+            a.get(&g.device, k);
+        }
+        assert!(a.unsaved_since().is_some());
+        let list = a.listing();
+        a.mark_saved();
+        assert!(a.unsaved_since().is_none());
+        let mut b = PipelineCache::new(&g.device, PolygonOffset::default());
+        // a line of another device or a damaged one costs nothing
+        let n = b.prewarm(&g.device, &format!("{list}garbage\n"));
+        assert_eq!(n, sample_keys().len());
+        assert_eq!(b.listing(), list);
+        // built already: none again, and nothing new to save
+        assert_eq!(b.prewarm(&g.device, &list), 0);
+        assert!(b.unsaved_since().is_none());
+    }
 
     #[test]
     fn gpu_draws() {

@@ -336,7 +336,7 @@ fn surface_light_weight(surface_light: f32) -> f32 {
 }
 
 /// The colour scale of stage `stage` (our extension, stage.wgsl's
-/// `EMISSIVE`): `1 + gain * weight` for the self-lit stages of a shader
+/// `u.emissive`, [`Frame::draw_scaled`]): `1 + gain * weight` for the self-lit stages of a shader
 /// with `q3map_surfacelight` (not a sky): its additive stages that are not
 /// lightmaps (the glow over a lamp's lit texture: `blendFunc GL_ONE
 /// GL_ONE`), and in a shader without a lightmap (lava, flames) its stages
@@ -424,8 +424,8 @@ impl WgpuTessSink {
                 };
                 let t0 = bind_animated_image(tr, frame, stage, 0);
                 let t1 = bind_animated_image(tr, frame, stage, 1);
-                let k = key(tr, frame, state_bits, cull, polygon_offset, tex_env).with_emissive(emissive_scale(tr, frame, stage));
-                frame.draw(k, t0, Some(t1), indices, base);
+                let k = key(tr, frame, state_bits, cull, polygon_offset, tex_env);
+                frame.draw_scaled(k, t0, Some(t1), indices, base, emissive_scale(tr, frame, stage));
                 if stage == 0 {
                     self.shadow_caster(tr, frame, base, indices, t0, state_bits);
                     self.dlight_caster(tr, frame, base, indices, t0, state_bits);
@@ -447,8 +447,8 @@ impl WgpuTessSink {
                 } else {
                     bind_animated_image(tr, frame, stage, 0)
                 };
-                let k = key(tr, frame, state_bits, cull, polygon_offset, TexEnv::None).with_emissive(emissive_scale(tr, frame, stage));
-                frame.draw(k, t0, None, indices, base);
+                let k = key(tr, frame, state_bits, cull, polygon_offset, TexEnv::None);
+                frame.draw_scaled(k, t0, None, indices, base, emissive_scale(tr, frame, stage));
                 if stage == 0 {
                     self.shadow_caster(tr, frame, base, indices, t0, state_bits);
                     self.dlight_caster(tr, frame, base, indices, t0, state_bits);
@@ -1011,12 +1011,4 @@ mod tests {
         assert_eq!(surface_light_weight(500_000.0), 1.25);
     }
 
-    #[test]
-    fn emissive_key_is_none_at_one_or_less() {
-        let t = crate::pipelines::TargetFormats { color: wgpu::TextureFormat::Rgba16Float, sample_count: 1, depth: None };
-        let k = PipelineKey::new(GLS_DEFAULT, CullType::FrontSided, false, false, TexEnv::None, false, t);
-        assert_eq!(k.with_emissive(1.0), k);
-        assert_eq!(k.with_emissive(0.5), k);
-        assert_eq!(k.with_emissive(3.0).emissive, 300);
-    }
 }

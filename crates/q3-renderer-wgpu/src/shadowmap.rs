@@ -743,7 +743,7 @@ impl WgpuTessSink {
                 continue;
             }
             let m = mat4_mul(&c.view_proj, &entity);
-            let uniform = frame.push_uniform(DrawUniforms { modelview: m, projection: IDENTITY, clip_plane: [0.0; 4] });
+            let uniform = frame.push_uniform(DrawUniforms { modelview: m, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4] });
             let layer = i as u32;
             frame.shadow.views[v].casters.push(CasterDraw { layer, uniform, tex, atest, first_index: indices.0, index_count: indices.1, base_vertex: base });
         }
@@ -1222,7 +1222,7 @@ mod tests {
                 contents: bytemuck::cast_slice(&[0u32, 1, 2, 0, 2, 3]),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            let u = DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4] };
+            let u = DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4] };
             let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::bytes_of(&u), usage: wgpu::BufferUsages::UNIFORM });
             let ugroup = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,

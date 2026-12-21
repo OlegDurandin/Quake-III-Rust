@@ -176,7 +176,7 @@ impl Frame {
             uniforms: Vec::new(),
             viewports: Vec::new(),
             ops: Vec::new(),
-            uniform_value: DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4] },
+            uniform_value: DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4] },
             uniform_slot: None,
             viewport_value: Viewport::default(),
             viewport_slot: None,
@@ -298,6 +298,20 @@ impl Frame {
         (first, idx.len() as u32)
     }
 
+    /// [`Frame::draw`] with the colour scaled by `scale` (a self-lit
+    /// stage, `DrawUniforms::emissive`; our extension): its own uniform
+    /// slot, and the view state's back after it. 1 or less: a plain draw.
+    pub fn draw_scaled(&mut self, key: PipelineKey, tex0: TexBinding, tex1: Option<TexBinding>, indices: (u32, u32), base_vertex: i32, scale: f32) {
+        if scale <= 1.0 {
+            return self.draw(key, tex0, tex1, indices, base_vertex);
+        }
+        let (value, slot) = (self.uniform_value, self.uniform_slot);
+        self.uniform_value.emissive = [scale - 1.0, 0.0, 0.0, 0.0];
+        self.uniform_slot = None;
+        self.draw(key, tex0, tex1, indices, base_vertex);
+        (self.uniform_value, self.uniform_slot) = (value, slot);
+    }
+
     /// Records a draw of `indices` (`(first, count)`) over the vertexes at
     /// `base_vertex`, under the current view state.
     pub fn draw(&mut self, key: PipelineKey, tex0: TexBinding, tex1: Option<TexBinding>, indices: (u32, u32), base_vertex: i32) {
@@ -344,7 +358,29 @@ mod tests {
         f.clear();
         assert!(f.is_empty());
         f.draw(key, t, None, (0, 3), 0);
-        assert_eq!(f.uniforms, [DrawUniforms { modelview: [2.0; 16], projection: IDENTITY, clip_plane: [0.0; 4] }]);
+        assert_eq!(f.uniforms, [DrawUniforms { modelview: [2.0; 16], projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4] }]);
         assert_eq!(f.viewports[0].max_depth, 0.3);
+    }
+
+    #[test]
+    fn a_scaled_draw_gets_its_own_slot_and_the_state_comes_back() {
+        let mut f = Frame::new(targets());
+        let key = PipelineKey::new(0, CullType::TwoSided, false, false, TexEnv::None, false, targets());
+        let t = TexBinding { image: 0, sampler: SamplerKey::default() };
+        let idx = f.push_indices(&[0, 1, 2]);
+        f.draw(key, t, None, idx, 0);
+        f.draw_scaled(key, t, None, idx, 0, 3.0);
+        f.draw(key, t, None, idx, 0);
+        // 1 or less is a plain draw
+        f.draw_scaled(key, t, None, idx, 0, 1.0);
+        let d: Vec<_> = f.ops.iter().map(|o| if let Op::Draw(d) = o { d.uniform } else { panic!() }).collect();
+        assert_eq!(d, [0, 1, 0, 0]);
+        assert_eq!(f.uniforms.len(), 2);
+        assert_eq!(f.uniforms[0].emissive, [0.0; 4]);
+        assert_eq!(f.uniforms[1].emissive, [2.0, 0.0, 0.0, 0.0]);
+        assert_eq!(f.uniforms[1].modelview, f.uniforms[0].modelview);
+        // the same pipeline: no variant per brightness
+        let keys: Vec<_> = f.ops.iter().map(|o| if let Op::Draw(d) = o { d.key } else { panic!() }).collect();
+        assert!(keys.iter().all(|k| *k == key));
     }
 }
