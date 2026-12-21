@@ -1648,6 +1648,10 @@ impl Backend for WgpuBackend {
         }
         if destroy_window {
             self.gfx = None;
+            // made on the device at the first moving model; a vid_restart
+            // makes a new device, and the old one's layout panicked in
+            // `MotionPass::draw` (wgpu's "non-existent resource")
+            self.motion = None;
             self.pipelines = None;
             self.samplers.clear();
             self.gpu = None;
