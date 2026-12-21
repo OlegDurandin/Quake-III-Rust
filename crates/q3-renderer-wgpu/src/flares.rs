@@ -201,7 +201,7 @@ pub fn begin_flares_2d(tr: &TrRenderer, frame: &mut Frame) -> (DrawUniforms, boo
     let saved = (frame.uniforms_value(), frame.clip_plane);
     let (x, y, w, h) = (vp.viewport_x as f32, vp.viewport_y as f32, vp.viewport_width as f32, vp.viewport_height as f32);
     let projection = gl_projection_to_wgpu(&gl_ortho(x, x + w, y, y + h, -99999.0, 99999.0));
-    frame.set_uniforms(DrawUniforms { modelview: IDENTITY, projection, clip_plane: [0.0; 4], emissive: [0.0; 4] });
+    frame.set_uniforms(DrawUniforms { modelview: IDENTITY, projection, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES });
     frame.clip_plane = false;
     saved
 }

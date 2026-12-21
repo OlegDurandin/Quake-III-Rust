@@ -176,7 +176,7 @@ impl Frame {
             uniforms: Vec::new(),
             viewports: Vec::new(),
             ops: Vec::new(),
-            uniform_value: DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4] },
+            uniform_value: DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES },
             uniform_slot: None,
             viewport_value: Viewport::default(),
             viewport_slot: None,
@@ -240,6 +240,14 @@ impl Frame {
     pub fn set_modelview(&mut self, m: [f32; 16]) {
         let mut u = self.uniform_value;
         u.modelview = m;
+        self.set_uniforms(u);
+    }
+
+    /// Our extension: the entity's local space in the world's
+    /// ([`DrawUniforms::to_world`]), set with its modelview.
+    pub fn set_to_world(&mut self, t: [[f32; 4]; 3]) {
+        let mut u = self.uniform_value;
+        u.to_world = t;
         self.set_uniforms(u);
     }
 
@@ -358,7 +366,7 @@ mod tests {
         f.clear();
         assert!(f.is_empty());
         f.draw(key, t, None, (0, 3), 0);
-        assert_eq!(f.uniforms, [DrawUniforms { modelview: [2.0; 16], projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4] }]);
+        assert_eq!(f.uniforms, [DrawUniforms { modelview: [2.0; 16], projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES }]);
         assert_eq!(f.viewports[0].max_depth, 0.3);
     }
 

@@ -62,7 +62,7 @@ use crate::device::{Acquire, Gpu};
 use crate::flares::{FlarePoint, FlareTest, flare_test_depth};
 use crate::frame::{Frame, IDENTITY, Op, TexBinding, Viewport};
 use crate::pipelines::{
-    DRAW_UNIFORMS_SIZE, DrawUniforms, PipelineCache, PipelineKey, PolygonOffset, SamplerCache, SamplerKey, ShaderPatch, StageVertex, TargetFormats, TexEnv,
+    DRAW_UNIFORMS_SIZE, DrawUniforms, PipelineCache, to_world_axes, PipelineKey, PolygonOffset, SamplerCache, SamplerKey, ShaderPatch, StageVertex, TargetFormats, TexEnv,
     TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
 };
 use crate::motion::MotionPass;
@@ -485,7 +485,7 @@ impl WgpuBackend {
         {
             let mut f = self.frame.borrow_mut();
             f.set_viewport(Viewport { x: 0, y: 0, width: w, height: h, min_depth: 0.0, max_depth: 1.0 });
-            f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: gl_projection_to_wgpu(&ortho_2d(w as f32, h as f32)), clip_plane: [0.0; 4], emissive: [0.0; 4] });
+            f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: gl_projection_to_wgpu(&ortho_2d(w as f32, h as f32)), clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES });
             f.clip_plane = false;
         }
         // set time for 2D shaders
@@ -569,7 +569,7 @@ impl WgpuBackend {
     fn clear_color(&mut self, tr: &TrRenderer, rect: [i32; 4], color: [u8; 4]) {
         let mut f = self.frame.borrow_mut();
         let (u, v, clip) = (f.uniforms_value(), f.viewport_value(), f.clip_plane);
-        f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4] });
+        f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES });
         f.set_viewport(Viewport { x: rect[0], y: rect[1], width: rect[2], height: rect[3], min_depth: 0.0, max_depth: 1.0 });
         f.clip_plane = false;
         let quad = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
@@ -612,7 +612,7 @@ impl WgpuBackend {
             f.set_viewport(Viewport { x: rect[0], y: rect[1], width: rect[2], height: rect[3], min_depth: 0.0, max_depth: 1.0 });
             // clip to the plane of the portal
             let clip_plane = if vp.is_portal { portal_plane_to_eye(portal_clip_plane(&vp)) } else { [0.0; 4] };
-            f.set_uniforms(DrawUniforms { modelview: vp.world.model_matrix, projection: self.view_projection(&vp, false), clip_plane, emissive: [0.0; 4] });
+            f.set_uniforms(DrawUniforms { modelview: vp.world.model_matrix, projection: self.view_projection(&vp, false), clip_plane, emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES });
             f.clip_plane = vp.is_portal;
             // our extension: the view's sun shadow map (r_sunShadows)
             crate::shadowmap::begin_view(tr, &mut f);
@@ -747,6 +747,8 @@ impl WgpuBackend {
 
                 let mut f = self.frame.borrow_mut();
                 f.set_modelview(tr.back_end.ori.model_matrix);
+                let ori = tr.back_end.ori;
+                f.set_to_world(to_world_axes(ori.axis.map(|a| a.0), ori.origin.0));
 
                 // change depthrange if needed
                 if old_depth_range != depth_range {
@@ -779,6 +781,8 @@ impl WgpuBackend {
         {
             let mut f = self.frame.borrow_mut();
             f.set_modelview(tr.back_end.view_parms.world.model_matrix);
+            let world = tr.back_end.view_parms.world;
+            f.set_to_world(to_world_axes(world.axis.map(|a| a.0), world.origin.0));
             if depth_range {
                 f.set_depth_range(0.0, 1.0);
                 let u = DrawUniforms { projection: self.view_projection(&tr.back_end.view_parms, false), ..f.uniforms_value() };

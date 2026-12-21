@@ -366,6 +366,21 @@ pub struct DrawUniforms {
     /// constant, so that a lamp first seen (after a teleport) compiles no
     /// pipeline; y, z, w unused.
     pub emissive: [f32; 4],
+    /// Our extension: the entity's local space in the world's
+    /// (`backEnd.or`): column `i` is `axis[i]` with `origin[i]` in w. The
+    /// static pass's reflection probes (lit.wgsl's `world_point`) need the
+    /// world position, normal and view of a brush model's surface (doors,
+    /// lifts, platforms), whose vertices are local. [`WORLD_AXES`] for the
+    /// world and the rest.
+    pub to_world: [[f32; 4]; 3],
+}
+
+/// [`DrawUniforms::to_world`] of the world: no rotation, no move.
+pub const WORLD_AXES: [[f32; 4]; 3] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+
+/// [`DrawUniforms::to_world`] of an orientation (`orientationr_t`).
+pub fn to_world_axes(axis: [[f32; 3]; 3], origin: [f32; 3]) -> [[f32; 4]; 3] {
+    std::array::from_fn(|i| [axis[i][0], axis[i][1], axis[i][2], origin[i]])
 }
 
 /// Size of [`DrawUniforms`] (the binding's `min_binding_size`).
@@ -1531,7 +1546,7 @@ mod tests {
         let offs: Vec<u64> = StageVertex::LAYOUT.attributes.iter().map(|a| a.offset).collect();
         assert_eq!(offs, [0, 12, 20, 28]);
         assert_eq!(StageVertex::LAYOUT.attributes[3].format, wgpu::VertexFormat::Unorm8x4);
-        assert_eq!(DRAW_UNIFORMS_SIZE, 160);
+        assert_eq!(DRAW_UNIFORMS_SIZE, 208);
         assert_eq!(draw_uniforms_stride(&wgpu::Limits::default()), 256);
         // a lit vertex fills exactly two stage vertex slots
         assert_eq!(std::mem::size_of::<LitVertex>(), 2 * std::mem::size_of::<StageVertex>());
@@ -1771,7 +1786,7 @@ mod tests {
 
         let mut prepared = Vec::new();
         for (i, d) in draws.iter().enumerate() {
-            let u = DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: d.clip_plane.unwrap_or([0.0; 4]), emissive: [0.0; 4] };
+            let u = DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: d.clip_plane.unwrap_or([0.0; 4]), emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES };
             g.queue.write_buffer(&ubuf, i as u64 * stride, bytemuck::bytes_of(&u));
             let verts = quad(d.z, d.color, d.ccw);
             let vbuf = dev.create_buffer(&wgpu::BufferDescriptor {

@@ -440,7 +440,7 @@ mod tests {
                 contents: bytemuck::cast_slice(&[0u32, 1, 2, 0, 2, 3]),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            let u = DrawUniforms { modelview: IDENTITY, projection, clip_plane: [0.0; 4], emissive: [0.0; 4] };
+            let u = DrawUniforms { modelview: IDENTITY, projection, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES };
             let ubuf = wgpu::util::DeviceExt::create_buffer_init(&device, &wgpu::util::BufferInitDescriptor {
                 label: None,
                 contents: bytemuck::bytes_of(&u),

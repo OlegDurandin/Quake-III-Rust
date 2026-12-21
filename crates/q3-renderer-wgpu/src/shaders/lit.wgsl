@@ -22,7 +22,8 @@
 //
 // Every vector is in the entity's local space (tess.xyz's): the dlight
 // vector, the light direction, the normal and the view origin come from
-// the CPU that way, so no matrix but the projection is needed, and the
+// the CPU that way, so no matrix but the projection is needed (the static
+// pass's reflection probes excepted: world_point), and the
 // tangent frame is built from the screen-space derivatives of the local
 // position and the texture coordinates (no per-vertex tangents).
 
@@ -45,6 +46,12 @@ struct DrawUniforms {
     modelview: mat4x4<f32>,
     projection: mat4x4<f32>,
     clip_plane: vec4<f32>,
+    emissive: vec4<f32>,
+    // the entity's local space in the world's: column i is axis[i] with
+    // origin[i] in w (pipelines::DrawUniforms::to_world)
+    to_world_x: vec4<f32>,
+    to_world_y: vec4<f32>,
+    to_world_z: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u: DrawUniforms;
@@ -93,6 +100,17 @@ fn vs_main(v: VsIn) -> VsOut {
     o.pos = v.position;
     o.clip_dist = dot(u.clip_plane, eye);
     return o;
+}
+
+// A local direction in the world (the static pass's reflection probes,
+// which are world-space: a brush model's surface is local).
+fn world_dir(d: vec3<f32>) -> vec3<f32> {
+    return u.to_world_x.xyz * d.x + u.to_world_y.xyz * d.y + u.to_world_z.xyz * d.z;
+}
+
+// A local point in the world.
+fn world_point(p: vec3<f32>) -> vec3<f32> {
+    return world_dir(p) + vec3<f32>(u.to_world_x.w, u.to_world_y.w, u.to_world_z.w);
 }
 
 fn luminance(c: vec3<f32>) -> f32 {
@@ -274,7 +292,9 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         // corner)
         let mat = material(lum);
         let rough = select(0.8 - 0.4 * clamp(lum, 0.0, 1.0), mat.x, mat.z > 0.0);
-        let e = env_light(i.pos, nb, v, rough);
+        // in the world: the probes' cells and boxes are, a door's or a
+        // lift's surface is not
+        let e = env_light(world_point(i.pos), world_dir(nb), world_dir(v), rough);
         if (e.a > 0.0) {
             let nv = clamp(dot(nb, v), 0.0, 1.0);
             let occ = clamp(luminance(lm) * 2.0, 0.0, 1.0);

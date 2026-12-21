@@ -314,7 +314,7 @@ impl WgpuTessSink {
             let faces = faces_touched(l.origin, lo, hi);
             for face in (0..6).filter(|f| faces & (1 << f) != 0) {
                 let m = mat4_mul(&face_matrix(l.origin, l.far, face), &entity);
-                let uniform = frame.push_uniform(DrawUniforms { modelview: m, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4] });
+                let uniform = frame.push_uniform(DrawUniforms { modelview: m, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES });
                 let layer = (slot * 6 + face) as u32;
                 frame.dlight.views[v].casters.push(CasterDraw { layer, uniform, tex, atest, first_index: indices.0, index_count: indices.1, base_vertex: base });
             }
@@ -514,8 +514,8 @@ mod tests {
             ortho[14] = 0.5;
             ortho[15] = 1.0;
             let slots = [
-                DrawUniforms { modelview: face_matrix(o, far, 5), projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4] },
-                DrawUniforms { modelview: IDENTITY, projection: ortho, clip_plane: [0.0; 4], emissive: [0.0; 4] },
+                DrawUniforms { modelview: face_matrix(o, far, 5), projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES },
+                DrawUniforms { modelview: IDENTITY, projection: ortho, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES },
             ];
             let mut bytes = vec![0u8; 512];
             for (i, u) in slots.iter().enumerate() {

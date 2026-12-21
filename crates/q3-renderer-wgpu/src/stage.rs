@@ -733,9 +733,10 @@ impl WgpuTessSink {
         }
         let lit = self.lit;
         let normal = normal_binding(tr, &lit, diffuse);
-        // the probes' reflection: world surfaces only (the shader takes the
-        // local position for the world's), never in a probe's own face
-        let env = frame.env && tr.back_end.current_entity == EntityRef::World && tr.back_end.refdef.probe_layer.is_none();
+        // the probes' reflection, on the world and on brush models (doors,
+        // lifts, platforms: the shader moves their local surface into the
+        // world by DrawUniforms::to_world), never in a probe's own face
+        let env = frame.env && tr.back_end.refdef.probe_layer.is_none();
         let lit_key = LitKey { env, ..lit_key(&lit, LitPass::Static, normal.is_some()) };
         let view = ori.view_origin;
         let t = &*tr.tess;
