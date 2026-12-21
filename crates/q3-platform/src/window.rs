@@ -206,7 +206,8 @@ pub(crate) fn window_attributes(el: &ActiveEventLoop, title: &str, mode: &VideoM
         .with_title(title.to_string())
         .with_inner_size(LogicalSize::new(mode.width.max(1), mode.height.max(1)))
         // a mode change is a vid_restart: the window keeps its size
-        .with_resizable(false);
+        .with_resizable(false)
+        .with_active(crate::takes_focus());
     if mode.fullscreen {
         attrs.with_fullscreen(Some(Fullscreen::Borderless(el.primary_monitor())))
     } else {
@@ -313,7 +314,7 @@ impl GlWindow for PlatformWindow {
         let info = self.context_info()?;
         let (w, h) = self.drawable_size();
         self.size = (w as u32, h as u32);
-        if let Some(w) = self.window.get() {
+        if let Some(w) = self.window.get().filter(|_| crate::takes_focus()) {
             w.focus_window();
         }
         Some(info)

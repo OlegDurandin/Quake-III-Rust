@@ -64,7 +64,9 @@ impl SurfaceWindow for SurfacePlatformWindow {
                     Some(Ok(w)) => {
                         let w = Arc::new(w);
                         self.window.set(Some(w.clone()));
-                        w.focus_window();
+                        if crate::takes_focus() {
+                            w.focus_window();
+                        }
                         w
                     }
                 }

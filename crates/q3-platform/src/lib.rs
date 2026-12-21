@@ -43,6 +43,26 @@ use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether the game takes the keyboard focus: at launch, when its window
+/// is created and after a mode change. Our extension (`--no-focus`): a
+/// benchmark or demo started from a script leaves the focus where it is,
+/// so keys typed in another window cannot end the demo (Escape
+/// disconnects, as in retail). On macOS such a game never gets the
+/// keyboard at all, even when clicked.
+static TAKE_FOCUS: AtomicBool = AtomicBool::new(true);
+
+/// Sets whether the game takes the focus; call it before [`run`].
+pub fn set_take_focus(take: bool) {
+    TAKE_FOCUS.store(take, Ordering::Relaxed);
+}
+
+/// Whether the game takes the focus (see [`set_take_focus`]).
+pub fn takes_focus() -> bool {
+    TAKE_FOCUS.load(Ordering::Relaxed)
+}
+
 /// What [`run`] drives: the engine.
 pub trait PlatformApp {
     /// Where window and device events go, if anywhere.
@@ -102,7 +122,21 @@ impl<A: PlatformApp> ApplicationHandler for Runner<'_, A> {
 /// frame returns false: events are queued as they arrive, and a frame runs
 /// each time the loop runs out of events (`ControlFlow::Poll`).
 pub fn run(app: &mut impl PlatformApp) -> Result<(), String> {
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut builder = EventLoop::builder();
+    #[cfg(target_os = "macos")]
+    {
+        // winit activates the application at launch, and since macOS 14
+        // the system grants that to a process started from the active
+        // application whatever `activateIgnoringOtherApps` says: only an
+        // application that may not be activated keeps the focus away. Its
+        // window still shows and draws but never gets the keyboard.
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        if !takes_focus() {
+            builder.with_activation_policy(ActivationPolicy::Prohibited);
+            builder.with_activate_ignoring_other_apps(false);
+        }
+    }
+    let event_loop = builder.build().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut runner = Runner { app, started: false };
     event_loop.run_app(&mut runner).map_err(|e| e.to_string())

@@ -761,6 +761,22 @@ impl q3_platform::PlatformApp for ClientApp {
     }
 }
 
+/// Takes our launch switches out of the command line before the engine
+/// parses it (`Com_ParseCommandLine` would append a stray word to the
+/// preceding `+` command): `--no-focus` leaves the keyboard focus with
+/// whichever window has it (`q3_platform::set_take_focus`).
+fn take_launch_flags(args: Vec<String>) -> Vec<String> {
+    args.into_iter()
+        .filter(|a| match a.as_str() {
+            "--no-focus" => {
+                q3_platform::set_take_focus(false);
+                false
+            }
+            _ => true,
+        })
+        .collect()
+}
+
 /// Runs the engine as `setup` with the process's command line: the
 /// executable's `main`.
 pub fn run(setup: Setup) {
@@ -770,7 +786,7 @@ pub fn run(setup: Setup) {
     if SETUP.set(setup).is_err() {
         com_printf!("run: the engine was already set up\n");
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = take_launch_flags(std::env::args().skip(1).collect());
     if dedicated_from_command_line(&parse_command_line(&args)) {
         let mut engine = init_or_exit(&args);
         engine.cbuf_execute();
