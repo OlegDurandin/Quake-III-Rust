@@ -145,8 +145,13 @@ load, delete `zz_hires_n.pk3`.
 ## Material maps
 
 `hires-materials` makes `zz_materials.pk3`: an ORM map (`<name>_orm.tga`:
-roughness in green, metallic in blue) for each world texture and model
-skin of the retail paks. It works with or without `zz_hires.pk3`.
+occlusion in red, roughness in green, metallic in blue) for each world
+texture and model skin of the retail paks. It works with or without
+`zz_hires.pk3`. The occlusion is a cavity map: texels darker than their
+surroundings, at two scales, are taken to be joints and cracks and get
+up to 45% less light. Lamp overlays and flares get none. A pack made
+before the occlusion was added has red 255 everywhere: make it again.
+The run takes about a second.
 
 ```
 target/release/hires-materials --base ../Quake-III-Arena/build/baseq3 --out "$B/zz_materials.pk3"

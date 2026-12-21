@@ -114,6 +114,47 @@ fn gl_wrap_mode(mode: u32) -> u32 {
 // CPU-side texture processing (Upload32 and its helpers)
 // ===========================================================================
 
+/// Darkens the colour of every mip level of `plan` by the occlusion of
+/// its material map (the ORM's red, at the size of level 0), by
+/// `strength` (0 none, 1 all of it): the crevices and joints of a
+/// texture take less of the light, ambient and direct alike, as the
+/// lightmaps mix the two (our extension, stage 5; glTF's occlusion only
+/// damps the ambient). Each level takes the occlusion averaged over the
+/// texels of level 0 it covers. Nothing without an ORM map, or when all
+/// of it is unoccluded.
+pub fn apply_occlusion(plan: &mut UploadPlan, strength: f32) {
+    let strength = strength.clamp(0.0, 1.0);
+    let Some(orm) = plan.material.as_ref().and_then(|m| m.orm.as_deref()) else { return };
+    let Some(base) = plan.levels.first() else { return };
+    let (mut w, mut h) = (base.width.max(1) as usize, base.height.max(1) as usize);
+    if strength <= 0.0 || orm.len() < w * h * 4 || orm.as_chunks::<4>().0.iter().take(w * h).all(|p| p[0] == 255) {
+        return;
+    }
+    // the factor per texel of level 0: 1 - strength * (1 - occlusion)
+    let mut ao: Vec<f32> = orm.as_chunks::<4>().0.iter().take(w * h).map(|p| 1.0 - strength * (1.0 - p[0] as f32 / 255.0)).collect();
+    for level in &mut plan.levels {
+        let (lw, lh) = (level.width.max(1) as usize, level.height.max(1) as usize);
+        if (lw, lh) != (w, h) {
+            // each texel averages the 2x2 (or 2x1, at a side of 1) block
+            // of the level above
+            let mut next = vec![0f32; lw * lh];
+            for (y, row) in next.chunks_exact_mut(lw).enumerate() {
+                for (x, v) in row.iter_mut().enumerate() {
+                    let (x0, y0) = ((x * w / lw).min(w - 1), (y * h / lh).min(h - 1));
+                    let (x1, y1) = ((x0 + w / lw - 1).min(w - 1), (y0 + h / lh - 1).min(h - 1));
+                    *v = (ao[y0 * w + x0] + ao[y0 * w + x1] + ao[y1 * w + x0] + ao[y1 * w + x1]) * 0.25;
+                }
+            }
+            (ao, w, h) = (next, lw, lh);
+        }
+        for (p, a) in level.data.as_chunks_mut::<4>().0.iter_mut().zip(&ao) {
+            for c in &mut p[..3] {
+                *c = (*c as f32 * a).round() as u8;
+            }
+        }
+    }
+}
+
 /// The material maps resampled to the first mip level of `plan`: a
 /// smaller map is enlarged bilinearly ([`magnify_bilinear`]), as the
 /// material maps of hires textures are made at the retail size
@@ -973,6 +1014,8 @@ impl TrRenderer {
             if let (Some(maps), false) = (material, is_lightmap) {
                 metallic = maps[1].as_ref().map_or(0.0, |m| mean_channel(&m.data, 2));
                 plan.material = fit_material(maps, &plan)?;
+                let occlusion = self.backend.as_ref().map_or(0.0, |b| b.material_occlusion());
+                apply_occlusion(&mut plan, occlusion);
             }
             self.tr.images.push(Image {
                 name: name.to_owned(),
@@ -1615,6 +1658,41 @@ fn intensity_table(r: f32) -> [u8; 256] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn occlusion_darkens_every_mip_level() {
+        use super::{MaterialMaps, MipLevel, UploadPlan, apply_occlusion};
+        let level = |l: i32, s: i32| MipLevel { level: l, width: s, height: s, data: [200u8, 100, 50, 255].repeat((s * s) as usize) };
+        // the left half of a 4x4 image half occluded, the right half open
+        let orm: Vec<u8> = (0..16).flat_map(|i| [if i % 4 < 2 { 127 } else { 255 }, 128, 0, 255]).collect();
+        let plan = |orm: Vec<u8>| UploadPlan {
+            internal_format: 0,
+            upload_width: 4,
+            upload_height: 4,
+            levels: vec![level(0, 4), level(1, 2), level(2, 1)],
+            material: Some(Box::new(MaterialMaps { width: 4, height: 4, normal: None, orm: Some(orm) })),
+        };
+        let mut p = plan(orm.clone());
+        apply_occlusion(&mut p, 1.0);
+        assert_eq!(&p.levels[0].data[0..4], &[100, 50, 25, 255]);
+        assert_eq!(&p.levels[0].data[3 * 4..3 * 4 + 4], &[200, 100, 50, 255]);
+        assert_eq!(&p.levels[1].data[0..4], &[100, 50, 25, 255]);
+        assert_eq!(&p.levels[1].data[4..8], &[200, 100, 50, 255]);
+        // the last level averages both halves
+        assert_eq!(&p.levels[2].data[0..4], &[150, 75, 37, 255]);
+        // half strength: half the darkening
+        let mut p = plan(orm.clone());
+        apply_occlusion(&mut p, 0.5);
+        assert_eq!(&p.levels[0].data[0..3], &[150, 75, 37]);
+        // none at 0, or without occlusion in the map
+        let mut p = plan(orm);
+        apply_occlusion(&mut p, 0.0);
+        assert_eq!(p, plan((0..16).flat_map(|i| [if i % 4 < 2 { 127 } else { 255 }, 128, 0, 255]).collect()));
+        let open: Vec<u8> = [255u8, 128, 0, 255].repeat(16);
+        let mut p = plan(open.clone());
+        apply_occlusion(&mut p, 1.0);
+        assert_eq!(p, plan(open));
+    }
+
     #[test]
     fn material_maps_are_enlarged_smoothly() {
         // a 2x1 ramp 0 -> 200, enlarged to 8x2: the inner texels in between,

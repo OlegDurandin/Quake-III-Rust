@@ -87,6 +87,7 @@ pub fn create(window: Box<dyn SurfaceWindow>) -> TrRenderer {
         world_name: None,
         cvars: None,
         cubic_lightmaps: false,
+        occlusion: 0.0,
         bounce: None,
     };
     TrRenderer::with_backend(Box::new(backend), Box::new(NextTessSink { base: WgpuTessSink::new(frame) }))
@@ -119,6 +120,9 @@ pub struct NextBackend {
     /// `r_lightmapCubic` as latched at `init`: the lightmap pages are
     /// enlarged and smoothed at map load.
     cubic_lightmaps: bool,
+    /// `r_occlusion` as read at `init`: how much the material maps'
+    /// occlusion darkens their textures when they load.
+    occlusion: f32,
     /// `r_lightBounce` and `r_lightBounceScale` as read at `init`: the
     /// bounced static light baked at map load.
     bounce: Option<q3_renderer::light_bounce::BounceParams>,
@@ -185,6 +189,15 @@ fn light_bounce(com: &mut Common) -> Option<q3_renderer::light_bounce::BouncePar
     let scale = com.cvars.get("r_lightBounceScale", "1", flags::ARCHIVE | flags::LATCH).value();
     let scale = if scale.is_finite() { scale.clamp(0.0, 4.0) } else { 1.0 };
     (bounces > 0 && scale > 0.0).then(|| q3_renderer::light_bounce::BounceParams { bounces, scale, ..Default::default() })
+}
+
+/// `r_occlusion` (archived, latched: the textures are loaded again after
+/// `vid_restart`): how much the occlusion of the material maps (the
+/// ORM's red) darkens the crevices and joints of their textures, 0 to 1,
+/// default 1 (`q3_renderer::tr_image::apply_occlusion`).
+fn occlusion(com: &mut Common) -> f32 {
+    let v = com.cvars.get("r_occlusion", "1", flags::ARCHIVE | flags::LATCH).value();
+    if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// The side of a reflection probe's cube face, in pixels.
@@ -286,6 +299,7 @@ impl Backend for NextBackend {
         });
         self.read_cvars();
         self.cubic_lightmaps = cubic_lightmaps_enabled(com);
+        self.occlusion = occlusion(com);
         self.bounce = light_bounce(com);
         self.base.set_probe_face_size(if probes_enabled(com) { PROBE_SIZE } else { 0 });
         // r_ssrMetals (archived, latched): 1 (default) the material maps'
@@ -311,6 +325,9 @@ impl Backend for NextBackend {
     }
     fn wants_material_maps(&self) -> bool {
         self.base.wants_material_maps()
+    }
+    fn material_occlusion(&self) -> f32 {
+        self.occlusion
     }
     fn lightmap_scale(&self) -> usize {
         if self.cubic_lightmaps { LIGHTMAP_SCALE } else { 1 }

@@ -42,6 +42,13 @@ pub trait Backend {
     fn wants_material_maps(&self) -> bool {
         false
     }
+    /// Our extension: how much the occlusion of a material map (`_orm`'s
+    /// red) darkens the colour of its image when it is loaded, 0 to 1
+    /// ([`crate::tr_image::apply_occlusion`]). Read for each image. 0
+    /// (none) by default.
+    fn material_occlusion(&self) -> f32 {
+        0.0
+    }
     /// Our extension: how many times larger the map loader makes the
     /// lightmap pages, smoothing them with a cubic B-spline
     /// ([`crate::lightmap_upsample`]). Read at each map load. 1 (retail)

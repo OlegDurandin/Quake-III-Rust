@@ -1,6 +1,6 @@
 //! Material maps for the retail textures, which have none: glTF's
-//! occlusion-roughness-metallic (`<stem>_orm.tga`, roughness in green,
-//! metallic in blue, red unused) that the renderers load next to a
+//! occlusion-roughness-metallic (`<stem>_orm.tga`, occlusion in red,
+//! roughness in green, metallic in blue) that the renderers load next to a
 //! texture. Without one they take the gloss from the luminance, so every
 //! bright texel shines alike; with one a metal shines in its own colour
 //! and stone stays matte.
@@ -24,7 +24,19 @@
 //!   colour ([`glowing`]) is a lamp's glass or paint: not metal.
 //!
 //! Glow and blend overlays and flares (`*.glow.*`, `*.blend.*`,
-//! `*_flare*`) are light, not a surface: never metal.
+//! `*_flare*`) are light, not a surface: never metal, never occluded
+//! ([`is_light`]).
+//!
+//! # Occlusion
+//!
+//! A cavity map ([`occlusion`]): a texel darker than its surroundings is
+//! taken to be lower (a joint between bricks, a pit, the gap around a
+//! panel), and lower texels see less of the sky. The darkening is
+//! measured at two scales (sigma 1.5 and [`CAVITY_BROAD`] texels), so
+//! both fine grain and whole joints count, softened by a blur of
+//! [`CAVITY_BLUR`] texels so that noise does not speckle, and limited to
+//! [`MAX_OCCLUSION`]. `cl_renderer next` multiplies the texture's colour
+//! by it (`r_occlusion`).
 
 use crate::gaussian;
 
@@ -96,7 +108,7 @@ pub fn classify(name: &str) -> Option<Kind> {
     }
     let (folder, file) = name.rsplit_once('/').unwrap_or(("", &name));
     let any = |words: &[&str]| words.iter().any(|w| has(file, w));
-    let kind = if any(&["glow", "blend", "flare"]) {
+    let kind = if is_light(&name) {
         // the lit-up overlays of lamps and screens, and flares
         OTHER
     } else if folder.ends_with("/skin") || folder.ends_with("/organics") || any(&["flesh", "blood", "goop", "meat", "gut"]) {
@@ -129,6 +141,30 @@ pub fn classify(name: &str) -> Option<Kind> {
         OTHER
     };
     Some(kind)
+}
+
+/// Whether image `name` is light rather than a surface: the lit-up
+/// overlays of lamps and screens (`*.glow.*`, `*.blend.*`) and flares.
+pub fn is_light(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let file = name.rsplit_once('/').map_or(name.as_str(), |(_, f)| f);
+    ["glow", "blend", "flare"].iter().any(|w| has(file, w))
+}
+
+/// Sigma, in texels, of the broad scale of the cavity map (whole joints
+/// between blocks).
+pub const CAVITY_BROAD: f32 = 5.0;
+/// Sigma, in texels, of the blur that softens the cavity map.
+pub const CAVITY_BLUR: f32 = 0.8;
+/// The most a texel is occluded: 1 - its smallest occlusion.
+pub const MAX_OCCLUSION: f32 = 0.45;
+
+/// The occlusion (0..1, 1 open) of each texel of luminance `lum` (`w` x
+/// `h`), given its blurs at sigma 1.5 (`fine`) and [`CAVITY_BROAD`]
+/// (`broad`): see the module docs.
+pub fn occlusion(lum: &[f32], fine: &[f32], broad: &[f32], w: usize, h: usize, wrap: bool) -> Vec<f32> {
+    let cavity: Vec<f32> = lum.iter().zip(fine).zip(broad).map(|((l, f), b)| 1.5 * (f - l).max(0.0) + 1.5 * (b - l).max(0.0)).collect();
+    gaussian(&cavity, w, h, CAVITY_BLUR, wrap).into_iter().map(|c| 1.0 - c.clamp(0.0, MAX_OCCLUSION)).collect()
 }
 
 /// Hue (degrees), saturation and value of an RGB texel, 0..1 each.
@@ -169,15 +205,16 @@ pub fn glowing(p: &[u8]) -> bool {
 pub const RUST_BLUR: f32 = 2.0;
 
 /// The ORM map of an RGBA8 image (`w` x `h`, rows top down) of kind
-/// `kind`: RGB rows top down, red 255 (no occlusion), green the
-/// roughness, blue the metallic (0 or 255). `wrap`: whether the image
-/// repeats (else its edges clamp).
-pub fn orm_map(rgba: &[u8], w: usize, h: usize, kind: Kind, wrap: bool) -> Vec<u8> {
+/// `kind`: RGB rows top down, red the [`occlusion`] (255 everywhere
+/// unless `occlude`), green the roughness, blue the metallic (0 or 255).
+/// `wrap`: whether the image repeats (else its edges clamp).
+pub fn orm_map(rgba: &[u8], w: usize, h: usize, kind: Kind, wrap: bool, occlude: bool) -> Vec<u8> {
     let lum: Vec<f32> = rgba.as_chunks::<4>().0.iter().take(w * h).map(|p| (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0).collect();
     let sq: Vec<f32> = lum.iter().map(|l| l * l).collect();
     let mean = gaussian(&lum, w, h, 1.5, wrap);
     let mean_sq = gaussian(&sq, w, h, 1.5, wrap);
     let broad = gaussian(&lum, w, h, 6.0, wrap);
+    let ao = if occlude { occlusion(&lum, &mean, &gaussian(&lum, w, h, CAVITY_BROAD, wrap), w, h, wrap) } else { vec![1.0; w * h] };
     let channel = |c: usize| -> Vec<f32> {
         let v: Vec<f32> = rgba.as_chunks::<4>().0.iter().take(w * h).map(|p| p[c] as f32).collect();
         if kind.metal { gaussian(&v, w, h, RUST_BLUR, wrap) } else { v }
@@ -197,7 +234,8 @@ pub fn orm_map(rgba: &[u8], w: usize, h: usize, kind: Kind, wrap: bool) -> Vec<u
             metal = false;
         }
         let g = (r.clamp(0.05, 1.0) * 255.0).round() as u8;
-        out.extend_from_slice(&[255, g, if metal { 255 } else { 0 }]);
+        let o = (ao[i] * 255.0).round().clamp(0.0, 255.0) as u8;
+        out.extend_from_slice(&[o, g, if metal { 255 } else { 0 }]);
     }
     out
 }
@@ -239,6 +277,28 @@ mod tests {
     }
 
     #[test]
+    fn joints_are_occluded_and_flat_surfaces_are_not() {
+        // grey blocks with a dark joint along x = 8
+        let mut rgba = Vec::new();
+        for i in 0..32 * 32 {
+            rgba.extend_from_slice(if i % 32 == 8 { &[40, 40, 40, 255] } else { &[150, 150, 150, 255] });
+        }
+        let orm = orm_map(&rgba, 32, 32, STONE, true, true);
+        let ao = |x: usize| orm[(16 * 32 + x) * 3];
+        assert!(ao(8) < 200, "joint {}", ao(8));
+        assert!(ao(8) >= ((1.0 - MAX_OCCLUSION) * 255.0) as u8 - 1);
+        assert_eq!(ao(24), 255, "open block");
+        // without occlusion, and for a flat image, red stays 255
+        assert!(orm_map(&rgba, 32, 32, STONE, true, false).chunks(3).all(|p| p[0] == 255));
+        let flat: Vec<u8> = [120u8, 120, 120, 255].repeat(32 * 32);
+        assert!(orm_map(&flat, 32, 32, STONE, true, true).chunks(3).all(|p| p[0] == 255));
+        // lamps' overlays and flares are light
+        assert!(is_light("textures/base_light/light1blue.blend.jpg"));
+        assert!(is_light("models/mapobjects/gratelamp/gratelamp_flare.tga"));
+        assert!(!is_light("textures/gothic_wall/blocks17.jpg"));
+    }
+
+    #[test]
     fn rust_is_rust() {
         assert!(rust_coloured(&[140, 70, 30, 255]));
         assert!(!rust_coloured(&[120, 125, 135, 255])); // grey-blue steel
@@ -252,7 +312,7 @@ mod tests {
         for i in 0..16 * 16 {
             rgba.extend_from_slice(if i % 16 < 8 { &[120, 125, 135, 255] } else { &[140, 70, 30, 255] });
         }
-        let orm = orm_map(&rgba, 16, 16, METAL, true);
+        let orm = orm_map(&rgba, 16, 16, METAL, true, true);
         let at = |x: usize, y: usize| &orm[(y * 16 + x) * 3..][..3];
         // inside the steel half, away from the edge: base roughness, metal
         let steel = at(3, 8);
@@ -272,11 +332,11 @@ mod tests {
         for i in 0..16 * 16 {
             rgba.extend_from_slice(if i % 16 < 8 { &[120, 125, 135, 255] } else { &[250, 250, 245, 255] });
         }
-        let orm = orm_map(&rgba, 16, 16, METAL, true);
+        let orm = orm_map(&rgba, 16, 16, METAL, true, true);
         assert_eq!(orm[(8 * 16 + 3) * 3 + 2], 255);
         assert_eq!(orm[(8 * 16 + 12) * 3 + 2], 0);
         // chrome stays chrome where it is bright
-        assert_eq!(orm_map(&rgba, 16, 16, SHINY_METAL, true)[(8 * 16 + 12) * 3 + 2], 255);
+        assert_eq!(orm_map(&rgba, 16, 16, SHINY_METAL, true, true)[(8 * 16 + 12) * 3 + 2], 255);
     }
 
     #[test]
@@ -285,6 +345,6 @@ mod tests {
         let flat: Vec<u8> = (0..32 * 32).flat_map(|_| [128, 128, 128, 255]).collect();
         let noisy: Vec<u8> = (0..32 * 32).flat_map(|i| { let v = if (i * 7919) % 3 == 0 { 60 } else { 180 }; [v, v, v, 255] }).collect();
         let mean = |orm: &[u8]| orm.chunks(3).map(|p| p[1] as f32).sum::<f32>() / (32.0 * 32.0);
-        assert!(mean(&orm_map(&noisy, 32, 32, PAINTED, true)) > mean(&orm_map(&flat, 32, 32, PAINTED, true)) + 10.0);
+        assert!(mean(&orm_map(&noisy, 32, 32, PAINTED, true, true)) > mean(&orm_map(&flat, 32, 32, PAINTED, true, true)) + 10.0);
     }
 }

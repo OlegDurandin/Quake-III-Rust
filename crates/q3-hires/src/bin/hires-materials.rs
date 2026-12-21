@@ -18,7 +18,7 @@
 use std::path::PathBuf;
 
 use q3_common::fs::pk3::ZipArchive;
-use q3_hires::materials::{classify, orm_map};
+use q3_hires::materials::{classify, is_light, orm_map};
 use q3_hires::{pack, tga24, wraps};
 use q3_renderer::tr_image::material_map_names;
 
@@ -63,7 +63,7 @@ fn main() -> std::io::Result<()> {
     let n = pack::build(&paks, &jobs, &out, dump.as_deref(), |job, pic| {
         let (w, h) = (pic.width as usize, pic.height as usize);
         let kind = classify(&job.name)?;
-        (w >= 8 && h >= 8).then(|| tga24(&orm_map(&pic.data, w, h, kind, wraps(&job.name)), w, h))
+        (w >= 8 && h >= 8).then(|| tga24(&orm_map(&pic.data, w, h, kind, wraps(&job.name), !is_light(&job.name)), w, h))
     })?;
     println!("wrote {} ({n} maps, {} MiB)", out.display(), std::fs::metadata(&out)?.len() >> 20);
     Ok(())
