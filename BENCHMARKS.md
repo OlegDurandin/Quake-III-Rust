@@ -278,3 +278,40 @@ with `r_particles 0 r_decals 0 r_staticProps 0`; bottom: `next` with
 everything on:
 
 ![Reference room, five camera points](benchmarks/room.png)
+
+
+## Quake graphics steps after stage 5 (2026-12-22, AC power, 5 runs)
+
+The steps that improve Quake III on `next` (GRAPHICS.md), measured like the
+renderer table: `timedemo 1` of `demo four`, 2560×1440, `r_quality 3`, vsync
+and the frame cap off, with the local high-resolution packs, every run with
+`--no-focus`. A step behind a cvar is measured off against on in one build;
+a step without one, the build before its commit against the current one,
+with the runs alternated.
+
+| step | off / before | on / after | median fps off | median fps on |
+|---|---|---|---:|---:|
+| self-lit surfaces (`r_emissive`) | `0` | `2` | 133.7 | 133.5 |
+| material maps' occlusion (`r_occlusion`) | `0` | `1` | 133.9 | 133.5 |
+| reflection probes on brush models | `9faaa1b` | current | 133.5 | 133.5 |
+
+All three cost less than run-to-run noise (0.3% at most). On screenshots
+with TAA off, the self-lit surfaces change 4–10% of the pixels (the lamps
+and their glow), the occlusion 13–34% (joints and cracks of the brickwork),
+and the doors' reflections 2% of a door seen head-on. The last commit also
+makes the world's reflections steady: the build before it, in one of two
+launch sequences, put the probes' reflection on only part of a floor; the
+current build puts it on all of it.
+
+The teleport step (the shader pipelines of a map are listed in
+`pipelines.cache` and created at load the next time) was measured on four
+teleporter demos of q3dm7, `timedemo 1`, 1280×720 points, each run with an
+empty profile. Once the system's Metal shader cache holds the shaders,
+neither build stalls: the worst frame is the first (24–32 ms), and no frame
+in the demo exceeds twice the median. The first run after a build, with a
+cold Metal cache, stalled 7 times in the build before the step (the worst
+563, 294, 233 and 173 ms) and twice in the current one (615 ms at frame
+47). Fewer stalls come from the brightness of `r_emissive` going to the
+shader as a uniform; the list itself helps only from the second launch
+with the same profile, which a run with the Metal cache cleared would
+measure (not done: the cache is shared with other programs).
