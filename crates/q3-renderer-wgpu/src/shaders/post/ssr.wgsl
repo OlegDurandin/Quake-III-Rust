@@ -15,8 +15,21 @@ struct Ssr {
 	proj: vec4<f32>,
 	// off-centre terms of the projection, first step, step growth
 	off: vec4<f32>,
-	// reach, steps, show (1: the reflections alone), unused
+	// reach, steps, show (1: the reflections alone), the frame (0..63,
+	// for noise in a patched `ssr_dir`)
 	misc: vec4<f32>,
+	// eye space to the world
+	eye_to_world: mat4x4<f32>,
+	// the probes' cells: origin and cell size; cells along each axis, and
+	// 1 if there are probes (probes.rs)
+	grid: vec4<f32>,
+	dims: vec4<f32>,
+};
+
+struct Probe {
+	origin: vec4<f32>,
+	mins: vec4<f32>,
+	maxs: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Ssr;
@@ -25,6 +38,36 @@ struct Ssr {
 @group(0) @binding(2) var scene_tex: texture_2d<f32>;
 @group(0) @binding(3) var scene_samp: sampler;
 @group(0) @binding(4) var mask_tex: texture_2d<f32>;
+// the reflection probes: their cube maps, boxes, and each cell's probe
+@group(0) @binding(5) var probe_cubes: texture_cube_array<f32>;
+@group(0) @binding(6) var<storage, read> probes: array<Probe>;
+@group(0) @binding(7) var probe_cells: texture_3d<u32>;
+
+// What the probe of world point `pw`'s cell sees along world direction
+// `rw`, the ray corrected for the probe's box (where the point is in it);
+// alpha 0 without probes.
+fn probe_env(pw: vec3<f32>, rw: vec3<f32>) -> vec4<f32> {
+	if (u.dims.w < 0.5) {
+		return vec4<f32>(0.0);
+	}
+	let hi = vec3<i32>(u.dims.xyz) - vec3<i32>(1);
+	let c = clamp(vec3<i32>(floor((pw - u.grid.xyz) / u.grid.w)), vec3<i32>(0), hi);
+	let i = textureLoad(probe_cells, c, 0).r;
+	let p = probes[i];
+	var dir = rw;
+	if (all(pw > p.mins.xyz - vec3<f32>(1.0)) && all(pw < p.maxs.xyz + vec3<f32>(1.0))) {
+		// where the ray leaves the box, seen from the probe
+		let inv = 1.0 / select(rw, vec3<f32>(1e-6), abs(rw) < vec3<f32>(1e-6));
+		let far = max((p.maxs.xyz - pw) * inv, (p.mins.xyz - pw) * inv);
+		let t = min(min(far.x, far.y), far.z);
+		if (t > 0.0) {
+			dir = pw + rw * t - p.origin.xyz;
+		}
+	}
+	// the cube maps' x is mirrored (q3_renderer::probes::cube_dir)
+	let cd = vec3<f32>(-dir.x, dir.y, dir.z);
+	return vec4<f32>(textureSampleLevel(probe_cubes, scene_samp, cd, i32(i), 0.0).rgb, 1.0);
+}
 
 // The texel under `fc`, kept inside the view.
 fn texel(fc: vec2<f32>) -> vec2<i32> {
@@ -89,6 +132,13 @@ fn dither(fc: vec2<f32>) -> f32 {
 	return fract(52.9829189 * fract(dot(fc, vec2<f32>(0.06711056, 0.00583715))));
 }
 
+// The direction of the reflection ray from the view direction `v` off
+// the normal `n` at pixel `fc` of reflectance `f0`: the mirror direction
+// (replaceable, ssr.rs's SSR_DIR_STUB).
+fn ssr_dir(v: vec3<f32>, n: vec3<f32>, fc: vec2<f32>, f0: f32) -> vec3<f32> {
+	return reflect(v, n);
+}
+
 fn show() -> bool {
 	return u.misc.z > 0.5;
 }
@@ -106,14 +156,19 @@ fn fs_trace(in: VsOut) -> @location(0) vec4<f32> {
 	let p = eye_pos(fc, d);
 	let n = normal_at(fc, p);
 	let v = normalize(p);
-	let r = reflect(v, n);
+	let r = ssr_dir(v, n, fc, f0);
 	let cos_t = clamp(-dot(v, n), 0.0, 1.0);
 	// Schlick's curve, rising only to twice the reflectance at grazing
 	// angles: the surfaces are rough, not mirrors
 	let fresnel = f0 + (min(2.0 * f0, 1.0) - f0) * pow(1.0 - cos_t, 5.0);
 	// towards the eye: the ray leaves the screen
 	var w = fresnel * (1.0 - smoothstep(0.3, 0.8, r.z));
-	let missed = select(vec4<f32>(0.0), vec4<f32>(0.15, 0.0, 0.0, 1.0), show());
+	// a miss takes the probe's reflection, if there are probes
+	let env = probe_env((u.eye_to_world * vec4<f32>(p, 1.0)).xyz, (u.eye_to_world * vec4<f32>(r, 0.0)).xyz);
+	var missed = select(vec4<f32>(0.0), vec4<f32>(0.15, 0.0, 0.0, 1.0), show());
+	if (env.a > 0.0) {
+		missed = select(vec4<f32>(env.rgb, fresnel), vec4<f32>(env.rgb * fresnel, 1.0), show());
+	}
 	if (w <= 0.0) {
 		return missed;
 	}
@@ -166,10 +221,16 @@ fn fs_trace(in: VsOut) -> @location(0) vec4<f32> {
 	let c = textureSampleLevel(scene_tex, scene_samp, sfc / vec2<f32>(textureDimensions(scene_tex)), 0.0).rgb;
 	let e = min(sfc - u.vp.xy, u.vp.xy + u.vp.zw - sfc) / u.vp.zw;
 	w *= smoothstep(0.0, 0.08, min(e.x, e.y)) * (1.0 - smoothstep(0.7 * u.misc.x, u.misc.x, hi));
-	if (show()) {
-		return vec4<f32>(c * w, 1.0);
+	var out = c;
+	if (env.a > 0.0) {
+		// the probe where the hit fades
+		out = mix(env.rgb, c, w / max(fresnel, 1e-5));
+		w = fresnel;
 	}
-	return vec4<f32>(c, w);
+	if (show()) {
+		return vec4<f32>(out * w, 1.0);
+	}
+	return vec4<f32>(out, w);
 }
 
 // The reflections over the view, blurred (the surfaces are rough, and it

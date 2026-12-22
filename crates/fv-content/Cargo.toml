@@ -1,0 +1,22 @@
+[package]
+name = "fv-content"
+description = "Ferrovane's data, made in code: font, HUD art, models, sounds, music and the arena (stage 5; see GAME.md and ASSETS.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+q3-cgame.workspace = true
+q3-content.workspace = true
+q3-map.workspace = true
+
+[dev-dependencies]
+q3-bg.workspace = true
+q3-botlib.workspace = true
+q3-game.workspace = true
+q3-shared.workspace = true
+
+[[bin]]
+name = "fvdata"
+path = "src/bin/fvdata.rs"

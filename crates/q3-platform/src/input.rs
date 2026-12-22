@@ -166,11 +166,17 @@ impl Input {
     }
 
     /// `IN_ProcessEvents` for a window event.
+    ///
+    /// Not in SDL (ioq3): winit makes up a press of every key held when
+    /// the window gains focus; see [`takes_key_event`].
     pub fn handle_window_event(&mut self, event: &WindowEvent, time: i32) {
         match event {
-            WindowEvent::KeyboardInput { event, .. } => {
-                let key = translate_key(event.physical_key, &event.logical_key);
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 let down = event.state == ElementState::Pressed;
+                if !takes_key_event(down, *is_synthetic) {
+                    return;
+                }
+                let key = translate_key(event.physical_key, &event.logical_key);
                 let text = if down { event.text.as_deref() } else { None };
                 for kind in key_events(key, down, event.repeat, text, self.ctrl_down, &mut self.last_key_down) {
                     self.queue.push(time, kind);
@@ -309,6 +315,16 @@ fn text_chars(text: &str) -> impl Iterator<Item = i32> + '_ {
     text.chars().filter(|&c| (' '..='ÿ').contains(&c) && c != '\x7f' || q3_shared::charset::cyrillic_slot(c).is_some()).map(|c| c as i32)
 }
 
+/// Whether a key event reaches the game. winit marks as synthetic the
+/// presses it makes up for keys already held when the window gains focus,
+/// and the releases for keys held when it loses it. The releases are
+/// kept, so no key stays down; the presses are dropped: SDL (ioq3) sends
+/// none, and in the game any press stops a demo or fires a bind, which
+/// typing in another window must not do when the game's window opens.
+fn takes_key_event(down: bool, is_synthetic: bool) -> bool {
+    !(down && is_synthetic)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,6 +353,14 @@ mod tests {
         assert_eq!(ev(None, true, Some("\u{3b1}\r\t"), false), vec![]);
         assert_eq!(ev(Some(K_ENTER), true, Some("\r"), false), vec![key(K_ENTER, true)]);
         assert_eq!(ev(Some(K_SHIFT), true, None, false), vec![key(K_SHIFT, true)]);
+    }
+
+    #[test]
+    fn made_up_presses_are_dropped_and_releases_kept() {
+        assert!(takes_key_event(true, false));
+        assert!(takes_key_event(false, false));
+        assert!(takes_key_event(false, true));
+        assert!(!takes_key_event(true, true));
     }
 
     #[test]

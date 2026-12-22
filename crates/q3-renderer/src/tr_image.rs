@@ -114,6 +114,160 @@ fn gl_wrap_mode(mode: u32) -> u32 {
 // CPU-side texture processing (Upload32 and its helpers)
 // ===========================================================================
 
+/// Darkens the colour of every mip level of `plan` by the occlusion of
+/// its material map (the ORM's red, at the size of level 0), by
+/// `strength` (0 none, 1 all of it): the crevices and joints of a
+/// texture take less of the light, ambient and direct alike, as the
+/// lightmaps mix the two (our extension, stage 5; glTF's occlusion only
+/// damps the ambient). Each level takes the occlusion averaged over the
+/// texels of level 0 it covers. Nothing without an ORM map, or when all
+/// of it is unoccluded.
+pub fn apply_occlusion(plan: &mut UploadPlan, strength: f32) {
+    let strength = strength.clamp(0.0, 1.0);
+    let Some(orm) = plan.material.as_ref().and_then(|m| m.orm.as_deref()) else { return };
+    let Some(base) = plan.levels.first() else { return };
+    let (mut w, mut h) = (base.width.max(1) as usize, base.height.max(1) as usize);
+    if strength <= 0.0 || orm.len() < w * h * 4 || orm.as_chunks::<4>().0.iter().take(w * h).all(|p| p[0] == 255) {
+        return;
+    }
+    // the factor per texel of level 0: 1 - strength * (1 - occlusion)
+    let mut ao: Vec<f32> = orm.as_chunks::<4>().0.iter().take(w * h).map(|p| 1.0 - strength * (1.0 - p[0] as f32 / 255.0)).collect();
+    for level in &mut plan.levels {
+        let (lw, lh) = (level.width.max(1) as usize, level.height.max(1) as usize);
+        if (lw, lh) != (w, h) {
+            // each texel averages the 2x2 (or 2x1, at a side of 1) block
+            // of the level above
+            let mut next = vec![0f32; lw * lh];
+            for (y, row) in next.chunks_exact_mut(lw).enumerate() {
+                for (x, v) in row.iter_mut().enumerate() {
+                    let (x0, y0) = ((x * w / lw).min(w - 1), (y * h / lh).min(h - 1));
+                    let (x1, y1) = ((x0 + w / lw - 1).min(w - 1), (y0 + h / lh - 1).min(h - 1));
+                    *v = (ao[y0 * w + x0] + ao[y0 * w + x1] + ao[y1 * w + x0] + ao[y1 * w + x1]) * 0.25;
+                }
+            }
+            (ao, w, h) = (next, lw, lh);
+        }
+        for (p, a) in level.data.as_chunks_mut::<4>().0.iter_mut().zip(&ao) {
+            for c in &mut p[..3] {
+                *c = (*c as f32 * a).round() as u8;
+            }
+        }
+    }
+}
+
+/// The material maps resampled to the first mip level of `plan`: a
+/// smaller map is enlarged bilinearly ([`magnify_bilinear`]), as the
+/// material maps of hires textures are made at the retail size
+/// (`tools/upscale`); `ResampleTexture` would leave steps a retail texel
+/// wide in the highlights.
+fn fit_material(maps: [Option<RawImage>; 2], plan: &UploadPlan) -> Q3Result<Option<Box<MaterialMaps>>> {
+    let Some(base) = plan.levels.first() else { return Ok(None) };
+    let (w, h) = (base.width.max(1) as usize, base.height.max(1) as usize);
+    let fit = |m: Option<RawImage>| -> Q3Result<Option<Vec<u8>>> {
+        let Some(m) = m else { return Ok(None) };
+        let (mw, mh) = (m.width.max(1) as usize, m.height.max(1) as usize);
+        if m.data.len() < mw * mh * 4 {
+            return Ok(None);
+        }
+        if (mw, mh) == (w, h) {
+            return Ok(Some(m.data));
+        }
+        if mw <= w && mh <= h {
+            return Ok(Some(magnify_bilinear(&m.data, mw, mh, w, h)));
+        }
+        resample_texture(&m.data, mw, mh, w, h).map(Some)
+    };
+    let [n, orm] = maps;
+    let (normal, orm) = (fit(n)?, fit(orm)?);
+    Ok((normal.is_some() || orm.is_some()).then(|| Box::new(MaterialMaps { width: w as i32, height: h as i32, normal, orm })))
+}
+
+/// Our extension: the mean of channel `c` of RGBA bytes, 0..1 (at most
+/// 65536 pixels read, evenly spread).
+pub fn mean_channel(rgba: &[u8], c: usize) -> f32 {
+    let n = rgba.len() / 4;
+    if n == 0 {
+        return 0.0;
+    }
+    let step = n.div_ceil(1 << 16);
+    let (sum, count) = rgba.as_chunks::<4>().0.iter().step_by(step).fold((0u64, 0u64), |(s, k), p| (s + p[c] as u64, k + 1));
+    sum as f32 / (count.max(1) as f32 * 255.0)
+}
+
+/// Our extension: the mean colour of an RGBA picture in linear light,
+/// each byte decoded with a gamma of 2.2 and weighted by its alpha (at
+/// most 65536 pixels read, evenly spread). Black for an empty picture.
+pub fn average_linear(pic: &[u8], width: i32, height: i32) -> [f32; 3] {
+    static DECODE: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let lut = DECODE.get_or_init(|| std::array::from_fn(|b| (b as f32 / 255.0).powf(2.2)));
+    let count = (width.max(0) as usize * height.max(0) as usize).min(pic.len() / 4);
+    if count == 0 {
+        return [0.0; 3];
+    }
+    let step = count.div_ceil(1 << 16);
+    let (mut sum, mut weight) = ([0.0f64; 3], 0.0f64);
+    for p in pic[..count * 4].as_chunks::<4>().0.iter().step_by(step) {
+        let a = p[3] as f64 / 255.0;
+        for c in 0..3 {
+            sum[c] += lut[p[c] as usize] as f64 * a;
+        }
+        weight += a;
+    }
+    if weight <= 0.0 {
+        return [0.0; 3];
+    }
+    sum.map(|v| (v / weight) as f32)
+}
+
+/// RGBA `input` (`inwidth` x `inheight`) enlarged to `outwidth` x
+/// `outheight` (each at least as large) by bilinear interpolation between
+/// texel centres, clamped at the edges (our extension, for material maps).
+/// Separable, in 8-bit fixed point, the rows in bands on every core: a
+/// hires map's material maps are enlarged on the loading thread.
+pub fn magnify_bilinear(input: &[u8], inwidth: usize, inheight: usize, outwidth: usize, outheight: usize) -> Vec<u8> {
+    // the source coordinate of each output column or row: two texels and
+    // the weight of the second, out of 256
+    let taps = |n_in: usize, n_out: usize| -> Vec<(usize, usize, u32)> {
+        (0..n_out)
+            .map(|o| {
+                let f = ((o as f32 + 0.5) * n_in as f32 / n_out as f32 - 0.5).clamp(0.0, (n_in - 1) as f32);
+                let i = f.floor() as usize;
+                (i, (i + 1).min(n_in - 1), ((f - i as f32) * 256.0).round() as u32)
+            })
+            .collect()
+    };
+    let (xs, ys) = (taps(inwidth, outwidth), taps(inheight, outheight));
+    // the source rows widened, times 256
+    let mut wide = vec![0u32; inheight * outwidth * 4];
+    for (row, src) in wide.chunks_exact_mut(outwidth * 4).zip(input.chunks_exact(inwidth * 4)) {
+        for (px, &(x0, x1, fx)) in row.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
+            for (c, v) in px.iter_mut().enumerate() {
+                let (a, b) = (src[x0 * 4 + c] as u32, src[x1 * 4 + c] as u32);
+                *v = a * (256 - fx) + b * fx;
+            }
+        }
+    }
+    let mut out = vec![0u8; outwidth * outheight * 4];
+    let line = outwidth * 4;
+    let threads = if out.len() < 1 << 18 { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()) };
+    let band = outheight.div_ceil(threads).max(1);
+    let (wide, ys) = (&wide, &ys);
+    std::thread::scope(|s| {
+        for (k, chunk) in out.chunks_mut(band * line).enumerate() {
+            s.spawn(move || {
+                for (j, row) in chunk.chunks_exact_mut(line).enumerate() {
+                    let (y0, y1, fy) = ys[k * band + j];
+                    let (r0, r1) = (&wide[y0 * line..][..line], &wide[y1 * line..][..line]);
+                    for ((v, &a), &b) in row.iter_mut().zip(r0).zip(r1) {
+                        *v = ((a * (256 - fy) + b * fy + 32768) >> 16) as u8;
+                    }
+                }
+            });
+        }
+    });
+    out
+}
+
 /// `ResampleTexture`: resamples RGBA `input` to `outwidth * outheight`.
 /// Only filtered properly if the new size is at least half the old one.
 /// ERR_DROP if `outwidth > 2048`, as in C.
@@ -338,6 +492,37 @@ pub struct UploadPlan {
     pub upload_width: i32,
     pub upload_height: i32,
     pub levels: Vec<MipLevel>,
+    /// Our extension (stage 4): the image's material maps, for a back end
+    /// that asks for them ([`crate::Backend::wants_material_maps`]).
+    pub material: Option<Box<MaterialMaps>>,
+}
+
+/// The material maps of a colour image (our extension, stage 4), RGBA at
+/// the size of its first mip level (`levels[0]`), resampled to it if they
+/// were another size. Found next to the colour image by name
+/// ([`material_map_names`]) or given by a glTF material.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MaterialMaps {
+    pub width: i32,
+    pub height: i32,
+    /// A tangent-space normal map as glTF's (`_n`): x in red along +s,
+    /// y in green up the image (against +t), z in blue.
+    pub normal: Option<Vec<u8>>,
+    /// glTF's occlusion-roughness-metallic (`_orm`): occlusion in red,
+    /// roughness in green, metallic in blue.
+    pub orm: Option<Vec<u8>>,
+}
+
+/// The names of the material maps of colour image `name` (with or without
+/// an extension): `<stem>_n.tga` and `<stem>_orm.tga`, which load as
+/// `.jpg` or `.png` too ([`TrRenderer::r_load_image`]). The suffixes are
+/// ioq3 rend2's `_n` and the ORM texture of glTF.
+pub fn material_map_names(name: &str) -> [String; 2] {
+    let stem = match name.rfind('.') {
+        Some(dot) if !name[dot..].contains('/') => &name[..dot],
+        _ => name,
+    };
+    [format!("{stem}_n.tga"), format!("{stem}_orm.tga")]
 }
 
 /// The CPU half of `Upload32`: power of two resampling, picmip, the
@@ -433,6 +618,7 @@ pub fn prepare_upload32(
                 upload_width: scaled_width as i32,
                 upload_height: scaled_height as i32,
                 levels,
+                material: None,
             });
         }
         scaled = data;
@@ -485,7 +671,7 @@ pub fn prepare_upload32(
         }
     }
 
-    Ok(UploadPlan { internal_format, upload_width, upload_height, levels })
+    Ok(UploadPlan { internal_format, upload_width, upload_height, levels, material: None })
 }
 
 // ===========================================================================
@@ -778,10 +964,30 @@ impl TrRenderer {
         allow_picmip: bool,
         wrap_clamp_mode: u32,
     ) -> Q3Result<ImageIndex> {
+        self.r_create_image_with_material(name, pic, width, height, mipmap, allow_picmip, wrap_clamp_mode, None)
+    }
+
+    /// [`Self::r_create_image`] with material maps (our extension, stage
+    /// 4): `normal` and `orm` are RGBA images of any size, resampled to
+    /// the first mip level and handed to the back end in the plan. Ignored
+    /// without a back end, or for lightmaps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn r_create_image_with_material(
+        &mut self,
+        name: &str,
+        pic: &[u8],
+        width: i32,
+        height: i32,
+        mipmap: bool,
+        allow_picmip: bool,
+        wrap_clamp_mode: u32,
+        material: Option<[Option<RawImage>; 2]>,
+    ) -> Q3Result<ImageIndex> {
         if name.len() >= MAX_QPATH {
             drop_error!("R_CreateImage: \"{name}\" is too long");
         }
         let is_lightmap = name.starts_with("*lightmap");
+        let average = if is_lightmap { [0.0; 3] } else { average_linear(pic, width, height) };
         if self.tr.images.len() >= MAX_DRAWIMAGES {
             drop_error!("R_CreateImage: MAX_DRAWIMAGES hit");
         }
@@ -790,7 +996,7 @@ impl TrRenderer {
             // our extension: planned with the decoding when the image was
             // prefetched (same pixels, same parameters)
             let ready = (mipmap && allow_picmip && !is_lightmap).then(|| self.image_mod.prefetched_plans.remove(name)).flatten();
-            let plan = match ready {
+            let mut plan = match ready {
                 Some(plan) => plan,
                 None => prepare_upload32(
                     pic,
@@ -804,6 +1010,13 @@ impl TrRenderer {
                     &self.image_mod.intensity_table,
                 )?,
             };
+            let mut metallic = 0.0;
+            if let (Some(maps), false) = (material, is_lightmap) {
+                metallic = maps[1].as_ref().map_or(0.0, |m| mean_channel(&m.data, 2));
+                plan.material = fit_material(maps, &plan)?;
+                let occlusion = self.backend.as_ref().map_or(0.0, |b| b.material_occlusion());
+                apply_occlusion(&mut plan, occlusion);
+            }
             self.tr.images.push(Image {
                 name: name.to_owned(),
                 width,
@@ -817,6 +1030,8 @@ impl TrRenderer {
                 mipmap,
                 allow_picmip,
                 wrap_clamp_mode,
+                average,
+                metallic,
                 ..Default::default()
             });
             self.image_mod.hash_table[generate_hash_value(name)].push(index);
@@ -839,6 +1054,7 @@ impl TrRenderer {
                 mipmap,
                 allow_picmip,
                 wrap_clamp_mode,
+                average,
                 ..Default::default()
             });
             self.image_mod.hash_table[generate_hash_value(name)].push(index);
@@ -853,6 +1069,7 @@ impl TrRenderer {
             mipmap,
             allow_picmip,
             wrap_clamp_mode,
+            average,
             // lightmaps are always allocated on TMU 1
             tmu: if multitexture && is_lightmap { 1 } else { 0 },
             ..Default::default()
@@ -887,7 +1104,7 @@ impl TrRenderer {
     }
 
     /// `R_LoadImage`: loads any of the supported image types as RGBA
-    /// (`.tga` falls back to `.jpg`). `Ok(None)` if the file isn't found;
+    /// (`.tga` falls back to `.jpg`, then to `.png` as in ioq3). `Ok(None)` if the file isn't found;
     /// format errors are ERR_DROP, as in C.
     pub fn r_load_image(&mut self, com: &mut Common, name: &str) -> Q3Result<Option<RawImage>> {
         if name == q3_shared::charset::CYRILLIC_SHADER {
@@ -918,7 +1135,17 @@ impl TrRenderer {
             if let Some(buf) = load(com, &alt) {
                 return crate::tr_image_jpg::load_jpg(&alt, &buf).map(Some);
             }
+            // ioq3: png after jpg (no retail file is one)
+            let alt = format!("{}png", &name[..len - 3]);
+            if let Some(buf) = load(com, &alt) {
+                return crate::tr_image_png::load_png(&alt, &buf).map(Some);
+            }
             Ok(None)
+        } else if eq_nocase(ext, ".png") {
+            match load(com, name) {
+                Some(buf) => crate::tr_image_png::load_png(name, &buf).map(Some),
+                None => Ok(None),
+            }
         } else if eq_nocase(ext, ".pcx") {
             Ok(load(com, name).and_then(|buf| crate::tr_image_pcx::load_pcx32(name, &buf)))
         } else if eq_nocase(ext, ".bmp") {
@@ -988,7 +1215,15 @@ impl TrRenderer {
         }
         let Some(pic) = pic else { return Ok(None) };
 
-        self.r_create_image(name, &pic.data, pic.width, pic.height, mipmap, allow_picmip, wrap_clamp_mode)
+        // our extension (stage 4): the material maps next to it
+        let material = if mipmap && allow_picmip && self.backend.as_ref().is_some_and(|b| b.wants_material_maps()) {
+            let [n, orm] = material_map_names(name);
+            let maps = [self.r_load_image(com, &n)?, self.r_load_image(com, &orm)?];
+            maps.iter().any(Option::is_some).then_some(maps)
+        } else {
+            None
+        };
+        self.r_create_image_with_material(name, &pic.data, pic.width, pic.height, mipmap, allow_picmip, wrap_clamp_mode, material)
             .map(Some)
     }
 
@@ -1423,6 +1658,54 @@ fn intensity_table(r: f32) -> [u8; 256] {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn occlusion_darkens_every_mip_level() {
+        use super::{MaterialMaps, MipLevel, UploadPlan, apply_occlusion};
+        let level = |l: i32, s: i32| MipLevel { level: l, width: s, height: s, data: [200u8, 100, 50, 255].repeat((s * s) as usize) };
+        // the left half of a 4x4 image half occluded, the right half open
+        let orm: Vec<u8> = (0..16).flat_map(|i| [if i % 4 < 2 { 127 } else { 255 }, 128, 0, 255]).collect();
+        let plan = |orm: Vec<u8>| UploadPlan {
+            internal_format: 0,
+            upload_width: 4,
+            upload_height: 4,
+            levels: vec![level(0, 4), level(1, 2), level(2, 1)],
+            material: Some(Box::new(MaterialMaps { width: 4, height: 4, normal: None, orm: Some(orm) })),
+        };
+        let mut p = plan(orm.clone());
+        apply_occlusion(&mut p, 1.0);
+        assert_eq!(&p.levels[0].data[0..4], &[100, 50, 25, 255]);
+        assert_eq!(&p.levels[0].data[3 * 4..3 * 4 + 4], &[200, 100, 50, 255]);
+        assert_eq!(&p.levels[1].data[0..4], &[100, 50, 25, 255]);
+        assert_eq!(&p.levels[1].data[4..8], &[200, 100, 50, 255]);
+        // the last level averages both halves
+        assert_eq!(&p.levels[2].data[0..4], &[150, 75, 37, 255]);
+        // half strength: half the darkening
+        let mut p = plan(orm.clone());
+        apply_occlusion(&mut p, 0.5);
+        assert_eq!(&p.levels[0].data[0..3], &[150, 75, 37]);
+        // none at 0, or without occlusion in the map
+        let mut p = plan(orm);
+        apply_occlusion(&mut p, 0.0);
+        assert_eq!(p, plan((0..16).flat_map(|i| [if i % 4 < 2 { 127 } else { 255 }, 128, 0, 255]).collect()));
+        let open: Vec<u8> = [255u8, 128, 0, 255].repeat(16);
+        let mut p = plan(open.clone());
+        apply_occlusion(&mut p, 1.0);
+        assert_eq!(p, plan(open));
+    }
+
+    #[test]
+    fn material_maps_are_enlarged_smoothly() {
+        // a 2x1 ramp 0 -> 200, enlarged to 8x2: the inner texels in between,
+        // the edges clamped, and a constant stays constant
+        let src = [0u8, 0, 0, 0, 200, 200, 200, 200];
+        let out = super::magnify_bilinear(&src, 2, 1, 8, 2);
+        let row: Vec<u8> = out[..32].iter().step_by(4).copied().collect();
+        assert_eq!(row, [0, 0, 25, 75, 125, 175, 200, 200]);
+        assert_eq!(&out[..32], &out[32..]);
+        let flat = super::magnify_bilinear(&[7u8; 16], 2, 2, 8, 8);
+        assert!(flat.iter().all(|&v| v == 7));
+    }
+
     use super::*;
 
     #[test]

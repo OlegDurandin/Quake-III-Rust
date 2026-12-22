@@ -47,15 +47,33 @@ impl GItem {
 /// not the end-of-list marker.
 pub const BG_NUM_ITEMS: usize = BG_ITEMLIST.len() - 1;
 
-/// `ITEM_INDEX`: the index of an item reference into [`BG_ITEMLIST`].
+/// The item list of the running profile ([`crate::profile`]): [`BG_ITEMLIST`]
+/// for the original game, [`crate::fv_items::FV_ITEMLIST`] for Ferrovane.
+/// Index 0 and the last entry are [`GItem::NULL`].
+pub fn item_list() -> &'static [GItem] {
+    match crate::profile::get() {
+        crate::profile::Profile::Baseq3 => &BG_ITEMLIST,
+        crate::profile::Profile::Ferrovane => &crate::fv_items::FV_ITEMLIST,
+    }
+}
+
+/// `bg_numItems` of the running profile: [`BG_NUM_ITEMS`] for the original
+/// game.
+pub fn num_items() -> usize {
+    item_list().len() - 1
+}
+
+/// `ITEM_INDEX`: the index of an item reference into its list
+/// ([`BG_ITEMLIST`] or Ferrovane's).
 pub fn item_index(item: &GItem) -> usize {
-    let base = BG_ITEMLIST.as_ptr() as usize;
     let addr = item as *const GItem as usize;
-    assert!(
-        addr >= base && addr < base + size_of_val(&BG_ITEMLIST),
-        "ITEM_INDEX: item not in bg_itemlist"
-    );
-    (addr - base) / size_of::<GItem>()
+    for list in [&BG_ITEMLIST[..], &crate::fv_items::FV_ITEMLIST[..]] {
+        let base = list.as_ptr() as usize;
+        if addr >= base && addr < base + size_of_val(list) {
+            return (addr - base) / size_of::<GItem>();
+        }
+    }
+    panic!("ITEM_INDEX: item not in bg_itemlist")
 }
 
 #[rustfmt::skip]

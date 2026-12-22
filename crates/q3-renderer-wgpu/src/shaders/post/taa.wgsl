@@ -24,6 +24,14 @@ struct Taa {
 @group(0) @binding(2) var history: texture_2d<f32>;
 @group(0) @binding(3) var depth_tex: texture_depth_2d;
 @group(0) @binding(4) var samp: sampler;
+// motion vectors of moving models (crate::motion; a 1x1 zero texture
+// when there are none): last frame's NDC x, y, this frame's window depth,
+// 1 where written
+@group(0) @binding(5) var motion: texture_2d<f32>;
+
+// motion::DEPTH_TOLERANCE: a motion vector is the pixel's when its depth
+// is the scene's within this fraction of the distance
+const MOTION_DEPTH_TOLERANCE: f32 = 0.01;
 
 struct Out {
 	@location(0) scene: vec4<f32>,
@@ -140,18 +148,25 @@ fn fs_main(in: VsOut) -> Out {
 		}
 	}
 
-	// where this point was last frame
-	let t = (in.pos.xy - u.vp.xy) / u.vp.zw;
-	let ndc = vec2<f32>(t.x * 2.0 - 1.0, 1.0 - t.y * 2.0);
-	var m = u.reproj;
-	if (d >= 0.99999) {
-		m = u.reproj_sky;
+	// where this point was last frame: a moving model's own motion, or
+	// the camera's reprojection of a static point
+	var pn = vec2<f32>(0.0);
+	let mv = textureLoad(motion, min(p, vec2<i32>(textureDimensions(motion)) - 1), 0);
+	if (mv.w > 0.5 && abs(mv.z - d) <= MOTION_DEPTH_TOLERANCE * max(1.0 - d, 1e-6)) {
+		pn = mv.xy;
+	} else {
+		let t = (in.pos.xy - u.vp.xy) / u.vp.zw;
+		let ndc = vec2<f32>(t.x * 2.0 - 1.0, 1.0 - t.y * 2.0);
+		var m = u.reproj;
+		if (d >= 0.99999) {
+			m = u.reproj_sky;
+		}
+		let clip = m * vec4<f32>(ndc, d, 1.0);
+		if (clip.w <= 0.0) {
+			return o;
+		}
+		pn = clip.xy / clip.w;
 	}
-	let clip = m * vec4<f32>(ndc, d, 1.0);
-	if (clip.w <= 0.0) {
-		return o;
-	}
-	let pn = clip.xy / clip.w;
 	let pfc = u.vp.xy + vec2<f32>(pn.x * 0.5 + 0.5, 0.5 - pn.y * 0.5) * u.vp.zw;
 	if (any(pfc < u.vp.xy) || any(pfc > u.vp.xy + u.vp.zw)) {
 		return o;

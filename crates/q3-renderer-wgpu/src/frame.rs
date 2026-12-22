@@ -97,6 +97,10 @@ pub enum Op {
     /// the cube shadow maps of its shadowed dlights are drawn from the
     /// casters of [`DlightRecording::views`]`[i]` ([`crate::dlightshadow`]).
     DlightShadowMap(u32),
+    /// Our extension: a reflection probe's face view is finished; its
+    /// pixels at `viewport` (GL window coordinates) go into layer `layer`
+    /// of the probes' cube maps ([`crate::probes`]). No post-processing.
+    CaptureProbe { viewport: [i32; 4], layer: u32 },
 }
 
 /// A frame's recording. See the module docs.
@@ -128,13 +132,29 @@ pub struct Frame {
     pub shadow: ShadowRecording,
     /// Their dlight shadows (our extension).
     pub dlight: DlightRecording,
+    /// Motion vectors of the main view's models (our extension,
+    /// [`crate::motion`]).
+    pub motion: crate::motion::MotionRecording,
     /// `r_ssr` is on: record the reflective surfaces (our extension).
     pub ssr: bool,
+    /// Metals of the material maps reflect too ([`crate::reflect`];
+    /// another back end's choice).
+    pub metal_reflect: bool,
+    /// The self-lit stages' gain (our extension, another back end's
+    /// choice; 0, the default, for none): [`crate::stage::emissive_scale`].
+    pub emissive: f32,
+    /// The static pass reflects the reflection probes (`LitKey::env`):
+    /// asked for and the map's probes are ready.
+    pub env: bool,
     /// The reflective surfaces of the recorded views ([`crate::reflect`]).
     pub reflect: Vec<ReflectDraw>,
     /// The first of [`Frame::reflect`] not yet given to an
     /// [`Op::EndWorldView`].
     pub reflect_start: u32,
+    /// The main world view's dynamic lights and the world's fog volumes,
+    /// for a [`crate::view_stage::ViewStage`] (our extension).
+    pub main_lights: Vec<crate::view_stage::ViewLight>,
+    pub main_fogs: Vec<crate::view_stage::ViewFog>,
     /// `r_volumetric` is on: views ask for the world's sun map (our
     /// extension, [`crate::volumetric`]).
     pub volumetric: bool,
@@ -156,7 +176,7 @@ impl Frame {
             uniforms: Vec::new(),
             viewports: Vec::new(),
             ops: Vec::new(),
-            uniform_value: DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4] },
+            uniform_value: DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES },
             uniform_slot: None,
             viewport_value: Viewport::default(),
             viewport_slot: None,
@@ -164,7 +184,13 @@ impl Frame {
             batch_indices: None,
             shadow: ShadowRecording::default(),
             dlight: DlightRecording::default(),
+            main_lights: Vec::new(),
+            main_fogs: Vec::new(),
+            motion: Default::default(),
             ssr: false,
+            metal_reflect: false,
+            emissive: 0.0,
+            env: false,
             reflect: Vec::new(),
             reflect_start: 0,
             volumetric: false,
@@ -190,8 +216,11 @@ impl Frame {
         self.batch_indices = None;
         self.shadow.clear();
         self.dlight.clear();
+        self.motion.clear();
         self.reflect.clear();
         self.reflect_start = 0;
+        self.main_lights.clear();
+        self.main_fogs.clear();
     }
 
     /// `glLoadMatrixf` / the projection / `glClipPlane`: the uniforms of
@@ -211,6 +240,14 @@ impl Frame {
     pub fn set_modelview(&mut self, m: [f32; 16]) {
         let mut u = self.uniform_value;
         u.modelview = m;
+        self.set_uniforms(u);
+    }
+
+    /// Our extension: the entity's local space in the world's
+    /// ([`DrawUniforms::to_world`]), set with its modelview.
+    pub fn set_to_world(&mut self, t: [[f32; 4]; 3]) {
+        let mut u = self.uniform_value;
+        u.to_world = t;
         self.set_uniforms(u);
     }
 
@@ -269,6 +306,20 @@ impl Frame {
         (first, idx.len() as u32)
     }
 
+    /// [`Frame::draw`] with the colour scaled by `scale` (a self-lit
+    /// stage, `DrawUniforms::emissive`; our extension): its own uniform
+    /// slot, and the view state's back after it. 1 or less: a plain draw.
+    pub fn draw_scaled(&mut self, key: PipelineKey, tex0: TexBinding, tex1: Option<TexBinding>, indices: (u32, u32), base_vertex: i32, scale: f32) {
+        if scale <= 1.0 {
+            return self.draw(key, tex0, tex1, indices, base_vertex);
+        }
+        let (value, slot) = (self.uniform_value, self.uniform_slot);
+        self.uniform_value.emissive = [scale - 1.0, 0.0, 0.0, 0.0];
+        self.uniform_slot = None;
+        self.draw(key, tex0, tex1, indices, base_vertex);
+        (self.uniform_value, self.uniform_slot) = (value, slot);
+    }
+
     /// Records a draw of `indices` (`(first, count)`) over the vertexes at
     /// `base_vertex`, under the current view state.
     pub fn draw(&mut self, key: PipelineKey, tex0: TexBinding, tex1: Option<TexBinding>, indices: (u32, u32), base_vertex: i32) {
@@ -315,7 +366,29 @@ mod tests {
         f.clear();
         assert!(f.is_empty());
         f.draw(key, t, None, (0, 3), 0);
-        assert_eq!(f.uniforms, [DrawUniforms { modelview: [2.0; 16], projection: IDENTITY, clip_plane: [0.0; 4] }]);
+        assert_eq!(f.uniforms, [DrawUniforms { modelview: [2.0; 16], projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES }]);
         assert_eq!(f.viewports[0].max_depth, 0.3);
+    }
+
+    #[test]
+    fn a_scaled_draw_gets_its_own_slot_and_the_state_comes_back() {
+        let mut f = Frame::new(targets());
+        let key = PipelineKey::new(0, CullType::TwoSided, false, false, TexEnv::None, false, targets());
+        let t = TexBinding { image: 0, sampler: SamplerKey::default() };
+        let idx = f.push_indices(&[0, 1, 2]);
+        f.draw(key, t, None, idx, 0);
+        f.draw_scaled(key, t, None, idx, 0, 3.0);
+        f.draw(key, t, None, idx, 0);
+        // 1 or less is a plain draw
+        f.draw_scaled(key, t, None, idx, 0, 1.0);
+        let d: Vec<_> = f.ops.iter().map(|o| if let Op::Draw(d) = o { d.uniform } else { panic!() }).collect();
+        assert_eq!(d, [0, 1, 0, 0]);
+        assert_eq!(f.uniforms.len(), 2);
+        assert_eq!(f.uniforms[0].emissive, [0.0; 4]);
+        assert_eq!(f.uniforms[1].emissive, [2.0, 0.0, 0.0, 0.0]);
+        assert_eq!(f.uniforms[1].modelview, f.uniforms[0].modelview);
+        // the same pipeline: no variant per brightness
+        let keys: Vec<_> = f.ops.iter().map(|o| if let Op::Draw(d) = o { d.key } else { panic!() }).collect();
+        assert!(keys.iter().all(|k| *k == key));
     }
 }

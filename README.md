@@ -156,6 +156,12 @@ modules. They require retail game assets and can run without standalone QVMs.
 A pure dedicated server therefore needs the client QVMs in its PK3s for
 network play.
 
+`--no-focus` (anywhere on the command line) starts the game without taking
+the keyboard focus, for benchmarks and demos run from a script while you
+work in another window: a key typed there cannot reach the game (Escape
+would end the demo, as in retail). On macOS the game then never gets the
+keyboard, even when clicked.
+
 With `+set fs_game mymod`, each QVM supplied by the mod takes precedence
 over its baseq3 built-in. Other modules use their baseq3 implementation.
 Setting any `vm_*` selector to `1` or `2` explicitly selects bytecode.

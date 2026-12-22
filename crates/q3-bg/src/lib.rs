@@ -13,12 +13,14 @@
 //! [`PlayerState`]: q3_shared::state::PlayerState
 //! [`EntityState`]: q3_shared::state::EntityState
 
+pub mod fv_items;
 pub mod items;
 pub mod misc;
 pub mod pmove;
+pub mod profile;
 mod slidemove;
 
-pub use items::{BG_ITEMLIST, BG_NUM_ITEMS, GItem};
+pub use items::{BG_ITEMLIST, BG_NUM_ITEMS, GItem, item_list, num_items};
 pub use misc::*;
 pub use pmove::{MAXTOUCH, Pmove, PmoveEnv, pm_update_view_angles, pmove};
 

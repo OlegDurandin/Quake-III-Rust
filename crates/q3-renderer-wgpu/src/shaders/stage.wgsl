@@ -24,6 +24,10 @@ struct DrawUniforms {
     modelview: mat4x4<f32>,
     projection: mat4x4<f32>,
     clip_plane: vec4<f32>,
+    // our extension: x a self-lit stage's colour scale minus 1 (brighter
+    // than white in the HDR scene, so that lamps and lava bloom; 0 for
+    // the rest)
+    emissive: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u: DrawUniforms;
@@ -103,5 +107,5 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     if (CLIP_PLANE) {
         if (i.clip_dist < 0.0) { discard; }
     }
-    return c;
+    return vec4<f32>(c.rgb * (1.0 + u.emissive.x), c.a);
 }

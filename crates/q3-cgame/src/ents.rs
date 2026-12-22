@@ -30,6 +30,12 @@ impl Cg {
             entity.origin = parent.origin + rotate(tag.origin);
             entity.oldorigin = entity.origin;
             entity.axis = tag.axis.map(rotate);
+            // A scaled tag (Ferrovane's first-person mounts are drawn larger
+            // than life) scales the entity: let the renderer know, for its
+            // lighting. Retail tags are unit length and never set it.
+            if (tag.axis[0].length() - 1.).abs() > 0.01 {
+                entity.non_normalized_axes = 1;
+            }
         }
     }
 
@@ -151,12 +157,17 @@ impl Cg {
 
     /// `CG_EntityEffects`.
     /// ioq3 fix: normalize the packed RGB light channels before submission.
+    /// Our fix: a loop sound whose file is missing (handle 0, as ioq3's
+    /// `S_RegisterSound` gives for a default sound) is not played; C and
+    /// ioq3 drop the game with "has length 0" (a player in lava with no
+    /// `fry.wav`, in a game without the retail data).
     fn entity_effects(&mut self, imp: &mut dyn CgameImport, cent: usize) -> Q3Result<()> {
         self.set_entity_sound_position(imp, cent)?;
         let c = &self.cg_entities[cent];
         let s = &c.current_state;
         if s.loop_sound != 0
             && let Some(&sound) = self.cgs.game_sounds.get(s.loop_sound as usize)
+            && sound != 0
         {
             if s.e_type == q3_bg::ET_SPEAKER {
                 imp.s_add_real_looping_sound(s.number, c.lerp_origin, Vec3::ZERO, sound)?;
@@ -221,14 +232,14 @@ impl Cg {
         let mut origin = self.cg_entities[cent].lerp_origin;
         let time = self.cg.time;
         let i = s.modelindex as usize;
-        if i >= BG_NUM_ITEMS {
+        if i >= q3_bg::num_items() {
             return Err(imp.error(&format!("Bad item index {} on entity", s.modelindex)));
         }
         if s.e_flags & EF_NODRAW != 0 || self.cg_entities[cent].misc_time == self.cg.time || i == 0 {
             return Ok(());
         }
         self.register_item_visuals(imp, i)?;
-        if self.cv.cg_simple_items.integer != 0 && BG_ITEMLIST[i].gi_type != IT_TEAM {
+        if self.cv.cg_simple_items.integer != 0 && q3_bg::item_list()[i].gi_type != IT_TEAM {
             imp.r_add_ref_entity_to_scene(&RefEntity {
                 re_type: q3_shared::tr_types::RT_SPRITE,
                 origin,
@@ -239,7 +250,7 @@ impl Cg {
             })?;
             return Ok(());
         }
-        let item = &BG_ITEMLIST[i];
+        let item = &q3_bg::item_list()[i];
         let period = if item.gi_type == IT_HEALTH { 1024 } else { 2048 };
         let yaw = (time & (period - 1)) as f32 * 360. / period as f32;
         let axis = q3_shared::math::angles_to_axis(Vec3([0., yaw, 0.]));
@@ -274,6 +285,19 @@ impl Cg {
         };
         if model.h_model != 0 {
             imp.r_add_ref_entity_to_scene(&model)?;
+        }
+        // MISSIONPACK's CG_Item: a weapon's barrel on its tag_barrel, not
+        // turning. Retail baseq3 leaves it out; Ferrovane's weapons have
+        // moving parts the pickups would miss without it.
+        if item.gi_type == IT_WEAPON && model.h_model != 0 && q3_bg::profile::ferrovane() {
+            let barrel_model = self.cg_weapons[item.gi_tag as usize].barrel_model;
+            if barrel_model != 0 {
+                let mut barrel = RefEntity { h_model: barrel_model, renderfx: model.renderfx, ..Default::default() };
+                self.position_entity_on_tag(imp, &mut barrel, &model, model.h_model, "tag_barrel");
+                barrel.axis = model.axis;
+                barrel.non_normalized_axes = model.non_normalized_axes;
+                imp.r_add_ref_entity_to_scene(&barrel)?;
+            }
         }
         if self.cv.cg_simple_items.integer == 0
             && matches!(item.gi_type, IT_HEALTH | IT_POWERUP)

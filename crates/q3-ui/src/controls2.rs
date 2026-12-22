@@ -7,7 +7,8 @@
 //! which [`controls_menu_init`] doesn't reset either.
 //!
 //! The ioq3 "toggle menu" binding (`togglemenu` on escape) isn't adopted:
-//! the retail client keeps escape hard-wired to the menu.
+//! the retail client keeps escape hard-wired to the menu (the command
+//! itself exists, `Con_ToggleMenu_f`).
 
 use q3_bg::items::BG_ITEMLIST;
 use q3_bg::*;

@@ -557,7 +557,13 @@ impl Server {
         cv.get("nextmap", "", TEMP);
 
         // ioq3 fix: register both default directories.
-        let master_defaults = ["master.quake3arena.com", "directory.ioquake3.org", "", "", ""];
+        // A standalone game (`product::get().master_servers` false) has no
+        // default directories.
+        let master_defaults = if q3_common::product::get().master_servers {
+            ["master.quake3arena.com", "directory.ioquake3.org", "", "", ""]
+        } else {
+            [""; MAX_MASTER_SERVERS]
+        };
         let master = (0..MAX_MASTER_SERVERS)
             .map(|i| cv.get(&format!("sv_master{}", i + 1), master_defaults[i], if i < 2 { 0 } else { ARCHIVE }))
             .collect();
@@ -704,3 +710,5 @@ impl Ctx<'_> {
 
 #[cfg(test)]
 mod ffa_test;
+#[cfg(test)]
+mod damage_test;

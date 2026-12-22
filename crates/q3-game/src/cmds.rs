@@ -250,7 +250,13 @@ pub fn cmd_give_f(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Resul
     }
 
     if give_all || name.eq_ignore_ascii_case("weapons") {
-        imp.player_state_mut(c).stats[STAT_WEAPONS] = (1 << WP_NUM_WEAPONS) - 1 - (1 << WP_GRAPPLING_HOOK) - (1 << WP_NONE);
+        // Ferrovane has six weapons; the other numbers have no item
+        let all = if q3_bg::profile::ferrovane() {
+            q3_bg::fv_items::FV_WEAPONS.iter().fold(0, |m, w| m | 1 << w)
+        } else {
+            (1 << WP_NUM_WEAPONS) - 1 - (1 << WP_GRAPPLING_HOOK) - (1 << WP_NONE)
+        };
+        imp.player_state_mut(c).stats[STAT_WEAPONS] = all;
         if !give_all {
             return Ok(());
         }

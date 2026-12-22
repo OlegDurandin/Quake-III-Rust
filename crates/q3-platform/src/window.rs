@@ -20,7 +20,8 @@ use winit::window::{Fullscreen, Window, WindowAttributes};
 
 use crate::active::active_event_loop;
 
-/// `WINDOW_CLASS_NAME`: the window title.
+/// `WINDOW_CLASS_NAME`: the original window title; the title used is
+/// [`q3_common::product::get`]`().window_title`.
 pub const WINDOW_TITLE: &str = "Quake 3: Arena";
 
 /// The winit window, shared by the GL code and the input code (which
@@ -124,7 +125,7 @@ impl PlatformWindow {
     }
 
     pub fn with_backend(window: SharedWindow, backend: GlBackend) -> Self {
-        PlatformWindow { window, backend, ctx: None, title: WINDOW_TITLE.to_string(), swap_interval: 0, size: (0, 0), gamma: None, bloom: None, ssao: None, scene: None, supersample: 1, present_params: PresentParams::default(), presented: false, draw_to_back: true, high_dpi: true }
+        PlatformWindow { window, backend, ctx: None, title: q3_common::product::get().window_title.to_string(), swap_interval: 0, size: (0, 0), gamma: None, bloom: None, ssao: None, scene: None, supersample: 1, present_params: PresentParams::default(), presented: false, draw_to_back: true, high_dpi: true }
     }
 
     /// The window shared with the input code.
@@ -205,7 +206,8 @@ pub(crate) fn window_attributes(el: &ActiveEventLoop, title: &str, mode: &VideoM
         .with_title(title.to_string())
         .with_inner_size(LogicalSize::new(mode.width.max(1), mode.height.max(1)))
         // a mode change is a vid_restart: the window keeps its size
-        .with_resizable(false);
+        .with_resizable(false)
+        .with_active(crate::takes_focus());
     if mode.fullscreen {
         attrs.with_fullscreen(Some(Fullscreen::Borderless(el.primary_monitor())))
     } else {
@@ -312,7 +314,7 @@ impl GlWindow for PlatformWindow {
         let info = self.context_info()?;
         let (w, h) = self.drawable_size();
         self.size = (w as u32, h as u32);
-        if let Some(w) = self.window.get() {
+        if let Some(w) = self.window.get().filter(|_| crate::takes_focus()) {
             w.focus_window();
         }
         Some(info)

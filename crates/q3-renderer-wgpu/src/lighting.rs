@@ -367,6 +367,34 @@ mod tests {
             t.create_view(&Default::default())
         }
 
+        /// The shader variants the renderer builds when it starts
+        /// (`stage::shader_variant_keys`), with every lit pass on, all
+        /// build, and each is a distinct pipeline.
+        #[test]
+        fn startup_variants_compile() {
+            let Some((device, _queue)) = device() else { return };
+            let lit = super::super::LightingSettings {
+                per_pixel_dlights: true,
+                normal_mapping: true,
+                normal_map_strength: 1.0,
+                deluxe: true,
+                specular: true,
+                specular_scale: 0.25,
+                sun_shadows: 1,
+                dlight_shadows: 1,
+            };
+            let keys = crate::stage::shader_variant_keys(&lit, true, targets());
+            let mut cache = PipelineCache::new(&device, PolygonOffset::default());
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            for &k in &keys {
+                cache.get(&device, k);
+            }
+            assert!(pollster::block_on(scope.pop()).is_none());
+            assert_eq!(cache.len(), keys.len());
+            // with nothing lit, the stages' variants only
+            assert_eq!(crate::stage::shader_variant_keys(&super::super::LightingSettings::default(), false, targets()).len(), 40);
+        }
+
         #[test]
         fn variants_compile() {
             let Some((device, _queue)) = device() else { return };
@@ -376,7 +404,9 @@ mod tests {
                 for bits in 0..32u32 {
                     // the dlight pass's shadowed variant too
                     let dlight_shadow = bits & 16 != 0 && pass == LitPass::Dlight;
-                    let lit = LitKey { pass, normal_map: bits & 1 != 0, specular: bits & 2 != 0, deluxe: bits & 4 != 0, specular_scale: 250, dlight_shadow };
+                    // and the static and model passes' lit by the probes
+                    let env = bits & 16 != 0 && matches!(pass, LitPass::Static | LitPass::ModelSpecular);
+                    let lit = LitKey { pass, normal_map: bits & 1 != 0, specular: bits & 2 != 0, deluxe: bits & 4 != 0, specular_scale: 250, dlight_shadow, env };
                     let k = PipelineKey::new(q3_renderer::GLS_DEPTHFUNC_EQUAL, CullType::FrontSided, false, false, TexEnv::None, bits & 8 != 0, targets());
                     cache.get(&device, k.with_lit(lit));
                 }
@@ -438,7 +468,7 @@ mod tests {
                 contents: bytemuck::cast_slice(&[0u32, 1, 2, 0, 2, 3]),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            let u = DrawUniforms { modelview: IDENTITY, projection, clip_plane: [0.0; 4] };
+            let u = DrawUniforms { modelview: IDENTITY, projection, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES };
             let ubuf = wgpu::util::DeviceExt::create_buffer_init(&device, &wgpu::util::BufferInitDescriptor {
                 label: None,
                 contents: bytemuck::bytes_of(&u),
@@ -471,7 +501,7 @@ mod tests {
 
             let stage_key = PipelineKey::new(GLS_DEPTHMASK_TRUE, CullType::TwoSided, false, false, TexEnv::Modulate, false, targets());
             let stage_pipeline = cache.get(&device, stage_key).clone();
-            let lit_key = LitKey { pass: LitPass::Static, normal_map: true, specular: false, deluxe: true, specular_scale: 250, dlight_shadow: false };
+            let lit_key = LitKey { pass: LitPass::Static, normal_map: true, specular: false, deluxe: true, specular_scale: 250, dlight_shadow: false, env: false };
             let static_key = PipelineKey::new(q3_renderer::GLS_DEPTHFUNC_EQUAL, CullType::TwoSided, false, false, TexEnv::None, false, targets()).with_lit(lit_key);
             let static_pipeline = cache.get(&device, static_key).clone();
 

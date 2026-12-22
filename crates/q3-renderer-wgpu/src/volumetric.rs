@@ -236,7 +236,7 @@ impl SunMap {
             contents: bytemuck::cast_slice(&g.indices),
             usage: wgpu::BufferUsages::INDEX,
         });
-        let u = DrawUniforms { modelview: g.world_to_clip, projection: IDENTITY, clip_plane: [0.0; 4] };
+        let u = DrawUniforms { modelview: g.world_to_clip, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES };
         let ub = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("q3 sun map uniforms"),
             contents: bytemuck::bytes_of(&u),

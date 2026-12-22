@@ -1,6 +1,7 @@
 //! Events and effects dealing with weapons (port of
 //! `code/cgame/cg_weapons.c`).
 
+use q3_bg::profile;
 use q3_common::error::Q3Result;
 use q3_shared::math::Vec3;
 use q3_shared::state::{EntityState, PlayerState};
@@ -8,6 +9,15 @@ use q3_shared::tr_types::RefEntity;
 
 use crate::CgameImport;
 use crate::local::*;
+
+/// The hands model Ferrovane's weapons fall back to (its `tag_weapon`
+/// places the weapon in first person).
+const FV_HAND: &str = "models/fv/weapons/hand.md3";
+
+/// The reach of the beam weapon: the Arc Welder's in Ferrovane.
+fn beam_range() -> i32 {
+    if profile::ferrovane() { q3_bg::fv_items::FV_ARC_RANGE } else { q3_bg::LIGHTNING_RANGE }
+}
 
 impl Cg {
     /// `CG_RailTrail` (`ci` is the client index).
@@ -251,6 +261,10 @@ impl Cg {
         if weapon_num == WP_NONE {
             return Ok(());
         }
+        // Ferrovane leaves some weapon numbers without a weapon
+        if profile::ferrovane() && !q3_bg::fv_items::FV_WEAPONS.contains(&weapon_num) {
+            return Ok(());
+        }
         let item = bg_find_item_for_weapon(weapon_num)?;
         let slot = weapon_num as usize;
         if self.cg_weapons[slot].registered {
@@ -267,7 +281,7 @@ impl Cg {
         let icon = item.icon.unwrap_or_default();
         info.weapon_icon = imp.r_register_shader(icon)?;
         info.ammo_icon = imp.r_register_shader(icon)?;
-        if let Some(model) = BG_ITEMLIST.iter().find(|it| it.gi_type == IT_AMMO && it.gi_tag == weapon_num).and_then(|it| it.world_model[0]) {
+        if let Some(model) = q3_bg::item_list().iter().find(|it| it.gi_type == IT_AMMO && it.gi_tag == weapon_num).and_then(|it| it.world_model[0]) {
             info.ammo_model = imp.r_register_model(model)?;
         }
         let base = path.split('.').next().unwrap_or(path);
@@ -275,9 +289,13 @@ impl Cg {
         info.barrel_model = imp.r_register_model(&format!("{base}_barrel.md3"))?;
         info.hands_model = imp.r_register_model(&format!("{base}_hand.md3"))?;
         if info.hands_model == 0 {
-            info.hands_model = imp.r_register_model("models/weapons2/shotgun/shotgun_hand.md3")?;
+            let hand = if profile::ferrovane() { FV_HAND } else { "models/weapons2/shotgun/shotgun_hand.md3" };
+            info.hands_model = imp.r_register_model(hand)?;
         }
 
+        if profile::ferrovane() {
+            return self.register_fv_weapon(imp, weapon_num);
+        }
         let media = &mut self.cgs.media;
         match weapon_num {
             WP_GAUNTLET => {
@@ -375,6 +393,76 @@ impl Cg {
         Ok(())
     }
 
+    /// The sounds and effects of Ferrovane's weapons (GAME.md): our own
+    /// files, made by `fv-content`. The effects reuse the media slots of the
+    /// code paths they share (the beam's, the piercing shot's, the
+    /// explosions').
+    fn register_fv_weapon(&mut self, imp: &mut dyn CgameImport, weapon_num: i32) -> Q3Result<()> {
+        use q3_bg::*;
+        let slot = weapon_num as usize;
+        let info = &mut self.cg_weapons[slot];
+        let media = &mut self.cgs.media;
+        let sound = |imp: &mut dyn CgameImport, name: &str| imp.s_register_sound(&format!("sound/fv/weapons/{name}.wav"), false);
+        match weapon_num {
+            WP_GAUNTLET => {
+                // Rivet Punch: a pneumatic hiss while held, a thump on a hit
+                info.flash_dlight_color = Vec3([1.0, 0.8, 0.5]);
+                info.firing_sound = sound(imp, "punch_hiss")?;
+                info.flash_sound[0] = sound(imp, "punch_hit")?;
+            }
+            WP_MACHINEGUN => {
+                // Pulse Carbine: short electric pulses, cyan flash
+                info.flash_dlight_color = Vec3([0.4, 0.9, 1.0]);
+                info.flash_sound[0] = sound(imp, "carbine_1")?;
+                info.flash_sound[1] = sound(imp, "carbine_2")?;
+                info.flash_sound[2] = sound(imp, "carbine_3")?;
+                media.bullet_explosion_shader = imp.r_register_shader("fv/impact_spark")?;
+            }
+            WP_SHOTGUN => {
+                // Scatter Coil: a deep coil discharge
+                info.flash_dlight_color = Vec3([0.5, 0.8, 1.0]);
+                info.flash_sound[0] = sound(imp, "scatter")?;
+            }
+            WP_GRENADE_LAUNCHER => {
+                // Slag Lobber: a glowing glob with a hot trail
+                info.missile_model = imp.r_register_model("models/fv/weapons/slag_glob.md3")?;
+                info.missile_trail_func = MissileTrail::Grenade;
+                info.missile_dlight = 120.;
+                info.missile_dlight_color = Vec3([1.0, 0.45, 0.1]);
+                info.wi_trail_time = 700.;
+                info.trail_radius = 24.;
+                info.flash_dlight_color = Vec3([1.0, 0.5, 0.1]);
+                info.flash_sound[0] = sound(imp, "slag_lob")?;
+                media.grenade_explosion_shader = imp.r_register_shader("fv/slag_burst")?;
+            }
+            WP_LIGHTNING => {
+                // Arc Welder: a buzzing white-violet arc
+                info.flash_dlight_color = Vec3([0.8, 0.7, 1.0]);
+                info.ready_sound = sound(imp, "arc_idle")?;
+                info.firing_sound = sound(imp, "arc_buzz")?;
+                info.flash_sound[0] = sound(imp, "arc_strike")?;
+                media.lightning_shader = imp.r_register_shader("fv/arc_beam")?;
+                media.lightning_explosion_model = imp.r_register_model("models/fv/weapons/arc_spark.md3")?;
+                media.sfx_lghit1 = sound(imp, "arc_hit_1")?;
+                media.sfx_lghit2 = sound(imp, "arc_hit_2")?;
+                media.sfx_lghit3 = sound(imp, "arc_hit_3")?;
+            }
+            WP_RAILGUN => {
+                // Coil Lance: a charging whine, a hard crack, an amber core
+                info.ready_sound = sound(imp, "lance_idle")?;
+                info.flash_dlight_color = Vec3([1.0, 0.7, 0.2]);
+                info.flash_sound[0] = sound(imp, "lance_fire")?;
+                media.rail_explosion_shader = imp.r_register_shader("fv/lance_burst")?;
+                media.rail_rings_shader = imp.r_register_shader("fv/lance_rings")?;
+                media.rail_core_shader = imp.r_register_shader("fv/lance_core")?;
+            }
+            _ => {
+                info.flash_dlight_color = Vec3([1.0, 1.0, 1.0]);
+            }
+        }
+        Ok(())
+    }
+
     /// `CG_RegisterItemVisuals`: the server says this item is used on this
     /// level.
     pub fn register_item_visuals(
@@ -382,7 +470,7 @@ impl Cg {
         imp: &mut dyn CgameImport,
         item_num: usize,
     ) -> Q3Result<()> {
-        let item = q3_bg::BG_ITEMLIST[..q3_bg::BG_NUM_ITEMS]
+        let item = q3_bg::item_list()[..q3_bg::num_items()]
             .get(item_num)
             .ok_or_else(|| imp.error("CG_RegisterItemVisuals: itemNum out of range"))?;
         let info = &mut self.cg_items[item_num];
@@ -474,8 +562,11 @@ impl Cg {
             && let Some(ci) = self.cgs.clientinfo.get(state.client_num as usize)
         {
             let t = self.cg.time - self.cg_entities[cent].pe.rail_fire_time;
+            // Ferrovane: the Coil Lance's charge has its own colour in its
+            // shader, so the ramp is white rather than the player's colour1
+            let colour = if profile::ferrovane() { Vec3([1.; 3]) } else { ci.color1 };
             for k in 0..3 {
-                let value = (ci.color1[k] * 255.) as i32;
+                let value = (colour[k] * 255.) as i32;
                 gun.shader_rgba[k] = if t < 1500 {
                     ((value * (255 * t / 1500)) >> 8) as u8
                 } else {
@@ -620,7 +711,7 @@ impl Cg {
             start,
             Vec3::ZERO,
             Vec3::ZERO,
-            start + forward * q3_bg::LIGHTNING_RANGE as f32,
+            start + forward * beam_range() as f32,
             owner,
             q3_shared::surfaceflags::MASK_SHOT,
         )?;
@@ -1219,6 +1310,13 @@ impl Cg {
         mut seed: i32,
         skip: i32,
     ) -> Q3Result<()> {
+        // Ferrovane's Scatter Coil: the game's flat fan
+        if q3_bg::profile::ferrovane() {
+            for ray_end in q3_bg::fv_items::fv_scatter_ends(start, direction, seed) {
+                self.shotgun_pellet(imp, start, ray_end, skip)?;
+            }
+            return Ok(());
+        }
         let forward = direction.normalized().0;
         let right = q3_shared::math::perpendicular_vector(forward);
         let up = forward.cross(right);

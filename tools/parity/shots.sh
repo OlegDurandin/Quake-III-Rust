@@ -13,6 +13,10 @@ cfg="$home/baseq3/parity.cfg"
 {
   echo "set cg_drawGun 0"; echo "set cg_draw2D 0"; echo "set com_maxfps 60"; echo "set cg_bobup 0"; echo "set cg_bobpitch 0"; echo "set cg_bobroll 0"
   echo "devmap $map"; echo "wait 300"; echo "set fixedtime 16"; echo "god"; echo "noclip"; echo "notarget"
+  # the player may spawn after the first setviewpos and undo it: settle on
+  # the first point before the first shot
+  first=$(grep -v '^#' "$views" | grep -m1 .)
+  echo "setviewpos $first"; echo "wait 120"
   while read -r x y z yaw; do
     [[ -z $x || $x == \#* ]] && continue
     echo "setviewpos $x $y $z $yaw"; echo "wait 60"; echo "screenshot"; echo "wait 10"

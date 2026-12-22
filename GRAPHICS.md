@@ -56,8 +56,8 @@ with 4x multisampling, the median of three runs: about 710 fps without
 `q3-renderer-wgpu` is a second renderer (our own): the same front end as
 the OpenGL one, with the drawing done through wgpu (Metal on macOS). It
 always draws into an off-screen half-float scene, as `r_fbo 1` does, and
-presents it through a shader. It is the default renderer; to go back to
-OpenGL run
+presents it through a shader. The default renderer is `next`, built on
+this one ([below](#the-new-renderer-next)); to go back to OpenGL run
 
 ```
 quake3 +set cl_renderer gl
@@ -66,8 +66,8 @@ quake3 +set cl_renderer gl
 or put `seta cl_renderer "gl"` in `q3config.cfg` or `autoexec.cfg`. The
 renderer is made before the configs run, so the game reads `cl_renderer`
 from them ahead of time; a change takes effect at the next start of the
-game, and `vid_restart` keeps the current renderer (it says so). `wgpu`
-is the default. Its window is tagged Display P3 so macOS passes the
+game, and `vid_restart` keeps the current renderer (it says so). `next`
+is the default, `wgpu` picks this renderer alone. Its window is tagged Display P3 so macOS passes the
 colours through unchanged, as it does for the GL window; tagged sRGB
 they would look paler on a P3 panel.
 
@@ -134,12 +134,14 @@ All of these take effect at once, except the latched
 | Level | What it turns on | fps (table below) |
 |---|---|---|
 | `0` | nothing: the retail picture | ~790 |
-| `1` | 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~750 |
-| `2` (default) | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`), `r_dlightShadows`, [rounder curves and models](#rounder-curves-and-models) (`r_subdivisions 2`, `r_lodbias -2`, `r_smoothModels`) | ~220 |
-| `3` | level 2 with `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5`, `r_ssr`, `r_volumetric` and `r_subdivisions 1` | ~150 |
+| `1` | full-size textures (`r_picmip 0`; retail's default 1 halves them) and trilinear filtering (`r_textureMode GL_LINEAR_MIPMAP_LINEAR`: no bands where the mip level changes), 16x anisotropy, `r_tonemap`, `r_hdr`, `r_fxaa`, `r_sharpen 0.3`, the [modern lighting](#modern-lighting-wgpu) (per-pixel dlights, bumps, specular) | ~750 |
+| `2` | level 1 with `r_taa` in place of FXAA, `r_sharpen 0.4`, `r_bloom`, `r_ssao`, `r_sunShadows` (and `cg_shadows 0`), `r_dlightShadows`, [rounder curves and models](#rounder-curves-and-models) (`r_subdivisions 2`, `r_lodbias -2`, `r_smoothModels`) | ~220 |
+| `3` (default) | level 2 with `r_ext_multisample 4`, `r_fxaa`, `r_sharpen 0.5`, `r_ssr`, `r_volumetric` and `r_subdivisions 1` | ~150 |
 
 A level is applied once, when `r_quality` changes (the last level applied
-is kept in `r_qualityApplied`). After that each of its cvars can be
+is kept in `r_qualityApplied`, with the version of the table, e.g. `2.2`;
+when a newer game adds cvars to the levels, a profile applied with an
+older table gets only those at its next start). After that each of its cvars can be
 changed on its own and stays changed. When the level is changed in the
 game, the latched cvars (multisampling, anisotropy, `r_normalMapping`)
 take effect after `vid_restart`. The GL renderer ignores the cvars it
@@ -150,7 +152,17 @@ retail textures upscaled 4x with Real-ESRGAN
 ([README](tools/upscale/README.md)). A map's images are decoded on every
 core before its shaders ask for them (our extension, both renderers), so
 q3dm6 loads in about 0.6 s with the pack (1.55 s before), against 0.16 s
-without it.
+without it. `hires-normals` (same README) adds a pack of normal maps made
+from the upscaled textures, used in place of the ones made at load. It
+leaves the load time and the frame rate as they are: on `demo four` at
+level 3, 2560x1440, the median was 125.9 fps without the packs, 122.8
+with `zz_hires.pk3` and 132.1 with the normal maps too, all within the
+run-to-run spread. `hires-materials` adds material maps (roughness and
+metal) for the retail textures, from their names and colours: metal
+shines in its own colour, stone stays matte. They are made at the retail
+size and enlarged bilinearly at load (our extension; `ResampleTexture`
+left steps a retail texel wide in the highlights), which adds about
+0.05 s to a map's load.
 
 By hand, level 3 without TAA and the sun shadows is:
 
@@ -429,8 +441,11 @@ arches, and shafts of light through openings into darker rooms.
   let it through their holes.
 - **The air**: each pixel's view ray is marched at half resolution in 32
   steps, up to 3000 units (600 through the sky); its length in sunlight
-  gives the light, more towards the sun (Henyey-Greenstein, g = 0.6).
-  It is added before bloom.
+  gives the light, more towards the sun (Henyey-Greenstein, g = 0.35:
+  up to 3.2 times the mean). The sunlit air also dims what lies behind
+  it by as much as it lights up (the view becomes `view · T + light ·
+  (1 - T)`), so a bright sky or a lit courtyard keeps its contrast
+  instead of turning milky; air in shadow changes nothing. Before bloom.
 
 Limits: models (players, items, the gargoyles of q3dm7) and brush
 entities don't shadow the air. Light from lamps and dlights doesn't
@@ -496,8 +511,103 @@ was busier than for the numbers above, about 155 fps without them):
 depth of field about 0.7 ms a frame, motion blur and the lens effects
 about 0.3 ms each, all of them about 1.4 ms.
 
+### The new renderer (next)
+
+`cl_renderer next` (latched, the default) is the renderer of the modernisation
+([DECISIONS.md](DECISIONS.md)). It starts as the wgpu renderer and takes
+the frame over one step at a time; every setting of the wgpu renderer
+works in it too. Steps so far:
+
+| Cvar | Default | What it does |
+|---|---|---|
+| `r_toneMap` | `1` | How light above white reaches the screen. `0`: as the wgpu renderer (clip, or the `r_tonemap` shoulder, per colour channel). `1`: in linear light, after Khronos' "PBR Neutral" (without its toe, so the darks stay retail's): while every channel is below 0.76 of the peak (about 0.89 on screen) nothing changes; above it the brightest channel rolls off smoothly to white (or to the peak of an HDR display) and the colour keeps its hue and nearly all its saturation, so glowing orange stays orange instead of being clipped to yellow. `2`: the ACES curve, scaled so mid grey stays where it was: more contrast, deeper shadows. Takes effect at once. |
+| `r_pbr` | `1` | With `r_specular 1` (as in `r_quality 2` and `3`): physically based highlights, Cook-Torrance with GGX, height-correlated Smith and Schlick's Fresnel, instead of Blinn-Phong. The material is still guessed from the texture's brightness, matched to the old highlights: same width, nearly the same strength head-on (60 to 88%); what is new is the soft GGX tail and the Fresnel rise at grazing angles. `0`: the wgpu Blinn-Phong. After `vid_restart`. |
+| `r_softShadows` | `1` | Soft shadows (PCSS) for `r_sunShadows` and `r_dlightShadows`: a shadow is sharp where the caster meets the surface and softens with the distance between them, as from a light of real size (the sun as a disk about 1.1° across in radius, a dynamic light as a sphere of radius 4). Per pixel: a search for the blockers' mean depth (16 depth reads for the sun, 12 for a dlight), then a filter of that width (as many bilinear comparisons), between 1.5 texels (the old tent's reach) and 8 (sun) or 6 (dlight). `0`: the wgpu 3x3 tent, the same softness everywhere. About 3% at `r_quality 2` (257 to 248 fps). After `vid_restart`. |
+| `r_taaMotion` | `1` | With `r_taa 1`: motion vectors for moving models (players, rockets, items, gibs). Without them TAA looks up every pixel's history as if the point stood still and only the camera moved, so moving models rely on the clamp and leave faint trails. With them, each model is drawn again into a motion texture (where each of its points was last frame) and TAA takes the history from there. Models are matched across frames by model, skin and nearest position; vertex animation is not included. Measured on fixed frames of `demo four`: the TAA error on moving models against a frame without TAA is 8% lower (5.66 to 5.23). About 3% (249 to 241 fps at `r_quality 2`). Takes effect at once. |
+| `r_fogScatter` | `1` | Volumetric fog: the light of dynamic lights (rockets, plasma, explosions, muzzle flashes) scatters in the air towards the eye, so they glow around them: faintly in clear air, strongly inside the map's fog volumes. Integrated per pixel in closed form along the view ray, up to the scene's depth, so walls cut the glow; no shadows inside it. `0` off, larger values stronger. About 2% at `r_quality 2` (240 to 236 fps). Takes effect at once. |
+| `r_fogHaze` | `0.0005` | The density of clear air for `r_fogScatter`, per unit; fog volumes add `1 / distanceToOpaque`. |
+| `r_gtao` | `1` | Latched. Ambient occlusion of `r_ssao` by GTAO (horizon search in two screen slices, closed-form cosine-weighted visibility) instead of the hemisphere kernel: flat surfaces stay unoccluded at any angle, creases darken by how much of the hemisphere they hide. Same 16 depth reads, same radius, intensity and blur. `0` keeps the kernel. |
+| `r_ssrGloss` | `1` | Latched. Glossy `r_ssr` reflections: each frame the ray is mirrored about a microfacet normal drawn from the GGX lobe (chrome α 0.05, metal floors 0.22) and TAA averages the frames, so a reflection is sharp near its object and spreads out with distance instead of a sharp, evenly blurred copy. Without `r_taa` the noise shows (`r_quality 3` turns on both). `r_quality 3`, AC power: 152 → 149 fps. `0` keeps the mirror. |
+| `r_gi` | `1` | One bounce of the dynamic lights (rockets, plasma, explosions, muzzle flashes) off the walls around them; the static light's are baked at map load (`r_lightBounce`). Half-resolution rays, one per pixel per frame, averaged by TAA. `1`: ray queries against the world's opaque surfaces where the device has them (Apple M-series under wgpu 30; walls off screen reflect too, the lights cast shadows), else as `2`; `2`: a march through the depth buffer (on-screen only, no shadows); `0` off. Needs `r_taa`. Doors, platforms and models neither block nor reflect it. `demo four`, `r_quality 2`, AC power: 224 → 197 fps (`2`: 200). |
+| `r_giStrength` | `1` | The bounce's strength. |
+| `r_particles` | `1` | GPU particles of the map's `fx_particles` entities (stage 4): a compute pass moves them, and they are drawn as glowing quads into the HDR scene, softened where they meet surfaces. `kind dust`: motes drifting around `origin` within `radius`. `kind sparks`: every `period` seconds `count` sparks thrown from `origin`, falling under gravity and bouncing off whatever the depth buffer shows. They add light but are not lit or shadowed themselves. Retail maps have no emitters. Takes effect at once. |
+| `r_decals` | `1` | Projected decals of the map's `fx_decal` entities (stage 4): grime, scorch marks and worn paint stripes laid over whatever surface is inside the decal's box, by the depth buffer; they fade on surfaces turned away and towards the ends of the box. A decal multiplies the lit colour (paint is tuned for mid-grey floors) and has no normal or roughness of its own. The patterns are computed in the shader. Retail maps have none; the game's own marks are unchanged. Takes effect at once. |
+| `r_lightmapCubic` | `1` | Smooth lightmaps: at map load every lightmap page is made 4 times larger with a cubic B-spline, then read bilinearly as before. Retail lightmaps hold one texel per 16 units, and bilinear filtering shows the grid: static shadow edges step along it, and light pools and shaded columns crease at every texel where the slope of the light changes. The B-spline's slope is continuous, so the same texels give smooth gradients and rounded shadow edges, a little softer than before; the creases left are a quarter of a texel apart. Each texel is filtered only within its surface's lightmap block (q3map packs the blocks edge to edge), so no surface takes in its neighbour's light. Nothing changes per frame (the shaders are the wgpu renderer's); the lightmaps take 16 times the memory, 1 MB a page. `0`: retail lightmaps. Latched: after `vid_restart`, which loads the map again. |
+| `r_lightBounce` | `2` | Bounced static light. Retail q3map lights each lightmap texel only from the lights and the sky it sees directly (Quake 2's radiosity was left out; q3map2 brought it back as `-bounce`), so a corridor next to a lit hall stays as dark as its own lights leave it. At map load every lightmap texel sends 64 cosine-weighted rays into the world's opaque surfaces (our own BVH, on every core); where a ray hits, the lightmap there times the mean colour of the hit shader's texture comes back. Their mean, smoothed within the texel's lightmap block, is added to the lightmap; the vertex-lit models get it per vertex and the light grid (players, items) a mean over the sphere in its ambient part. Sums are in linear light (gamma 2.2), rays hitting the back of a wall don't count. The value is the number of bounces (0–4); `0` retail lightmaps. Shadows and the light's direction stay; dark corners near lit rooms brighten (the darkest quarter of a frame by 10–80%). Nothing per frame: `demo four` 125 → 128 fps (noise); the load takes 0.3–0.9 s more (q3dm7: 253 000 texels, 36M rays, 0.89 s on an M5 Pro). Latched: after `vid_restart`. |
+| `r_lightBounceScale` | `1` | What the bounced light is multiplied by (0–4); 1 is physical. Latched. |
+| `r_occlusion` | `1` | How much the occlusion of the material maps (the ORM's red) darkens their textures, 0 to 1. Applied to the colour of every mip level when a texture loads, so it costs nothing per frame: the joints between bricks, cracks and the gaps around panels take less light. It darkens direct light too, because the retail lightmaps mix direct and ambient light (glTF's occlusion damps only the ambient). Only textures with an `_orm` map that has occlusion are affected; `hires-materials` makes it as a cavity map. Demo four at 2560×1440 on an M5 Pro: about 134 fps either way. Latched: after `vid_restart`. |
+| `r_probes` | `1` | Reflection probes for `r_ssr`. Screen-space reflections only find what is on screen; a ray that leaves it, turns towards the eye or ends in nothing reflected nothing. At a map's first world view the front end places up to 64 probes on a grid in the map's open space (at least 24 units from walls; 31–46 on retail maps, 0.01–0.02 s), each with the box of its room (the walls along the six axes), and every 64-unit cell of the map is given the nearest probe it can see. Each probe's six 128x128 faces are rendered as world views without entities, dynamic lights or post effects, 12 faces a frame over the first frames (a frame has room for 65536 draw surfaces), and copied into a cube map array (`Rgba16Float`, about 1.5 MB a probe). From then on a reflection ray that misses takes the colour of its cell's probe along the ray corrected for the box (parallax-corrected cube maps), and a hit fades into it at the screen's edges and the ray's end instead of into nothing. `demo four`: 109.4–109.9 → 108.6–109.0 fps. `0`: none. Latched; from the next map. |
+| `r_ssrMetals` | `1` | Shaders whose texture's material map (`_orm`) is mostly metal reflect in `r_ssr` too (reflectance 0.2), besides retail's chrome (`tcGen environment`, 0.25) and metal floors (`metalsteps`, 0.15). Latched. |
+| `r_emissive` | `2` | Self-lit surfaces: the stages of shaders with `q3map_surfacelight` (not skies) that give light rather than take it are drawn brighter than white, so lamps, torch flames, lava and jump pads glow in the HDR scene, bloom picks them up and the tone curve keeps them bright. These are the additive stages that are not lightmaps (the glow over a lamp's lit texture), and in shaders without a lightmap (lava, flames) the opaque or additive stages not lit by the vertexes or the light grid. Their colour is multiplied by `1 + r_emissive × w`, where `w = log10(surfacelight) / 4` clamped to 0.5–1.25 (lava's 150 about half of a ceiling lamp's 10000). The light these surfaces give is in the lightmaps already (q3map's surface lights), so they light nothing more and do not feed `r_gi`. `0` as retail, up to 8. The brightness goes to the stage shader as a uniform, so lamps of any brightness share the stages' pipelines. Demo four at 2560×1440 on an M5 Pro: no difference beyond run-to-run noise (133.7 fps off, 133.5 on; BENCHMARKS.md). Takes effect at once. |
+| `r_envReflect` | `1` | The lit shader's static pass reflects the reflection probes (`r_probes`) on lightmapped surfaces of the world and of brush models (doors, lifts, platforms, moving or not: the shader takes their local position, normal and view into the world with the draw's local-to-world axes, so that they shine like the walls around them): the mirror ray, corrected for the probe's box, samples a mip level of the cube map by roughness (the material map's, else from the texture's brightness, 0.4–0.8); the mip levels are 9-tap blurs of the level above, made once when every face is in (a compute dispatch per level: about 1 ms, where a render pass per face cost a 35–55 ms hitch). Dielectrics add Schlick's reflectance (0.04 head-on, more at grazing angles), metals of the material maps add half the reflection tinted by their albedo; the map's own light stays, and dark corners of the lightmap reflect less. Shows as a sheen on floors seen at a low angle. Models (the weapon in hand, players, items) are lit by the probes too, in the model specular pass (`r_specular`): the light grid's ambient is spread around the model by where the probe's light comes from (its mean kept), and they reflect the probe (metals at a quarter, tinted by their albedo; others by Schlick), faded by the model's own light from the grid so that a model in a dark corner does not shine with a brighter room's reflection. Demo four at 2560×1440 on an M5 Pro, 5 runs: no difference beyond run-to-run noise (128–135 fps either way). Latched. |
+| `r_exposure` | `0` | Exposure in stops before the curve (`1` doubles the light, `-1` halves it), from -8 to 8. Takes effect at once. |
+
+On retail maps with the default overbright the difference from `wgpu` is
+small (within run-to-run noise in `tools/parity/compare.sh q3dm17
+"wgpu next"`): it shows on items and lights that are brighter than white.
+It costs nothing measurable (`benchmarks/renderers.sh`).
+
+### Material maps (wgpu and next)
+
+With `r_normalMapping 1` (on from `r_quality 1`) a texture may come with
+material maps next to it, as files: `<name>_n` is a tangent-space normal
+map in glTF's convention (green up the image) and `<name>_orm` holds
+occlusion, roughness and metallic in red, green and blue, as glTF's
+ORM texture. Each loads as `.tga`, `.jpg` or `.png` and is resampled to
+the texture's size. The normal map replaces the generated one; the
+roughness sets the width of the highlights (`r_pbr`: GGX with α the
+roughness squared, at least 0.05; Blinn-Phong otherwise) and F0 is 0.04
+for a dielectric. A metal (metallic over a half) takes F0 1 and highlights
+in its own colour. `cl_renderer next` multiplies the texture's colour by
+the occlusion when it loads (`r_occlusion`). Retail data has no material
+maps, so retail maps look exactly as before. PNG images load too
+(ioquake3's loader).
+
+### glTF models and static props (all renderers)
+
+A model name ending in `.glb` or `.gltf` loads a glTF 2.0 file (meshes of
+the default scene with their node transforms, metallic-roughness
+materials, embedded or neighbouring PNG and JPEG images) as a one-frame
+MD3, so it is drawn and lit like any other model. One glTF metre is 32 map
+units, glTF +Y up is Quake +Z, the asset's front (+Z) faces Quake +X. Each
+material becomes the default model shader of its base colour (times its
+factor), with its normal and roughness-metallic textures as the material
+maps above; a shader script named `<model>_<material>` replaces it (for
+blending, glow or two sides). A map places models with `misc_prop`
+entities (`model`, `origin`, `angles` or `angle`, `modelscale`): the
+renderer adds them to every view of the world, lit by the light grid,
+casting the sun and dynamic light shadows. `r_staticProps 0` hides them.
+The game ignores the entity.
+
 ## Fixes
 
+- **Stutter at teleporters (wgpu and next).** A render pipeline is built
+  the first time a combination of states is drawn, and with a cold
+  shader cache (after a reboot or a new build) Metal takes tens to
+  hundreds of milliseconds for one. A teleport shows a new room at once,
+  so several came together: a 1 s frame just before the jump in the
+  teleporter demo of q3dm7. `r_emissive` made it worse, as its brightness
+  was a pipeline constant and each lamp brightness a pipeline of its
+  own. The brightness is now a uniform (no pipeline per lamp), and the
+  renderer keeps the list of the pipelines it built in
+  `pipelines.cache` below `fs_homepath/<gamedir>`: written a few seconds
+  after the last new one and at shutdown, and built while the renderer
+  starts (33 pipelines in about 5 ms with a warm cache). Lines it cannot
+  read, and keys the device rejects, are skipped; delete the file to
+  start over. In the same demo the frames around the teleport now stay
+  within the run-to-run spikes of the rest of it (12–20 ms at worst,
+  median 6).
+  The list helps only from the second session with the same profile, so
+  the first one still stalled at the portal of the teleporter (615 ms:
+  the static pass with the reflection probes and a clip plane). The
+  renderer now also builds, when it starts, one pipeline of each shader
+  variant that its settings can draw: the stages (`TEX_ENV` × `ATEST`)
+  and the static, model specular, dlight and sun shadow passes, with
+  and without the probes and the portal clip plane (76 at `r_quality 3`;
+  1.2–1.6 s with a cold cache, about 20 ms with a warm one). A pipeline
+  that differs from these only in blending or culling reuses the
+  compiled shader and takes about a millisecond. On a first session with
+  an empty profile the worst frame of that demo is now its first (23 ms).
 - **Multisampling on macOS.** The macOS window (NSOpenGL) did not ask
   its pixel format for samples, so `r_ext_multisample` did nothing
   there. It now asks for a multisampled format first and falls back to

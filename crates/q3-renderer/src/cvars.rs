@@ -152,6 +152,8 @@ pub struct RendererCvars {
     /// Our extension: MD3 models subdivided and rounded at load
     /// ([`crate::tr_model_smooth`]); latched.
     pub r_smooth_models: CvarRef,
+    /// Our extension: `r_staticProps`, the `misc_prop` models of a map.
+    pub r_static_props: CvarRef,
     pub r_lod_curve_error: CvarRef,
     pub r_fullscreen: CvarRef,
     pub r_customwidth: CvarRef,
@@ -244,6 +246,7 @@ impl RendererCvars {
             r_ui_full_screen: cv.get("r_uifullscreen", "0", 0),
             r_subdivisions: cv.get("r_subdivisions", "4", al),
             r_smooth_models: cv.get("r_smoothModels", "0", al),
+            r_static_props: cv.get("r_staticProps", "1", flags::ARCHIVE),
             r_smp: cv.get("r_smp", "0", al),
             r_ignore_fast_path: cv.get("r_ignoreFastPath", "1", al),
 

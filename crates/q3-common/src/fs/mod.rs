@@ -19,7 +19,25 @@ use crate::error::{ComError, Q3Result};
 use crate::md4;
 use pk3::ZipArchive;
 
+/// The base game directory of the original game (`BASEGAME`).
 pub const BASEGAME: &str = "baseq3";
+
+static BASE_GAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Sets the base game directory for this process, as ioq3's `com_basegame`
+/// does for a standalone game: a game built on the engine reads its own
+/// directory in place of `baseq3`. Call it once, before the filesystem
+/// starts; later calls are ignored. Returns whether it took effect.
+pub fn set_base_game(name: &str) -> bool {
+    BASE_GAME.set(name.to_owned()).is_ok()
+}
+
+/// The base game directory: [`BASEGAME`] unless [`set_base_game`] chose
+/// another.
+pub fn base_game() -> &'static str {
+    BASE_GAME.get().map_or(BASEGAME, String::as_str)
+}
+
 pub const MAX_FILE_HANDLES: usize = 64;
 pub const MAX_SEARCH_PATHS: usize = 4096;
 const MAX_FOUND_FILES: usize = 0x1000;
@@ -317,7 +335,7 @@ impl FileSystem {
             last_valid_base: String::new(),
             last_valid_game: String::new(),
         };
-        fs.startup(BASEGAME);
+        fs.startup(base_game());
         if !fs.file_exists("default.cfg") {
             return Err(ComError::fatal("Couldn't load default.cfg"));
         }
@@ -346,12 +364,12 @@ impl FileSystem {
 
         // check for additional base game so mods can be based upon other mods
         let basegame = self.basegame.string().clone();
-        if !basegame.is_empty() && eq_nocase(game_name, BASEGAME) && !eq_nocase(&basegame, game_name) {
+        if !basegame.is_empty() && eq_nocase(game_name, base_game()) && !eq_nocase(&basegame, game_name) {
             add_game(self, &basegame);
         }
         // check for additional game folder for mods
         let gamedir = self.gamedirvar.string().clone();
-        if !gamedir.is_empty() && eq_nocase(game_name, BASEGAME) && !eq_nocase(&gamedir, game_name) {
+        if !gamedir.is_empty() && eq_nocase(game_name, base_game()) && !eq_nocase(&gamedir, game_name) {
             add_game(self, &gamedir);
         }
 
@@ -457,7 +475,7 @@ impl FileSystem {
         self.shutdown();
         self.checksum_feed = checksum_feed;
         self.clear_pak_references(0);
-        self.startup(BASEGAME);
+        self.startup(base_game());
 
         if !self.file_exists("default.cfg") {
             // this might happen when connecting to a pure server not using
@@ -511,7 +529,7 @@ impl FileSystem {
     /// Baseq3 has a built-in implementation of each module. Looking up
     /// the provider must not read bytecode or record a pak reference.
     pub fn mod_provides_vm(&self, module: &str) -> bool {
-        if filename_eq(&self.gamedir, BASEGAME) {
+        if filename_eq(&self.gamedir, base_game()) {
             return false;
         }
         let Some(index) = self.vm_search_path(module) else { return false };
@@ -519,7 +537,7 @@ impl FileSystem {
             SearchPath::Pack(p) => &p.gamename,
             SearchPath::Dir(d) => &d.gamedir,
         };
-        !filename_eq(game, BASEGAME)
+        !filename_eq(game, base_game())
     }
 
     fn vm_search_path(&self, module: &str) -> Option<usize> {
@@ -666,6 +684,13 @@ impl FileSystem {
     /// `FS_ReadFile` for text: decoded as Latin-1.
     pub fn read_text(&mut self, qpath: &str) -> Option<String> {
         self.read_file(qpath).map(|d| latin1::decode(&d))
+    }
+
+    /// Where [`FileSystem::write_file`] puts `qpath`: below
+    /// `fs_homepath/<gamedir>` (our addition, for files written outside
+    /// the frame, such as at shutdown).
+    pub fn home_os_path(&self, qpath: &str) -> PathBuf {
+        self.build_os_path(&self.homepath.string(), &self.gamedir, qpath)
     }
 
     /// `FS_WriteFile`: writes below `fs_homepath/<gamedir>`.
@@ -1008,7 +1033,7 @@ impl FileSystem {
         let mut out = Vec::new();
         let mut n = 0;
         for name in dirs {
-            if eq_nocase(&name, BASEGAME) || name.starts_with('.') {
+            if eq_nocase(&name, base_game()) || name.starts_with('.') {
                 continue;
             }
             let has_paks = roots
@@ -1070,7 +1095,7 @@ impl FileSystem {
     }
 
     fn is_referenced_for_download(p: &Pack) -> bool {
-        p.referenced != 0 || !q3_shared::strings::eq_nocase_n(&p.gamename, BASEGAME, BASEGAME.len())
+        p.referenced != 0 || !q3_shared::strings::eq_nocase_n(&p.gamename, base_game(), base_game().len())
     }
 
     /// `FS_ReferencedPakChecksums`.
@@ -1179,7 +1204,7 @@ impl FileSystem {
         for (i, &sum) in self.server_referenced_paks.iter().enumerate() {
             let name = self.server_referenced_pak_names.get(i).map_or("", String::as_str);
             // never autodownload any of the id paks
-            if Self::is_id_pak(name, BASEGAME) || Self::is_id_pak(name, "missionpack") {
+            if Self::is_id_pak(name, base_game()) || Self::is_id_pak(name, "missionpack") {
                 continue;
             }
             let have = self.packs().any(|p| p.checksum == sum);

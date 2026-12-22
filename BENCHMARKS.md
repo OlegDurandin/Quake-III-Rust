@@ -194,3 +194,132 @@ The cells show FPS / 1% low FPS / worst frame in ms. Each figure is the median o
 On `four` in a 1280×960 window, the FPS difference from C was -7.3% and the worst Rust frame was 22.04 ms. The target limits are −5% and 11 ms. [Settings check and C and Rust profiles](PERFORMANCE.md#macos-presentation-and-the-frame-time-tail-m2-pro).
 
 Diagnostics of rare long frames include ten repeats each of four at two resolutions with an external event loop, direct CGL swap, identity gamma and a fixed 60 Hz. [Results and frame time histograms](PERFORMANCE.md#frame-pacing-on-the-built-in-promotion-display).
+
+## Renderers at the target resolution (renderer replacement)
+
+The target of the renderer replacement ([AUDIT.md](AUDIT.md)) is 60 FPS at
+2560×1440 on an Apple M5. `benchmarks/renderers.sh` measures it for the
+three renderers (`gl`, `wgpu`, `next`) and the `r_quality` levels:
+`timedemo 1` of `demo four` in a 1280×720-point window on the 2× Retina
+built-in display, vsync and the frame cap off, a fresh profile per run,
+one warm-up run per cell that is not counted, then five measured runs;
+the table gives the median, minimum and maximum, and the raw numbers go
+to `target/bench/renderers-<date>.csv`.
+
+```sh
+bash benchmarks/renderers.sh                    # gl wgpu next × r_quality 0 2 3, 5 runs
+bash benchmarks/renderers.sh "wgpu next" "2" 9  # one cell, more runs
+bash benchmarks/renderers.sh next 2 3 "+set r_softShadows 0"  # with extra cvars
+```
+
+The script refuses to run on battery (macOS lowers the clocks);
+`Q3_BENCH_ALLOW_BATTERY=1` lets it run to try it, and those numbers are
+not results. The runs start with `--no-focus`: the window does not take
+the keyboard focus, so you can type in another window meanwhile (in
+Quake III a key press stops a demo; the game would then wait in the menu
+until the run times out). The stage 0 baseline in AUDIT.md 1.1 was taken without the
+warm-up run and spread from 118 to 215 FPS at `r_quality 2`; the results
+of this script are added here at each step of stage 3.
+
+### After stage 3 (2026-12-19, AC power, 3 runs)
+
+| renderer | r_quality | median fps | min | max |
+|---|---|---:|---:|---:|
+| wgpu | 0 | 813 | 802 | 842 |
+| wgpu | 1 | 778 | 759 | 784 |
+| wgpu | 2 | 261 | 260 | 264 |
+| wgpu | 3 | 169 | 167 | 170 |
+| next | 0 | 839 | 826 | 845 |
+| next | 1 | 799 | 788 | 804 |
+| next | 2 | 201 | 199 | 201 |
+| next | 3 | 139 | 138 | 139 |
+
+At levels 0 and 1 the steps of `next` cost nothing (TAA is off, and
+the passes that need it are skipped). At level 2 they cost 23% against
+`wgpu`, about 1.1 ms a frame. That is the sum of the per-step costs
+measured with each step's cvar off and on: PCSS shadows ~3%, motion
+vectors ~3%, the fog's in-scattering ~2%, GTAO ~3.5%, and the dynamic
+lights' GI ~12% (`demo four` is full of rockets and plasma; the GI runs
+only near dynamic lights). Level 3 adds glossy reflections (~2%).
+The worst cell, `next` at `r_quality 3`, is 2.3 times the 60 FPS target.
+
+## Reference room (stage 4)
+
+`benchmarks/room.sh` measures the reference room of stage 4
+([ASSETS.md](ASSETS.md); built by `refroom` into `target/refroom`) in the
+same way: `timedemo 1` of a demo that stands 4 seconds at each of the five
+camera points of `tools/parity/views/refroom.txt`, played twice a run (the
+faster play counts), 2560×1440, vsync and the frame cap off. macOS now and
+then holds a fresh window to the display's 120 Hz for the whole run; when
+another run of the same cell is clearly faster, runs at 115–125 FPS are
+left out and counted as "held".
+
+```sh
+bash benchmarks/room.sh                  # wgpu next × r_quality 0 2 3, 5 runs
+bash benchmarks/room.sh next 2 5 "+set r_particles 0 +set r_decals 0"
+```
+
+### After stage 4 (2026-12-19, AC power, 5 runs)
+
+| renderer | r_quality | median fps | min | max | held |
+|---|---|---:|---:|---:|---:|
+| wgpu | 0 | 855 | 803 | 886 | 0 |
+| wgpu | 2 | 443 | 442 | 444 | 0 |
+| wgpu | 3 | 274 | 274 | 275 | 0 |
+| next | 0 | 818 | 804 | 828 | 0 |
+| next | 2 | 393 | 393 | 394 | 0 |
+| next | 3 | 252 | 243 | 252 | 0 |
+
+The room's content (material maps, glTF props, GPU particles, decals)
+costs `next` 11% against `wgpu` at `r_quality 2` and 8% at 3; the worst
+cell is 4.2 times the 60 FPS target. The same five camera points, at
+`r_quality 2` unless noted — top: `wgpu` at `r_quality 0`; middle: `next`
+with `r_particles 0 r_decals 0 r_staticProps 0`; bottom: `next` with
+everything on:
+
+![Reference room, five camera points](benchmarks/room.png)
+
+
+## Quake graphics steps after stage 5 (2026-12-22, AC power, 5 runs)
+
+The steps that improve Quake III on `next` (GRAPHICS.md), measured like the
+renderer table: `timedemo 1` of `demo four`, 2560×1440, `r_quality 3`, vsync
+and the frame cap off, with the local high-resolution packs, every run with
+`--no-focus`. A step behind a cvar is measured off against on in one build;
+a step without one, the build before its commit against the current one,
+with the runs alternated.
+
+| step | off / before | on / after | median fps off | median fps on |
+|---|---|---|---:|---:|
+| self-lit surfaces (`r_emissive`) | `0` | `2` | 133.7 | 133.5 |
+| material maps' occlusion (`r_occlusion`) | `0` | `1` | 133.9 | 133.5 |
+| reflection probes on brush models | `9faaa1b` | current | 133.5 | 133.5 |
+
+All three cost less than run-to-run noise (0.3% at most). On screenshots
+with TAA off, the self-lit surfaces change 4–10% of the pixels (the lamps
+and their glow), the occlusion 13–34% (joints and cracks of the brickwork),
+and the doors' reflections 2% of a door seen head-on. The last commit also
+makes the world's reflections steady: the build before it, in one of two
+launch sequences, put the probes' reflection on only part of a floor; the
+current build puts it on all of it.
+
+The teleport step (the shader pipelines of a map are listed in
+`pipelines.cache` and created at load the next time) was measured on four
+teleporter demos of q3dm7, `timedemo 1`, 1280×720 points, each run with an
+empty profile. Once the system's Metal shader cache holds the shaders,
+neither build stalls: the worst frame is the first (24–32 ms), and no frame
+in the demo exceeds twice the median. The first run after a build, with a
+cold Metal cache, stalled 7 times in the build before the step (the worst
+563, 294, 233 and 173 ms) and twice in the current one (615 ms at frame
+47). Fewer stalls come from the brightness of `r_emissive` going to the
+shader as a uniform; the list itself helps only from the second launch
+with the same profile, which a run with the Metal cache cleared would
+measure (not done: the cache is shared with other programs).
+
+The stall at frame 47 was the portal of the teleporter: the static pass
+with the reflection probes and a clip plane (377 ms) and the model
+specular likewise (142 ms). Since then the renderer builds one pipeline of
+each shader variant when it starts (76; 1.6 s on the first run of a new
+build, 22 ms after). The first run of the next build, with an empty
+profile, played the same demo with its worst frame the first (23 ms);
+none of the pipelines built during the demo took over 2 ms.

@@ -340,7 +340,7 @@ impl Ctx<'_> {
                 com_dprintf!("sending getIpAuthorize for {}\n", from);
                 let mut game = self.com.cvars.variable_string("fs_game");
                 if game.is_empty() {
-                    game = q3_common::fs::BASEGAME.to_owned();
+                    game = q3_common::fs::base_game().to_owned();
                 }
                 // the 0 stands for the obsolete sv_allowanonymous flag
                 let text = format!(

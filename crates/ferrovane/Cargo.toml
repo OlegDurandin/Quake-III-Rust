@@ -1,0 +1,17 @@
+[package]
+name = "ferrovane"
+description = "Ferrovane, the original game of stage 5 (GAME.md), on the engine of this repository"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ferrovane"
+path = "src/main.rs"
+
+[dependencies]
+quake3.workspace = true
+q3-bg.workspace = true
+q3-cgame.workspace = true
+q3-common.workspace = true
+fv-ui.workspace = true

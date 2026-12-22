@@ -1,0 +1,18 @@
+[package]
+name = "q3-renderer-next"
+description = "The new renderer (cl_renderer next): a wgpu back end that takes the frame over from q3-renderer-wgpu step by step (our extension; DECISIONS.md D2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+q3-common.workspace = true
+q3-shared.workspace = true
+q3-renderer.workspace = true
+q3-renderer-wgpu.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+# the GI shaders' validation test (the version wgpu uses)
+naga = { version = "30.0.2", features = ["wgsl-in"] }

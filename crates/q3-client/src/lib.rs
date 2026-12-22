@@ -209,6 +209,10 @@ impl Default for ClientActive {
     }
 }
 
+/// The most timedemo frame durations kept (`MAX_TIMEDEMO_DURATIONS` is
+/// 4096 in ioq3, a ring; ours keep every frame of a long demo).
+pub const TIME_DEMO_MAX_DURATIONS: usize = 1 << 16;
+
 /// `clientConnection_t`: wiped when disconnecting from a server, either to
 /// go to a full screen console, play a demo, or connect to a different
 /// server.
@@ -279,6 +283,11 @@ pub struct ClientConnection {
     pub time_demo_start: i32,
     /// Each frame will be at this time + frameNum * 50.
     pub time_demo_base_time: i32,
+    /// The realtime of the last timedemo frame, and each frame's duration
+    /// in milliseconds (ioq3's `timeDemoDurations`, kept whole up to
+    /// [`TIME_DEMO_MAX_DURATIONS`] frames).
+    pub time_demo_last_frame: i32,
+    pub time_demo_durations: Vec<u16>,
 
     pub netchan: Netchan,
 }
@@ -331,6 +340,8 @@ impl Default for ClientConnection {
             time_demo_frames: 0,
             time_demo_start: 0,
             time_demo_base_time: 0,
+            time_demo_last_frame: 0,
+            time_demo_durations: Vec::new(),
             netchan: Netchan::new(q3_common::net::NetSrc::Client, NetAdr::default(), 0),
         }
     }

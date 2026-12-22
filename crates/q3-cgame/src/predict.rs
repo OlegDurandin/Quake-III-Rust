@@ -203,7 +203,7 @@ impl Cg {
         {
             return Ok(());
         }
-        let item = &BG_ITEMLIST[s.modelindex as usize];
+        let item = &q3_bg::item_list()[s.modelindex as usize];
         if self.cgs.gametype == GT_CTF
             && item.gi_type == IT_TEAM
             && matches!(

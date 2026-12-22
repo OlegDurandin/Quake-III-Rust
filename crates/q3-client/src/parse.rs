@@ -365,7 +365,7 @@ fn apply_system_info(
         // FS_PureServerSetLoadedPaks restarts with the current checksum
         // feed when it leaves a pure server
         if com.fs.restart(&mut com.cvars, clc.checksum_feed)? {
-            com.cbuf.add_text("exec q3config.cfg\n");
+            com.cbuf.add_text(&format!("exec {}\n", q3_common::product::get().config_file));
         }
     }
     com.fs.pure_server_set_referenced_paks(
@@ -558,7 +558,7 @@ impl ClCtx<'_> {
         // reinitialize the filesystem if the game directory has changed
         // (FS_Restart executes the new game's config)
         if self.com.fs.conditional_restart(&mut self.com.cvars, self.cl.clc.checksum_feed)? == Some(true) {
-            self.com.cbuf.add_text("exec q3config.cfg\n");
+            self.com.cbuf.add_text(&format!("exec {}\n", q3_common::product::get().config_file));
         }
 
         // This used to call CL_StartHunkUsers, but now we enter the download

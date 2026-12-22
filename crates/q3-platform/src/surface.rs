@@ -12,7 +12,7 @@ use q3_renderer::glimp::{ContextInfo, SurfaceHandle, SurfaceWindow, VideoMode};
 use q3_shared::com_printf;
 
 use crate::active::active_event_loop;
-use crate::window::{SharedWindow, WINDOW_TITLE, apply_mode, display_frequency, drawable_px, window_attributes};
+use crate::window::{SharedWindow, apply_mode, display_frequency, drawable_px, window_attributes};
 
 /// What the renderer reports as its pixel format: it makes 8-bit color
 /// and a 24-bit depth, 8-bit stencil buffer itself.
@@ -31,7 +31,7 @@ impl SurfacePlatformWindow {
     /// A window that doesn't exist yet: [`SurfaceWindow::set_mode`]
     /// creates it, inside [`crate::with_active_event_loop`].
     pub fn new(window: SharedWindow) -> Self {
-        SurfacePlatformWindow { window, title: WINDOW_TITLE.to_string(), high_dpi: true }
+        SurfacePlatformWindow { window, title: q3_common::product::get().window_title.to_string(), high_dpi: true }
     }
 
     /// The window shared with the input code.
@@ -64,7 +64,9 @@ impl SurfaceWindow for SurfacePlatformWindow {
                     Some(Ok(w)) => {
                         let w = Arc::new(w);
                         self.window.set(Some(w.clone()));
-                        w.focus_window();
+                        if crate::takes_focus() {
+                            w.focus_window();
+                        }
                         w
                     }
                 }

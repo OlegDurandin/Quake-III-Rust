@@ -1,0 +1,5 @@
+# drop height: health lost
+700 on floor: 10
+300 on floor: 5
+64 on floor: 0
+700 on nodamage: 0

@@ -93,6 +93,11 @@ pub fn g_missile_impact(g: &mut Game, imp: &mut dyn GameImport, ent: usize, trac
     let mut hit_client = false;
     let other = trace.entity_num as usize;
 
+    // Ferrovane's slag sticks where it lands and bursts on its fuse
+    if !g.ents[other].takedamage && g.ents[ent].classname == "slag" {
+        return stick_slag(g, imp, ent, &trace);
+    }
+
     // check for bounce
     if !g.ents[other].takedamage && imp.gentity(ent).s.e_flags & (EF_BOUNCE | EF_BOUNCE_HALF) != 0 {
         g_bounce_missile(g, imp, ent, &trace)?;
@@ -329,6 +334,36 @@ pub fn fire_grenade(g: &mut Game, imp: &mut dyn GameImport, self_: usize, start:
     imp.gentity_mut(bolt).s.e_flags = EF_BOUNCE_HALF;
     set_bolt_damage(g, bolt, 100, 100, 150, MOD_GRENADE, MOD_GRENADE_SPLASH);
     Ok(bolt)
+}
+
+/// Ferrovane's Slag Lobber: a slow glob of molten metal under gravity. It
+/// bursts on a drone; on anything else it sticks ([`stick_slag`]) and
+/// bursts when its fuse runs out.
+pub fn fire_slag(g: &mut Game, imp: &mut dyn GameImport, self_: usize, start: Vec3, dir: Vec3) -> Q3Result<usize> {
+    let bolt = spawn_bolt(g, imp, self_, start, dir, "slag", WP_GRENADE_LAUNCHER, tr_type::GRAVITY, 650.)?;
+    g.ents[bolt].nextthink = g.level.time + SLAG_FUSE;
+    g.ents[bolt].think = Some(g_explode_missile);
+    set_bolt_damage(g, bolt, 90, 80, 140, MOD_GRENADE, MOD_GRENADE_SPLASH);
+    Ok(bolt)
+}
+
+/// How long a slag glob lasts, in milliseconds.
+pub const SLAG_FUSE: i32 = 1600;
+
+/// A slag glob lands on a surface: it stops there, a little off it, and
+/// waits for its fuse.
+fn stick_slag(g: &mut Game, imp: &mut dyn GameImport, ent: usize, trace: &Trace) -> Q3Result<()> {
+    let at = trace.endpos.ma(1., trace.plane.normal);
+    let time = g.level.time;
+    let e = imp.gentity_mut(ent);
+    e.s.pos.tr_type = tr_type::STATIONARY;
+    e.s.pos.tr_base = at;
+    e.s.pos.tr_delta = Vec3::ZERO;
+    e.s.pos.tr_time = time;
+    e.r.current_origin = at;
+    crate::utils::g_add_event(g, imp, ent, EV_GRENADE_BOUNCE, 0);
+    imp.link_entity(ent);
+    Ok(())
 }
 
 /// `fire_bfg`.

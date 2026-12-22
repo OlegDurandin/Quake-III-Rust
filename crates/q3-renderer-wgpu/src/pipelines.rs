@@ -118,6 +118,102 @@ pub fn lit_shadow_wgsl() -> String {
     LIT_WGSL.replace(DLIGHT_SHADOW_STUB, DLIGHT_SHADOW_WGSL)
 }
 
+/// WGSL of the environment's reflection from the reflection probes (our
+/// extension), which takes the place of [`ENV_STUB`] in [`LIT_WGSL`] for
+/// the static pass with [`LitKey::env`]; group 3 is then
+/// [`PipelineCache::env_bind_group_layout`] ([`crate::probes`]).
+pub const ENV_WGSL: &str = include_str!("shaders/env.wgsl");
+
+/// The stub of `env_light` in lit.wgsl (no group 3: no reflection).
+pub const ENV_STUB: &str = "fn env_light(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n// The light around the normal `n` at `pos` (world space), with the mean\n// luminance of the probe's light in every direction in alpha; or none\n// (all 0).\nfn env_irradiance(pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {\n    return vec4<f32>(0.0);\n}\n// Whether the probes are bound (this module is the env one).\nfn env_on() -> bool {\n    return false;\n}\n";
+
+/// [`LIT_WGSL`] with the probes' reflection, patched.
+pub fn lit_env_source(patches: &[ShaderPatch]) -> String {
+    patch_source(&LIT_WGSL.replace(ENV_STUB, ENV_WGSL), patches)
+}
+
+/// A replacement of one function of the lit and sun shadow shaders, by
+/// which another back end changes the lighting without copying the
+/// shaders ([`PipelineCache::with_patches`]). `stub` is the function's
+/// whole text as in the shader (one of the `*_STUB` constants), `with` the
+/// new function: same name and signature.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShaderPatch {
+    pub stub: &'static str,
+    pub with: String,
+}
+
+/// lit.wgsl's `specular` (normalised Blinn-Phong, see
+/// [`crate::lighting::specular`]): the highlight of light `l` seen from
+/// `v` on normal `n` (unit vectors) for a texel of luminance `lum`, times
+/// N·L; it may use the override constant `SPECULAR_SCALE`.
+pub const SPECULAR_STUB: &str = r#"fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 {
+    let n_l = dot(n, l);
+    let h = normalize(l + v + vec3<f32>(0.0, 0.0, 1e-6));
+    let mat = material(lum);
+    let g = select(clamp(lum, 0.0, 1.0), 1.0 - mat.x, mat.z > 0.0);
+    let s = 8.0 + 40.0 * g;
+    let gloss = SPECULAR_SCALE * g;
+    return select(0.0, gloss * (s + 8.0) / 25.132741 * pow(max(dot(n, h), 0.0), s) * n_l, n_l > 0.0);
+}
+"#;
+
+/// shadow.wgsl's `pcf`: the sun's shadow filter at map coordinates and
+/// depth `c` of cascade `layer` (1 lit, 0 shadowed). It may read
+/// `shadow_map` (also with `textureLoad`), `shadow_samp` and `cas`.
+pub const SUN_PCF_STUB: &str = r#"fn pcf(c: vec3<f32>, layer: u32) -> f32 {
+    if (c.z >= 1.0 || (cas.drawn & (1u << layer)) == 0u) {
+        return 1.0; // beyond the depth range, or no caster in the cascade
+    }
+    let texel = 1.0 / f32(textureDimensions(shadow_map).x);
+    var sum = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let w = f32((2 - abs(x)) * (2 - abs(y)));
+            sum += w * textureSampleCompareLevel(shadow_map, shadow_samp, c.xy + vec2<f32>(f32(x), f32(y)) * texel, i32(layer), c.z);
+        }
+    }
+    return sum / 16.0;
+}
+"#;
+
+/// shadow.wgsl's `margin`: how far (uv) the filter reaches, which a
+/// cascade must hold around a receiver to be picked.
+pub const SUN_MARGIN_STUB: &str = r#"fn margin() -> f32 {
+    return 2.5 / f32(textureDimensions(shadow_map).x);
+}
+"#;
+
+/// dlight_shadow.wgsl's `dlight_pcf`: a dlight shadow's filter (see its
+/// comment). It may read `dl_map`, `dl_samp` and `dls`.
+pub const DLIGHT_PCF_STUB: &str = r#"fn dlight_pcf(uv: vec2<f32>, layer: i32, depth: f32, k: f32) -> f32 {
+    // 3x3 tent of bilinear comparisons, as the sun's pcf
+    let texel = dls.misc.y;
+    var sum = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let w = f32((2 - abs(x)) * (2 - abs(y)));
+            sum += w * textureSampleCompareLevel(dl_map, dl_samp, uv + vec2<f32>(f32(x), f32(y)) * texel, layer, depth);
+        }
+    }
+    return sum / 16.0;
+}
+"#;
+
+/// `src` with `patches` applied (those whose stub it holds).
+pub fn patch_source(src: &str, patches: &[ShaderPatch]) -> String {
+    let mut out = src.to_owned();
+    for p in patches {
+        out = out.replace(p.stub, &p.with);
+    }
+    out
+}
+
+/// lit.wgsl, with the dlight shadow lookup if `shadow`, patched.
+pub fn lit_source(shadow: bool, patches: &[ShaderPatch]) -> String {
+    patch_source(&if shadow { lit_shadow_wgsl() } else { LIT_WGSL.to_owned() }, patches)
+}
+
 /// The `GLS_*` bits that select pipeline state; [`PipelineKey::new`]
 /// masks the rest away.
 pub const PIPELINE_STATE_BITS: u32 = GLS_SRCBLEND_BITS
@@ -246,6 +342,9 @@ pub struct LitKey {
     /// with [`DLIGHT_SHADOW_WGSL`], group 2 the maps
     /// ([`crate::dlightshadow`]).
     pub dlight_shadow: bool,
+    /// The static or model pass lit by the reflection probes too: lit.wgsl
+    /// with [`ENV_WGSL`], group 3 the probes.
+    pub env: bool,
 }
 
 /// Group 0 binding 0 (`DrawUniforms` in stage.wgsl), bound with a dynamic
@@ -261,6 +360,27 @@ pub struct DrawUniforms {
     /// Portal plane in eye space ([`portal_plane_to_eye`]); ignored by
     /// pipelines without `clip_plane`.
     pub clip_plane: [f32; 4],
+    /// Our extension: x how much brighter than white a self-lit stage is
+    /// drawn, as its colour scale minus 1 (0 for the rest; stage.wgsl,
+    /// [`crate::stage::emissive_scale`]). A uniform rather than a pipeline
+    /// constant, so that a lamp first seen (after a teleport) compiles no
+    /// pipeline; y, z, w unused.
+    pub emissive: [f32; 4],
+    /// Our extension: the entity's local space in the world's
+    /// (`backEnd.or`): column `i` is `axis[i]` with `origin[i]` in w. The
+    /// static pass's reflection probes (lit.wgsl's `world_point`) need the
+    /// world position, normal and view of a brush model's surface (doors,
+    /// lifts, platforms), whose vertices are local. [`WORLD_AXES`] for the
+    /// world and the rest.
+    pub to_world: [[f32; 4]; 3],
+}
+
+/// [`DrawUniforms::to_world`] of the world: no rotation, no move.
+pub const WORLD_AXES: [[f32; 4]; 3] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+
+/// [`DrawUniforms::to_world`] of an orientation (`orientationr_t`).
+pub fn to_world_axes(axis: [[f32; 3]; 3], origin: [f32; 3]) -> [[f32; 4]; 3] {
+    std::array::from_fn(|i| [axis[i][0], axis[i][1], axis[i][2], origin[i]])
 }
 
 /// Size of [`DrawUniforms`] (the binding's `min_binding_size`).
@@ -611,6 +731,8 @@ pub struct PipelineCache {
     lit_module: wgpu::ShaderModule,
     /// lit.wgsl with the dlight shadow lookup ([`lit_shadow_wgsl`]).
     lit_shadow_module: wgpu::ShaderModule,
+    /// lit.wgsl with the probes' reflection ([`lit_env_source`]).
+    lit_env_module: wgpu::ShaderModule,
     shadow_module: wgpu::ShaderModule,
     view_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
@@ -618,28 +740,143 @@ pub struct PipelineCache {
     /// Group 2 of the sun shadow receivers, and their layout.
     shadow_layout: wgpu::BindGroupLayout,
     receive_layout: wgpu::PipelineLayout,
+    /// Group 3 of the static pass with reflection probes, and its layout
+    /// (group 2 unused).
+    env_layout: wgpu::BindGroupLayout,
+    env_pipeline_layout: wgpu::PipelineLayout,
     polygon_offset: PolygonOffset,
     line_mode: bool,
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
     casters: HashMap<AlphaTest, wgpu::RenderPipeline>,
+    /// When a pipeline was last built that the saved list does not have
+    /// ([`PipelineCache::unsaved_since`]); `None` once it is saved.
+    unsaved: Option<std::time::Instant>,
+}
+
+/// The texture formats a saved [`PipelineKey`] may name, by index
+/// ([`PipelineKey::encode`]).
+const SAVED_FORMATS: [wgpu::TextureFormat; 9] = [
+    wgpu::TextureFormat::Rgba16Float,
+    wgpu::TextureFormat::Rgba8Unorm,
+    wgpu::TextureFormat::Bgra8Unorm,
+    wgpu::TextureFormat::Rgba8UnormSrgb,
+    wgpu::TextureFormat::Bgra8UnormSrgb,
+    wgpu::TextureFormat::Depth24PlusStencil8,
+    wgpu::TextureFormat::Depth32Float,
+    wgpu::TextureFormat::Depth24Plus,
+    wgpu::TextureFormat::Depth32FloatStencil8,
+];
+const SAVED_TEX_ENVS: [TexEnv; 5] = [TexEnv::None, TexEnv::Modulate, TexEnv::Add, TexEnv::Decal, TexEnv::Replace];
+const SAVED_STENCILS: [StencilMode; 4] = [StencilMode::None, StencilMode::ShadowIncr, StencilMode::ShadowDecr, StencilMode::NotZero];
+const SAVED_PASSES: [LitPass; 6] = [LitPass::None, LitPass::Dlight, LitPass::Static, LitPass::ModelSpecular, LitPass::ShadowWorld, LitPass::ShadowModel];
+
+/// The most keys [`PipelineCache::prewarm`] builds (a damaged or runaway
+/// list costs at most that).
+pub const MAX_PREWARM: usize = 4096;
+
+impl PipelineKey {
+    /// The key as one line of the saved pipeline list (our extension,
+    /// [`PipelineCache::listing`]): 16 numbers. `None` for a target format
+    /// the list does not know.
+    pub fn encode(&self) -> Option<String> {
+        let idx = |f: wgpu::TextureFormat| SAVED_FORMATS.iter().position(|&s| s == f);
+        let pos = |v: usize| v.to_string();
+        let cull = match self.cull {
+            None => 0,
+            Some(Face::Front) => 1,
+            Some(Face::Back) => 2,
+        };
+        let depth = match self.depth_format {
+            None => 255,
+            Some(f) => idx(f)?,
+        };
+        let l = self.lit;
+        let fields = [
+            self.state_bits as usize,
+            cull,
+            self.polygon_offset as usize,
+            SAVED_TEX_ENVS.iter().position(|&t| t == self.tex_env)?,
+            self.clip_plane as usize,
+            SAVED_STENCILS.iter().position(|&t| t == self.stencil)?,
+            SAVED_PASSES.iter().position(|&t| t == l.pass)?,
+            l.normal_map as usize,
+            l.specular as usize,
+            l.deluxe as usize,
+            l.specular_scale as usize,
+            l.dlight_shadow as usize,
+            l.env as usize,
+            idx(self.color_format)?,
+            self.sample_count as usize,
+            depth,
+        ];
+        Some(fields.map(pos).join(" "))
+    }
+
+    /// The key of a line of [`PipelineKey::encode`]; `None` for one that
+    /// is not 16 numbers in range, or whose blend bits are invalid.
+    pub fn decode(line: &str) -> Option<PipelineKey> {
+        let v: Vec<u32> = line.split_whitespace().map(|t| t.parse().ok()).collect::<Option<_>>()?;
+        let [bits, cull, offset, env, clip, stencil, pass, normal, spec, deluxe, scale, dshadow, envr, color, samples, depth] = v[..] else { return None };
+        let flag = |b: u32| (b <= 1).then_some(b == 1);
+        let at = |i: u32| SAVED_FORMATS.get(i as usize).copied();
+        if bits & !PIPELINE_STATE_BITS != 0 || validate_blend_bits(bits).is_err() || !matches!(samples, 1 | 2 | 4 | 8) {
+            return None;
+        }
+        Some(PipelineKey {
+            state_bits: bits,
+            cull: match cull {
+                0 => None,
+                1 => Some(Face::Front),
+                2 => Some(Face::Back),
+                _ => return None,
+            },
+            polygon_offset: flag(offset)?,
+            tex_env: *SAVED_TEX_ENVS.get(env as usize)?,
+            clip_plane: flag(clip)?,
+            stencil: *SAVED_STENCILS.get(stencil as usize)?,
+            lit: LitKey {
+                pass: *SAVED_PASSES.get(pass as usize)?,
+                normal_map: flag(normal)?,
+                specular: flag(spec)?,
+                deluxe: flag(deluxe)?,
+                specular_scale: u16::try_from(scale).ok()?,
+                dlight_shadow: flag(dshadow)?,
+                env: flag(envr)?,
+            },
+            color_format: at(color)?,
+            sample_count: samples,
+            depth_format: if depth == 255 { None } else { Some(at(depth)?) },
+        })
+    }
 }
 
 impl PipelineCache {
     pub fn new(device: &wgpu::Device, polygon_offset: PolygonOffset) -> PipelineCache {
+        PipelineCache::with_patches(device, polygon_offset, &[])
+    }
+
+    /// [`PipelineCache::new`] with `patches` applied to the lit and sun
+    /// shadow shaders: how `q3-renderer-next` puts in its own BRDF and
+    /// shadow filters.
+    pub fn with_patches(device: &wgpu::Device, polygon_offset: PolygonOffset, patches: &[ShaderPatch]) -> PipelineCache {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("q3 stage"),
             source: wgpu::ShaderSource::Wgsl(STAGE_WGSL.into()),
         });
-        let lit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit"), source: wgpu::ShaderSource::Wgsl(LIT_WGSL.into()) });
-        let lit_shadow_module =
-            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit dlight shadow"), source: wgpu::ShaderSource::Wgsl(lit_shadow_wgsl().into()) });
+        let lit_module =
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit"), source: wgpu::ShaderSource::Wgsl(lit_source(false, patches).into()) });
+        let lit_shadow_module = device
+            .create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit dlight shadow"), source: wgpu::ShaderSource::Wgsl(lit_source(true, patches).into()) });
+        let lit_env_module =
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 lit env"), source: wgpu::ShaderSource::Wgsl(lit_env_source(patches).into()) });
         let shadow_module =
-            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 sun shadow"), source: wgpu::ShaderSource::Wgsl(SHADOW_WGSL.into()) });
+            device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("q3 sun shadow"), source: wgpu::ShaderSource::Wgsl(patch_source(SHADOW_WGSL, patches).into()) });
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("q3 draw uniforms"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                // the fragment stage reads `emissive` (stage.wgsl)
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
@@ -709,22 +946,105 @@ impl PipelineCache {
             bind_group_layouts: &[Some(&view_layout), Some(&texture_layout), Some(&shadow_layout)],
             immediate_size: 0,
         });
+        let env_entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let env_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("q3 reflection probes"),
+            entries: &[
+                env_entry(
+                    0,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::CubeArray,
+                        multisampled: false,
+                    },
+                ),
+                env_entry(1, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                env_entry(
+                    2,
+                    wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                ),
+                env_entry(
+                    3,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                ),
+                env_entry(4, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+            ],
+        });
+        let env_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("q3 lit env"),
+            bind_group_layouts: &[Some(&view_layout), Some(&texture_layout), None, Some(&env_layout)],
+            immediate_size: 0,
+        });
         let line_mode = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         PipelineCache {
             module,
             lit_module,
             lit_shadow_module,
+            lit_env_module,
             shadow_module,
             view_layout,
             texture_layout,
             pipeline_layout,
             shadow_layout,
             receive_layout,
+            env_layout,
+            env_pipeline_layout,
             polygon_offset,
             line_mode,
             pipelines: HashMap::new(),
             casters: HashMap::new(),
+            unsaved: None,
         }
+    }
+
+    /// Every pipeline built so far, one [`PipelineKey::encode`] line each,
+    /// sorted: the list [`PipelineCache::prewarm`] reads back.
+    pub fn listing(&self) -> String {
+        let mut lines: Vec<String> = self.pipelines.keys().filter_map(PipelineKey::encode).collect();
+        lines.sort();
+        lines.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    /// Builds the pipelines of a saved [`PipelineCache::listing`] that are
+    /// not built yet, at most [`MAX_PREWARM`] (our extension): done while
+    /// the renderer starts, so that the first sight of a model or a room
+    /// (after a teleport) compiles no shader mid-game, which costs tens to
+    /// hundreds of milliseconds when the driver's shader cache is cold
+    /// (after a reboot or a new build). Lines it cannot read, and keys the
+    /// device rejects, are skipped.
+    /// Returns how many it built.
+    pub fn prewarm(&mut self, device: &wgpu::Device, listing: &str) -> usize {
+        let mut n = 0;
+        for key in listing.lines().filter_map(PipelineKey::decode).take(MAX_PREWARM) {
+            if key.state_bits & GLS_POLYMODE_LINE != 0 && !self.line_mode {
+                continue;
+            }
+            if !self.pipelines.contains_key(&key) {
+                // a key this device cannot build (a list from another
+                // GPU or settings) is skipped, not an uncaptured error
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let p = self.build(device, &key);
+                if pollster::block_on(scope.pop()).is_none() {
+                    self.pipelines.insert(key, p);
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// When the last pipeline the saved list lacks was built, if any.
+    pub fn unsaved_since(&self) -> Option<std::time::Instant> {
+        self.unsaved
+    }
+
+    /// The list is saved: nothing is missing from it.
+    pub fn mark_saved(&mut self) {
+        self.unsaved = None;
     }
 
     /// Group 2 layout of the sun shadow receivers: the cascades' maps
@@ -733,6 +1053,13 @@ impl PipelineCache {
     /// offset).
     pub fn shadow_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.shadow_layout
+    }
+
+    /// Group 3 layout of the static pass with [`LitKey::env`]: the probes'
+    /// cube array, its sampler, the probes (storage), the cell grid
+    /// (`texture_3d<u32>`) and the grid's uniforms (env.wgsl).
+    pub fn env_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.env_layout
     }
 
     /// The depth-only pipeline drawing a sun shadow caster under alpha
@@ -812,6 +1139,7 @@ impl PipelineCache {
         if !self.pipelines.contains_key(&key) {
             let p = self.build(device, &key);
             self.pipelines.insert(key, p);
+            self.unsaved = Some(std::time::Instant::now());
         }
         &self.pipelines[&key]
     }
@@ -838,6 +1166,8 @@ impl PipelineCache {
             (&self.shadow_module, &shadow_constants, LitVertex::LAYOUT)
         } else if l.dlight_shadow {
             (&self.lit_shadow_module, &lit_constants, LitVertex::LAYOUT)
+        } else if l.env {
+            (&self.lit_env_module, &lit_constants, LitVertex::LAYOUT)
         } else if lit {
             (&self.lit_module, &lit_constants, LitVertex::LAYOUT)
         } else {
@@ -848,6 +1178,8 @@ impl PipelineCache {
             (&self.receive_layout, "vs_receive", "fs_receive")
         } else if l.dlight_shadow {
             (&self.receive_layout, "vs_main", "fs_main")
+        } else if l.env {
+            (&self.env_pipeline_layout, "vs_main", "fs_main")
         } else {
             (&self.pipeline_layout, "vs_main", "fs_main")
         };
@@ -1049,6 +1381,24 @@ impl SamplerCache {
 
 #[cfg(test)]
 mod tests {
+    /// Every stub is its shader's text, once, so a patch lands.
+    #[test]
+    fn stubs_are_in_the_shaders() {
+        assert_eq!(LIT_WGSL.matches(SPECULAR_STUB).count(), 1);
+        assert_eq!(SHADOW_WGSL.matches(SUN_PCF_STUB).count(), 1);
+        assert_eq!(SHADOW_WGSL.matches(SUN_MARGIN_STUB).count(), 1);
+        assert_eq!(DLIGHT_SHADOW_WGSL.matches(DLIGHT_PCF_STUB).count(), 1);
+        let p = [ShaderPatch { stub: SPECULAR_STUB, with: "fn specular(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, lum: f32) -> f32 { return 0.0; }\n".into() }];
+        for shadow in [false, true] {
+            let src = lit_source(shadow, &p);
+            assert!(!src.contains(SPECULAR_STUB) && src.contains("{ return 0.0; }"));
+        }
+        assert_eq!(lit_source(true, &[]), lit_shadow_wgsl());
+        assert!(lit_shadow_wgsl().contains(DLIGHT_PCF_STUB));
+        assert_eq!(crate::post::SSAO_WGSL.matches(crate::post::SSAO_AO_STUB).count(), 1);
+        assert_eq!(crate::post::SSR_WGSL.matches(crate::post::SSR_DIR_STUB).count(), 1);
+    }
+
     use super::*;
     use q3_renderer::qgl;
 
@@ -1196,7 +1546,7 @@ mod tests {
         let offs: Vec<u64> = StageVertex::LAYOUT.attributes.iter().map(|a| a.offset).collect();
         assert_eq!(offs, [0, 12, 20, 28]);
         assert_eq!(StageVertex::LAYOUT.attributes[3].format, wgpu::VertexFormat::Unorm8x4);
-        assert_eq!(DRAW_UNIFORMS_SIZE, 144);
+        assert_eq!(DRAW_UNIFORMS_SIZE, 208);
         assert_eq!(draw_uniforms_stride(&wgpu::Limits::default()), 256);
         // a lit vertex fills exactly two stage vertex slots
         assert_eq!(std::mem::size_of::<LitVertex>(), 2 * std::mem::size_of::<StageVertex>());
@@ -1436,7 +1786,7 @@ mod tests {
 
         let mut prepared = Vec::new();
         for (i, d) in draws.iter().enumerate() {
-            let u = DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: d.clip_plane.unwrap_or([0.0; 4]) };
+            let u = DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: d.clip_plane.unwrap_or([0.0; 4]), emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES };
             g.queue.write_buffer(&ubuf, i as u64 * stride, bytemuck::bytes_of(&u));
             let verts = quad(d.z, d.color, d.ccw);
             let vbuf = dev.create_buffer(&wgpu::BufferDescriptor {
@@ -1541,6 +1891,58 @@ mod tests {
 
     const B: f32 = 128.0 / 255.0;
     const Q: f32 = 64.0 / 255.0;
+
+    /// Keys of every kind, for the saved list's tests.
+    fn sample_keys() -> Vec<PipelineKey> {
+        let t = TargetFormats { color: wgpu::TextureFormat::Rgba16Float, sample_count: 4, depth: Some(wgpu::TextureFormat::Depth24PlusStencil8) };
+        let flat = TargetFormats { color: wgpu::TextureFormat::Rgba8Unorm, sample_count: 1, depth: None };
+        let k = PipelineKey::new(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL, CullType::BackSided, true, true, TexEnv::Modulate, true, t);
+        let lit = LitKey { pass: LitPass::ModelSpecular, normal_map: true, specular: true, deluxe: false, specular_scale: 1250, dlight_shadow: true, env: true };
+        vec![
+            k,
+            k.with_stencil(StencilMode::ShadowDecr),
+            k.with_lit(lit),
+            PipelineKey::new(GLS_DEPTHTEST_DISABLE, CullType::TwoSided, false, false, TexEnv::Replace, false, flat),
+        ]
+    }
+
+    #[test]
+    fn saved_keys_read_back_as_they_were() {
+        for k in sample_keys() {
+            let line = k.encode().expect("known formats");
+            assert_eq!(PipelineKey::decode(&line), Some(k), "{line}");
+        }
+        // damaged lines are skipped, not trusted
+        let good = sample_keys()[0].encode().unwrap();
+        for bad in ["", "1 2 3", &format!("{good} 7"), &good.replacen('1', "x", 1), &good.replace(" 4 5", " 4 99"), &good.replace(" 4 5", " 3 5")] {
+            assert_eq!(PipelineKey::decode(bad), None, "{bad:?}");
+        }
+        // blend bits outside the pipeline's or invalid ones
+        let mut k = sample_keys()[0];
+        k.state_bits = 0x0000_000f;
+        assert_eq!(k.encode().and_then(|l| PipelineKey::decode(&l)), None);
+    }
+
+    #[test]
+    fn gpu_prewarm_builds_a_saved_list() {
+        let Some(g) = gpu() else { return };
+        let mut a = PipelineCache::new(&g.device, PolygonOffset::default());
+        for k in sample_keys() {
+            a.get(&g.device, k);
+        }
+        assert!(a.unsaved_since().is_some());
+        let list = a.listing();
+        a.mark_saved();
+        assert!(a.unsaved_since().is_none());
+        let mut b = PipelineCache::new(&g.device, PolygonOffset::default());
+        // a line of another device or a damaged one costs nothing
+        let n = b.prewarm(&g.device, &format!("{list}garbage\n"));
+        assert_eq!(n, sample_keys().len());
+        assert_eq!(b.listing(), list);
+        // built already: none again, and nothing new to save
+        assert_eq!(b.prewarm(&g.device, &list), 0);
+        assert!(b.unsaved_since().is_none());
+    }
 
     #[test]
     fn gpu_draws() {

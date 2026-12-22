@@ -217,8 +217,9 @@ impl ClientCvars {
         cv.get("name", "UnnamedPlayer", USERINFO | ARCHIVE);
         cv.get("rate", "3000", USERINFO | ARCHIVE);
         cv.get("snaps", "20", USERINFO | ARCHIVE);
-        cv.get("model", "sarge", USERINFO | ARCHIVE);
-        cv.get("headmodel", "sarge", USERINFO | ARCHIVE);
+        let model = q3_common::product::get().default_model;
+        cv.get("model", model, USERINFO | ARCHIVE);
+        cv.get("headmodel", model, USERINFO | ARCHIVE);
         cv.get("team_model", "james", USERINFO | ARCHIVE);
         cv.get("team_headmodel", "*james", USERINFO | ARCHIVE);
         cv.get("g_redTeam", "Stroggs", SERVERINFO | ARCHIVE);
@@ -1022,7 +1023,8 @@ impl ClCtx<'_> {
         self.com.cvars.set("ui_singlePlayerActive", "0");
         let state = self.cl.cls.state;
         if state != ConnState::Disconnected && state != ConnState::Cinematic {
-            return Err(ComError::new(ErrorKind::Disconnect, "Disconnected from server"));
+            // the reason only shows with `developer 1` (handle_error)
+            return Err(ComError::new(ErrorKind::Disconnect, "Disconnected from server: disconnect command"));
         }
         Ok(())
     }
@@ -1375,7 +1377,9 @@ impl ClCtx<'_> {
     // ------------------------------------------------------------------
     // demo playback
 
-    /// `CL_DemoCompleted`.
+    /// `CL_DemoCompleted`, with ioq3's frame time stats (min, average,
+    /// max and standard deviation of the frames' durations) and ours:
+    /// the hitches, frames over twice the median, and the worst frames.
     fn demo_completed(&mut self) -> Q3Result<()> {
         if self.cl.cvars.timedemo.integer() != 0 {
             let time = self.com.milliseconds() - self.cl.clc.time_demo_start;
@@ -1387,6 +1391,9 @@ impl ClCtx<'_> {
                     f64::from(time) / 1000.0,
                     f64::from(frames) * 1000.0 / f64::from(time)
                 );
+                if let Some(s) = TimeDemoStats::new(&self.cl.clc.time_demo_durations) {
+                    com_printf!("{}\n", s);
+                }
             }
         }
         self.disconnect(true)?;
@@ -2706,5 +2713,76 @@ mod tests {
         // the disconnect may still use the last slot
         cl.add_reliable_command_ex("disconnect", true).unwrap();
         assert_eq!(cl.clc.reliable_commands[(cl.clc.reliable_sequence & 63) as usize], "disconnect");
+    }
+}
+
+/// The frame time stats of a timedemo (ioq3's `CL_DemoCompleted`, and the
+/// hitches: frames over twice the median).
+#[derive(Debug, PartialEq)]
+pub struct TimeDemoStats {
+    pub min: u16,
+    pub avg: f64,
+    pub max: u16,
+    pub std_dev: f64,
+    pub median: u16,
+    /// Frames over twice the median (at least 1 ms over it).
+    pub hitches: usize,
+    /// The slowest frames: (frame number, milliseconds), worst first.
+    pub worst: Vec<(usize, u16)>,
+}
+
+impl TimeDemoStats {
+    /// The stats of `durations` (milliseconds per frame); none if empty.
+    pub fn new(durations: &[u16]) -> Option<TimeDemoStats> {
+        if durations.is_empty() {
+            return None;
+        }
+        let n = durations.len() as f64;
+        let avg = durations.iter().map(|&d| f64::from(d)).sum::<f64>() / n;
+        let var = durations.iter().map(|&d| (f64::from(d) - avg).powi(2)).sum::<f64>() / n;
+        let mut sorted = durations.to_vec();
+        sorted.sort_unstable();
+        let median = sorted[sorted.len() / 2];
+        let limit = (median * 2).max(median + 1);
+        let mut worst: Vec<(usize, u16)> = durations.iter().copied().enumerate().collect();
+        worst.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        worst.truncate(5);
+        Some(TimeDemoStats {
+            min: sorted[0],
+            avg,
+            max: sorted[sorted.len() - 1],
+            std_dev: var.sqrt(),
+            median,
+            hitches: durations.iter().filter(|&&d| d > limit).count(),
+            worst,
+        })
+    }
+}
+
+impl std::fmt::Display for TimeDemoStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "frame ms: min {} avg {:.1} max {} std dev {:.1} median {}; {} hitches (over twice the median); worst:",
+            self.min, self.avg, self.max, self.std_dev, self.median, self.hitches
+        )?;
+        for (frame, ms) in &self.worst {
+            write!(f, " {ms} at {frame}")?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod time_demo_tests {
+    use super::TimeDemoStats;
+
+    #[test]
+    fn stats_find_the_hitches() {
+        assert_eq!(TimeDemoStats::new(&[]), None);
+        let s = TimeDemoStats::new(&[6, 6, 7, 6, 40, 6, 13, 6]).unwrap();
+        assert_eq!((s.min, s.max, s.median, s.hitches), (6, 40, 6, 2));
+        assert_eq!(s.worst[..2], [(4, 40), (6, 13)]);
+        assert!((s.avg - 11.25).abs() < 1e-9);
     }
 }

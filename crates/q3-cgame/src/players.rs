@@ -442,7 +442,8 @@ impl Cg {
             imp.r_add_light_to_scene(origin, (200 + (self.rand() & 31)) as f32, 0.2, 0.2, 1.);
         }
         let m = &self.cgs.media;
-        if s.powerups & (1 << q3_bg::PW_FLIGHT) != 0 {
+        // our fix: no loop for a missing sound (see `entity_effects`)
+        if s.powerups & (1 << q3_bg::PW_FLIGHT) != 0 && m.flight_sound != 0 {
             imp.s_add_looping_sound(s.number, origin, Vec3::ZERO, m.flight_sound)?;
         }
         for (power, model, skin, color) in [
@@ -637,7 +638,7 @@ impl Cg {
                 let chosen = if self.cv.cg_force_model.integer == 0 {
                     spec
                 } else if team_game {
-                    DEFAULT_TEAM_MODEL
+                    default_team_model()
                 } else {
                     forced = imp.cvar_variable_string(var);
                     &forced
@@ -746,7 +747,7 @@ impl Cg {
             }
             let (fallback, skin, team) = if team_game {
                 (
-                    DEFAULT_TEAM_MODEL,
+                    default_team_model(),
                     skin.as_str(),
                     if ci.team == q3_bg::TEAM_BLUE {
                         "Pagans"
@@ -755,7 +756,7 @@ impl Cg {
                     },
                 )
             } else {
-                (DEFAULT_MODEL, "default", "")
+                (default_model(), "default", "")
             };
             if !register_client_modelname(imp, ci, fallback, skin, fallback, skin, team, team_game)? {
                 return Err(imp.error(&format!("DEFAULT_MODEL ({fallback}/{skin}) failed to register")));
@@ -768,7 +769,7 @@ impl Cg {
                 handle = imp.s_register_sound(&format!("sound/player/{model}/{file}"), false)?;
             }
             if handle == 0 {
-                let fallback = if team_game { DEFAULT_TEAM_MODEL } else { DEFAULT_MODEL };
+                let fallback = if team_game { default_team_model() } else { default_model() };
                 handle = imp.s_register_sound(&format!("sound/player/{fallback}/{file}"), false)?;
             }
             ci.sounds[i] = handle;

@@ -62,11 +62,13 @@ use crate::device::{Acquire, Gpu};
 use crate::flares::{FlarePoint, FlareTest, flare_test_depth};
 use crate::frame::{Frame, IDENTITY, Op, TexBinding, Viewport};
 use crate::pipelines::{
-    DRAW_UNIFORMS_SIZE, DrawUniforms, PipelineCache, PipelineKey, PolygonOffset, SamplerCache, SamplerKey, StageVertex, TargetFormats, TexEnv,
+    DRAW_UNIFORMS_SIZE, DrawUniforms, PipelineCache, to_world_axes, PipelineKey, PolygonOffset, SamplerCache, SamplerKey, ShaderPatch, StageVertex, TargetFormats, TexEnv,
     TextureMode, draw_uniforms_stride, gl_projection_to_wgpu, portal_plane_to_eye,
 };
+use crate::motion::MotionPass;
+use crate::view_stage::{ViewFog, ViewFrame, ViewLight, ViewStage};
 use crate::post::volumetric::SunShafts;
-use crate::post::{CameraSettings, PostChain, PostSettings, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, ViewInputs, VolumetricSettings, taa};
+use crate::post::{CameraSettings, PostChain, PostSettings, PresentStageFactory, SCENE_FORMAT, SsaoSettings, SsrSettings, TaaView, ViewInputs, VolumetricSettings, taa};
 use crate::volumetric::SunMap;
 use crate::reflect::{MaskDraw, ReflectMask};
 use crate::shadowmap::ShadowTarget;
@@ -197,7 +199,7 @@ pub struct WgpuBackend {
     depth_clear: bool,
     /// A world view drawn and not post-processed yet (`pending_post` of
     /// the GL back end: done before the next command that isn't a view).
-    pending_post: Option<([i32; 4], [f32; 16], [f32; 16], bool)>,
+    pending_post: Option<([i32; 4], [f32; 16], [f32; 16], bool, Option<u32>)>,
     /// `r_taa` (our extension): the frames swapped, the jitter's clock.
     taa_frame: u64,
     /// The frame's main world view has been drawn (only it is jittered).
@@ -214,7 +216,39 @@ pub struct WgpuBackend {
     /// `r_hdr`: the display's headroom, polled about once a second
     /// ([`Gpu::headroom`]), and when.
     headroom: (f32, Option<Instant>),
+    /// Replaces the present pass of both post chains (our extension point
+    /// for `q3-renderer-next`; `None` in the wgpu renderer).
+    present_stage: Option<Rc<dyn PresentStageFactory>>,
+    /// Replaced functions of the lit and shadow shaders, from another back
+    /// end ([`crate::pipelines::ShaderPatch`]).
+    shader_patches: Vec<ShaderPatch>,
+    /// Motion vectors for TAA ([`crate::motion`]), turned on by another
+    /// back end; the pass is made on first use.
+    motion_enabled: bool,
+    motion: Option<MotionPass>,
+    /// Another back end's pass over the main view ([`ViewStage`]).
+    view_stage: Option<Box<dyn ViewStage>>,
+    /// Device features another back end would use if the adapter has
+    /// them (`EXPERIMENTAL_RAY_QUERY` for next's `r_gi`).
+    optional_features: wgpu::Features,
+    /// The side of the reflection probes' faces another back end asks the
+    /// front end for (0: none), the probes of the map as the front end
+    /// placed them, and their cube maps ([`crate::probes`]).
+    probe_face_size: u32,
+    /// Where the list of built pipelines is kept between runs
+    /// ([`PIPELINE_LIST`]), once `init` knows the home path.
+    pipeline_list: Option<std::path::PathBuf>,
+    probe_set: Option<Rc<q3_renderer::probes::ProbeSet>>,
+    probes: Option<crate::probes::ProbeMaps>,
+    /// The static pass reflects the probes (another back end's choice).
+    env_reflect: bool,
 }
+
+/// The list of the pipelines built in earlier runs, below
+/// `fs_homepath/<gamedir>` (our extension, [`PipelineCache::prewarm`]).
+pub const PIPELINE_LIST: &str = "pipelines.cache";
+/// How long no new pipeline must come before the list is written.
+const PIPELINE_LIST_QUIET: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl WgpuBackend {
     /// A back end for `window`, which [`Backend::init`] opens, recording
@@ -240,6 +274,111 @@ impl WgpuBackend {
             screenshots: Vec::new(),
             surface_retry: None,
             headroom: (1.0, None),
+            present_stage: None,
+            shader_patches: Vec::new(),
+            motion_enabled: false,
+            motion: None,
+            view_stage: None,
+            optional_features: wgpu::Features::empty(),
+            probe_face_size: 0,
+            pipeline_list: None,
+            probe_set: None,
+            probes: None,
+            env_reflect: false,
+        }
+    }
+
+    /// Has the front end render reflection probes with faces of `size`
+    /// pixels (0: none, the default), used by the screen-space reflections
+    /// for what their rays miss ([`crate::probes`]). Takes effect at the
+    /// next map's first view.
+    pub fn set_probe_face_size(&mut self, size: u32) {
+        self.probe_face_size = size;
+    }
+
+    /// Has the static pass reflect the reflection probes (`LitKey::env`);
+    /// off by default.
+    pub fn set_env_reflections(&mut self, on: bool) {
+        self.env_reflect = on;
+    }
+
+    /// Makes the shaders whose material maps are mostly metal reflect in
+    /// `r_ssr` ([`crate::reflect::MATERIAL_REFLECT`]); off by default.
+    pub fn set_metal_reflectors(&mut self, on: bool) {
+        self.frame.borrow_mut().metal_reflect = on;
+    }
+
+    /// Makes the self-lit stages of the shaders with
+    /// `q3map_surfacelight` brighter than white by `gain`
+    /// ([`crate::stage::emissive_scale`]); 0, the default, for none.
+    pub fn set_emissive(&mut self, gain: f32) {
+        self.frame.borrow_mut().emissive = gain;
+    }
+
+    /// Draws the present step of every frame (and of screenshots) with
+    /// stages made by `factory` in place of the built-in pass, from now and
+    /// after each restart of the device. The wgpu renderer never calls
+    /// this; `q3-renderer-next` does.
+    pub fn set_present_stage(&mut self, factory: Rc<dyn PresentStageFactory>) {
+        self.present_stage = Some(factory);
+        self.install_present_stage();
+    }
+
+    /// Replaces functions of the lit and sun shadow shaders (a BRDF,
+    /// shadow filters; [`ShaderPatch`]). Takes effect when the pipelines
+    /// are next made (`R_Init`, `vid_restart`): call it before `init`.
+    pub fn set_shader_patches(&mut self, patches: Vec<ShaderPatch>) {
+        self.shader_patches = patches;
+    }
+
+    /// Writes the list of built pipelines ([`PIPELINE_LIST`]) if it lacks
+    /// some (our extension; [`PipelineCache::prewarm`] reads it at the next
+    /// `init`).
+    fn save_pipeline_list(&mut self) {
+        let (Some(p), Some(path)) = (self.pipelines.as_mut(), self.pipeline_list.as_ref()) else { return };
+        if p.unsaved_since().is_none() {
+            return;
+        }
+        p.mark_saved();
+        let ok = path.parent().is_none_or(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(path, p.listing()).is_ok();
+        if !ok {
+            com_printf!("Failed to write {}\n", PIPELINE_LIST);
+        }
+    }
+
+    /// Turns the motion vectors of moving models for `r_taa` on or off
+    /// ([`crate::motion`]); off by default.
+    pub fn set_motion_vectors(&mut self, on: bool) {
+        self.motion_enabled = on;
+        if !on {
+            self.motion = None;
+        }
+    }
+
+    /// Asks for `features` on the device where the adapter has them; call
+    /// before [`Backend::init`]. A [`ViewStage`] sees what it got in
+    /// `device.features()`.
+    pub fn request_features(&mut self, features: wgpu::Features) {
+        self.optional_features = features;
+    }
+
+    /// Installs (or with `None` removes) a pass over the main world view,
+    /// drawn after the view and before the post-processing.
+    pub fn set_view_stage(&mut self, stage: Option<Box<dyn ViewStage>>) {
+        self.view_stage = stage;
+    }
+
+    /// Puts the factory's stages into the post chains, if both exist.
+    /// Also applies the shader patches to the post chains' passes.
+    fn install_present_stage(&mut self) {
+        let (Some(gpu), Some(gfx)) = (&self.gpu, &mut self.gfx) else { return };
+        for chain in [&mut gfx.post_surface, &mut gfx.post_readback] {
+            if !self.shader_patches.is_empty() {
+                chain.set_patches(&gpu.device, &self.shader_patches);
+            }
+            if let Some(factory) = &self.present_stage {
+                chain.set_present_stage(Some(factory.create(&gpu.device, chain.output_format())));
+            }
         }
     }
 
@@ -312,6 +451,7 @@ impl WgpuBackend {
         });
         self.frame_start = true;
         self.depth_clear = true;
+        self.install_present_stage();
     }
 
     /// The settings read at each run of the queue: `r_textureMode`,
@@ -329,6 +469,7 @@ impl WgpuBackend {
         self.post = post_cvars(cv);
         f.ssr = self.post.ssr.is_some();
         f.volumetric = self.post.volumetric.is_some();
+        f.env = self.env_reflect && self.probes.as_ref().is_some_and(|m| m.ready() && self.probe_set.as_ref().is_some_and(|s| Rc::ptr_eq(s, &m.set)));
         drop(f);
     }
 
@@ -344,7 +485,7 @@ impl WgpuBackend {
         {
             let mut f = self.frame.borrow_mut();
             f.set_viewport(Viewport { x: 0, y: 0, width: w, height: h, min_depth: 0.0, max_depth: 1.0 });
-            f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: gl_projection_to_wgpu(&ortho_2d(w as f32, h as f32)), clip_plane: [0.0; 4] });
+            f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: gl_projection_to_wgpu(&ortho_2d(w as f32, h as f32)), clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES });
             f.clip_plane = false;
         }
         // set time for 2D shaders
@@ -428,7 +569,7 @@ impl WgpuBackend {
     fn clear_color(&mut self, tr: &TrRenderer, rect: [i32; 4], color: [u8; 4]) {
         let mut f = self.frame.borrow_mut();
         let (u, v, clip) = (f.uniforms_value(), f.viewport_value(), f.clip_plane);
-        f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4] });
+        f.set_uniforms(DrawUniforms { modelview: IDENTITY, projection: IDENTITY, clip_plane: [0.0; 4], emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES });
         f.set_viewport(Viewport { x: rect[0], y: rect[1], width: rect[2], height: rect[3], min_depth: 0.0, max_depth: 1.0 });
         f.clip_plane = false;
         let quad = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
@@ -471,7 +612,7 @@ impl WgpuBackend {
             f.set_viewport(Viewport { x: rect[0], y: rect[1], width: rect[2], height: rect[3], min_depth: 0.0, max_depth: 1.0 });
             // clip to the plane of the portal
             let clip_plane = if vp.is_portal { portal_plane_to_eye(portal_clip_plane(&vp)) } else { [0.0; 4] };
-            f.set_uniforms(DrawUniforms { modelview: vp.world.model_matrix, projection: self.view_projection(&vp, false), clip_plane });
+            f.set_uniforms(DrawUniforms { modelview: vp.world.model_matrix, projection: self.view_projection(&vp, false), clip_plane, emissive: [0.0; 4], to_world: crate::pipelines::WORLD_AXES });
             f.clip_plane = vp.is_portal;
             // our extension: the view's sun shadow map (r_sunShadows)
             crate::shadowmap::begin_view(tr, &mut f);
@@ -606,6 +747,8 @@ impl WgpuBackend {
 
                 let mut f = self.frame.borrow_mut();
                 f.set_modelview(tr.back_end.ori.model_matrix);
+                let ori = tr.back_end.ori;
+                f.set_to_world(to_world_axes(ori.axis.map(|a| a.0), ori.origin.0));
 
                 // change depthrange if needed
                 if old_depth_range != depth_range {
@@ -638,6 +781,8 @@ impl WgpuBackend {
         {
             let mut f = self.frame.borrow_mut();
             f.set_modelview(tr.back_end.view_parms.world.model_matrix);
+            let world = tr.back_end.view_parms.world;
+            f.set_to_world(to_world_axes(world.axis.map(|a| a.0), world.origin.0));
             if depth_range {
                 f.set_depth_range(0.0, 1.0);
                 let u = DrawUniforms { projection: self.view_projection(&tr.back_end.view_parms, false), ..f.uniforms_value() };
@@ -702,6 +847,12 @@ impl WgpuBackend {
 
     /// `RB_DrawSurfs`.
     fn rb_draw_surfs(&mut self, tr: &mut TrRenderer, refdef: &TrRefdef, view_parms: &ViewParms, first: usize, num: usize) -> Q3Result<()> {
+        // our extension: a probe face is copied out before the next view
+        // draws over it, and a view before a probe face is finished first
+        // (world views otherwise run on until something else comes)
+        if refdef.probe_layer.is_some() || self.pending_post.as_ref().is_some_and(|p| p.4.is_some()) {
+            self.rb_post_view(tr)?;
+        }
         // finish any 2D drawing if needed
         if tr.tess.num_indexes != 0 {
             tr.rb_end_surface()?;
@@ -715,7 +866,8 @@ impl WgpuBackend {
         // don't)
         let world = refdef.rdflags & (RDF_NOWORLDMODEL | RDF_HYPERSPACE) == 0;
         let v = view_parms;
-        let main = world && !v.is_portal && !self.taa_main_drawn;
+        let probe = refdef.probe_layer;
+        let main = world && !v.is_portal && probe.is_none() && !self.taa_main_drawn;
         if main {
             self.taa_main_drawn = true;
             if self.post.taa {
@@ -724,12 +876,21 @@ impl WgpuBackend {
             }
             let projection = gl_projection_to_wgpu(&v.projection_matrix);
             self.taa_view = Some((TaaView::new(&projection, &v.world.model_matrix, v.ori.origin.0, self.taa_frame), refdef.time));
+            let mut f = self.frame.borrow_mut();
+            f.motion.recording = self.motion_enabled && self.post.taa;
+            f.motion.jitter = self.view_jitter.unwrap_or([0.0; 2]);
         }
         let r = self.rb_render_draw_surf_list(tr, first, num);
+        if main {
+            if tr.tess.num_indexes != 0 {
+                tr.rb_end_surface()?;
+            }
+            self.frame.borrow_mut().motion.recording = false;
+        }
         self.view_jitter = None;
         r?;
         if world {
-            self.pending_post = Some(([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height], v.projection_matrix, v.world.model_matrix, main));
+            self.pending_post = Some(([v.viewport_x, v.viewport_y, v.viewport_width, v.viewport_height], v.projection_matrix, v.world.model_matrix, main, probe));
         }
         Ok(())
     }
@@ -738,11 +899,30 @@ impl WgpuBackend {
     /// before anything else lands on them (`rb_post_view` of the GL back
     /// end): records [`Op::EndWorldView`].
     fn rb_post_view(&mut self, tr: &mut TrRenderer) -> Q3Result<()> {
-        let Some((viewport, projection, view, taa)) = self.pending_post.take() else { return Ok(()) };
+        let Some((viewport, projection, view, taa, probe)) = self.pending_post.take() else { return Ok(()) };
         if tr.tess.num_indexes != 0 {
             tr.rb_end_surface()?;
         }
+        // the map's probes, as placed by the front end
+        let set = &tr.tr.probes.set;
+        if set.as_ref().map(Rc::as_ptr) != self.probe_set.as_ref().map(Rc::as_ptr) {
+            self.probe_set = set.clone();
+        }
         let mut f = self.frame.borrow_mut();
+        if let Some(layer) = probe {
+            f.reflect_start = f.reflect.len() as u32;
+            f.ops.push(Op::CaptureProbe { viewport, layer });
+            return Ok(());
+        }
+        if taa && self.view_stage.is_some() {
+            let rd = &tr.back_end.refdef;
+            let all = &tr.back_end_data.dlights;
+            let (start, end) = (rd.first_dlight.min(all.len()), (rd.first_dlight + rd.num_dlights).min(all.len()));
+            f.main_lights = all[start..end].iter().map(|d| ViewLight { origin: d.origin.0, radius: d.radius, color: d.color.0, additive: d.additive }).collect();
+            f.main_fogs = tr.tr.world.as_ref().map_or_else(Vec::new, |w| {
+                w.fogs.iter().skip(1).filter(|g| g.parms.depth_for_opaque > 0.0).map(|g| ViewFog { mins: g.bounds[0].0, maxs: g.bounds[1].0, color: g.parms.color.0, depth_for_opaque: g.parms.depth_for_opaque }).collect()
+            });
+        }
         let reflect = (f.reflect_start, f.reflect.len() as u32 - f.reflect_start);
         f.reflect_start = f.reflect.len() as u32;
         f.ops.push(Op::EndWorldView { viewport, projection, view, taa, reflect });
@@ -761,6 +941,11 @@ impl WgpuBackend {
     /// `RB_SwapBuffers`: finishes the frame and presents it
     /// (`GLimp_EndFrame`).
     fn rb_swap_buffers(&mut self, tr: &mut TrRenderer, com: &mut Common) -> Q3Result<()> {
+        // our extension: the pipeline list, once no new pipeline came for a
+        // while (a write per room, not per pipeline)
+        if self.pipelines.as_ref().and_then(PipelineCache::unsaved_since).is_some_and(|t| t.elapsed() >= PIPELINE_LIST_QUIET) {
+            self.save_pipeline_list();
+        }
         // finish any 2D drawing if needed
         if tr.tess.num_indexes != 0 {
             tr.rb_end_surface()?;
@@ -827,6 +1012,14 @@ impl WgpuBackend {
             gpu.queue.write_buffer(&gfx.uniforms.buffer, 0, &ubytes);
         }
 
+        // the probes for the static pass's reflections (their mip levels
+        // made on first use, before the passes reading them)
+        let env_group = if frame.ops.iter().any(|op| matches!(op, Op::Draw(d) if d.key.lit.env)) {
+            self.probes.as_mut().and_then(|m| m.env_group(device, encoder, pipelines.env_bind_group_layout())).cloned()
+        } else {
+            None
+        };
+
         // pipelines and texture bind groups of the draws
         let mut resolved = Vec::with_capacity(frame.ops.len());
         for op in &frame.ops {
@@ -855,6 +1048,8 @@ impl WgpuBackend {
         // what group 2 of the current pass holds: 1 the sun's maps, 2 the
         // dlights'
         let mut group2 = 0u8;
+        // group 3 of the current pass holds the probes (LitKey::env)
+        let mut group3 = false;
         for (op, res) in frame.ops.iter().zip(&resolved) {
             match op {
                 Op::ShadowMap(i) => {
@@ -902,6 +1097,16 @@ impl WgpuBackend {
                     pass = None;
                     self.depth_clear = true;
                 }
+                Op::CaptureProbe { viewport, layer } => {
+                    pass = None;
+                    let Some(set) = &self.probe_set else { continue };
+                    if self.probes.as_ref().is_none_or(|m| !Rc::ptr_eq(&m.set, set)) {
+                        self.probes = Some(crate::probes::ProbeMaps::new(device, &gpu.queue, set.clone()));
+                    }
+                    if let (Some(m), Some(rect)) = (&mut self.probes, wgpu_rect(viewport[0], viewport[1], viewport[2], viewport[3], tw, th)) {
+                        m.capture(encoder, &gfx.scene.color, rect, *layer as usize);
+                    }
+                }
                 Op::EndWorldView { viewport, projection, view, taa, reflect } => {
                     pass = None;
                     let main_view = if *taa { self.taa_view.take() } else { None };
@@ -935,11 +1140,24 @@ impl WgpuBackend {
                             let rm = gfx.reflect_mask.get_or_insert_with(|| ReflectMask::new(device, pipelines));
                             rm.encode(device, encoder, mask, &s.depth_sample_view, &draws, &gfx.uniform_group, gfx.uniform_stride, &gfx.vertices.buffer, &gfx.indices.buffer);
                         }
+                        if *taa
+                            && let Some(stage) = &mut self.view_stage
+                        {
+                            let f = ViewFrame { scene: &s.color_view, depth: &s.depth_sample_view, viewport: vp, projection, view: *view, lights: &frame.main_lights, fogs: &frame.main_fogs };
+                            stage.apply(device, encoder, &f);
+                        }
                         let sun = gfx.sun_map.as_ref().filter(|_| settings.volumetric.is_some()).map(|m| sun_shafts(m, view));
-                        let inputs = ViewInputs { reflections: ssr, sun };
+                        let probes = self.probes.as_ref().filter(|m| m.ready() && self.probe_set.as_ref().is_some_and(|s| Rc::ptr_eq(s, &m.set)));
+                        let inputs = ViewInputs { reflections: ssr, sun, probes, view: *view };
                         gfx.post_surface.apply_view(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, &inputs, &settings);
                         if let Some((v, _)) = &taa_view {
-                            gfx.post_surface.apply_taa(device, encoder, &s.color_view, &s.depth_sample_view, vp, v);
+                            let motion = if self.motion_enabled {
+                                let m = self.motion.get_or_insert_with(|| MotionPass::new(device));
+                                m.draw(device, encoder, &frame.motion, v, vp, (tw, th), &gfx.vertices.buffer, &gfx.indices.buffer)
+                            } else {
+                                None
+                            };
+                            gfx.post_surface.apply_taa(device, encoder, &s.color_view, &s.depth_sample_view, vp, v, motion);
                         }
                         if let Some((v, time)) = &camera_view {
                             gfx.post_surface.apply_camera(device, encoder, &s.color_view, &s.depth_sample_view, vp, &projection, (v, *time), &settings);
@@ -982,6 +1200,7 @@ impl WgpuBackend {
                             p.set_vertex_buffer(0, gfx.vertices.buffer.slice(..));
                             p.set_index_buffer(gfx.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
                             group2 = 0;
+                            group3 = false;
                             cur_pipeline = None;
                             cur_viewport = None;
                             cur_uniform = None;
@@ -1018,6 +1237,14 @@ impl WgpuBackend {
                         if group2 != 2 {
                             group2 = 2;
                             p.set_bind_group(2, shadow.group(), &[ShadowTarget::offset(v)]);
+                        }
+                    } else if d.key.lit.env {
+                        // the static pass with reflections: the probes in
+                        // group 3 (none since the map changed: not drawn)
+                        let Some(env) = &env_group else { continue };
+                        if !group3 {
+                            group3 = true;
+                            p.set_bind_group(3, env, &[]);
                         }
                     }
                     if cur_pipeline != Some(d.key) {
@@ -1305,7 +1532,7 @@ impl Backend for WgpuBackend {
 
         let interval = tr.cvars.r_swap_interval.integer();
         tr.cvars.r_swap_interval.set_modified(false);
-        let gpu = match Gpu::new(handle, ctx.width.max(1) as u32, ctx.height.max(1) as u32, interval, tr.cvars.r_hdr.integer() != 0) {
+        let gpu = match Gpu::new(handle, ctx.width.max(1) as u32, ctx.height.max(1) as u32, interval, tr.cvars.r_hdr.integer() != 0, self.optional_features) {
             Ok(gpu) => gpu,
             Err(e) => fatal_error!("GLimp_Init() - wgpu: {}", e),
         };
@@ -1330,10 +1557,42 @@ impl Backend for WgpuBackend {
         // our extension: the modern lighting's cvars (latched ones apply here)
         crate::lighting::register(&mut com.cvars);
         let offset = PolygonOffset { factor: tr.cvars.r_offset_factor.value(), units: tr.cvars.r_offset_units.value() };
-        self.pipelines = Some(PipelineCache::new(&gpu.device, offset));
+        let mut pipelines = PipelineCache::with_patches(&gpu.device, offset, &self.shader_patches);
+        // our extension: build the pipelines of earlier runs now, behind
+        // the loading screen, not at their first sight in the game
+        let list = com.fs.home_os_path(PIPELINE_LIST);
+        if let Ok(text) = std::fs::read_to_string(&list) {
+            let t = std::time::Instant::now();
+            let n = pipelines.prewarm(&gpu.device, &text);
+            com_printf!("...prewarmed {} pipelines in {} ms\n", n, t.elapsed().as_millis());
+        }
+        self.pipeline_list = Some(list);
+        self.pipelines = Some(pipelines);
         self.gpu = Some(gpu);
         self.create_gfx(tr);
+        // our extension: every shader variant of these settings, so that
+        // none compiles at its first sight in the game (the portal of a
+        // teleporter), even on a first run with no list
+        let targets = self.frame.borrow().targets;
+        if let (Some(gpu), Some(pipelines)) = (&self.gpu, &mut self.pipelines) {
+            let t = std::time::Instant::now();
+            let before = pipelines.len();
+            for key in crate::stage::shader_variant_keys(&crate::lighting::settings(), self.env_reflect, targets) {
+                pipelines.get(&gpu.device, key);
+            }
+            let n = pipelines.len() - before;
+            com_printf!("...built {} shader variants in {} ms\n", n, t.elapsed().as_millis());
+        }
         Ok(())
+    }
+
+    /// Material maps are drawn through the normal maps, so only under
+    /// `r_normalMapping`.
+    fn probe_face_size(&self) -> u32 {
+        self.probe_face_size
+    }
+    fn wants_material_maps(&self) -> bool {
+        crate::lighting::settings().normal_mapping
     }
 
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan) {
@@ -1432,10 +1691,13 @@ impl Backend for WgpuBackend {
     /// `RE_Shutdown`: the textures go (`R_DeleteTextures`); with
     /// `destroy_window` the device and the window too (`GLimp_Shutdown`).
     fn shutdown(&mut self, destroy_window: bool) {
+        self.save_pipeline_list();
         self.textures.clear();
         self.frame.borrow_mut().clear();
         self.pending_post = None;
         self.taa_view = None;
+        self.probes = None;
+        self.probe_set = None;
         self.screenshots.clear();
         if let Some(gfx) = &mut self.gfx {
             gfx.texture_groups.clear();
@@ -1444,6 +1706,10 @@ impl Backend for WgpuBackend {
         }
         if destroy_window {
             self.gfx = None;
+            // made on the device at the first moving model; a vid_restart
+            // makes a new device, and the old one's layout panicked in
+            // `MotionPass::draw` (wgpu's "non-existent resource")
+            self.motion = None;
             self.pipelines = None;
             self.samplers.clear();
             self.gpu = None;

@@ -82,7 +82,8 @@ mod tests;
 
 pub use bloom::{LEVELS, gaussian_taps, level_sizes};
 pub use present::{TONEMAP_KNEE, present_curve};
-pub use ssao::{DepthReconstruction, SAMPLES, gl_to_wgpu_projection, kernel};
+pub use ssao::{DepthReconstruction, SAMPLES, SSAO_AO_STUB, SSAO_WGSL, gl_to_wgpu_projection, kernel};
+pub use ssr::{SSR_DIR_STUB, SSR_WGSL};
 pub use taa::TaaView;
 
 use wgpu::util::DeviceExt;
@@ -167,6 +168,11 @@ pub struct ViewInputs<'a> {
     /// The map's sun, for the volumetric light (none: the map has no
     /// sun, or no sun map is made).
     pub sun: Option<volumetric::SunShafts<'a>>,
+    /// The map's reflection probes, once captured: the reflections take
+    /// what their rays miss from them ([`crate::probes`]).
+    pub probes: Option<&'a crate::probes::ProbeMaps>,
+    /// The view's world modelview (GL, column-major).
+    pub view: [f32; 16],
 }
 
 /// The post effects of a frame (the cvars).
@@ -233,8 +239,45 @@ impl Default for PostSettings {
     }
 }
 
+/// Where a [`PresentStage`] writes: an intermediate of the present chain
+/// (FXAA or sharpening follow) or the output.
+pub struct PresentTarget<'a> {
+    pub view: &'a wgpu::TextureView,
+    /// The view's format: [`intermediate_format`] of the output, or the
+    /// output format itself.
+    pub format: wgpu::TextureFormat,
+    /// The format is sRGB: hand it decoded values (as `finish` in
+    /// common.wgsl does), so it stores the display value.
+    pub srgb_out: bool,
+}
+
+/// A replacement for the present pass (scene to display values), our
+/// extension point for `q3-renderer-next` (DECISIONS.md, D2). Without one
+/// the chain uses its own pass, unchanged.
+pub trait PresentStage {
+    /// Draws `scene` (sampled through `sampler`, bilinear and clamped)
+    /// into `target`, covering it.
+    fn apply(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        sampler: &wgpu::Sampler,
+        scene: &wgpu::TextureView,
+        target: PresentTarget<'_>,
+        s: &PostSettings,
+    );
+}
+
+/// Makes a [`PresentStage`] for a chain whose output has `output_format`
+/// (the surface's, or the readback copy's for screenshots).
+pub trait PresentStageFactory {
+    fn create(&self, device: &wgpu::Device, output_format: wgpu::TextureFormat) -> Box<dyn PresentStage>;
+}
+
 /// The compiled passes and the targets sized for the frame.
 pub struct PostChain {
+    /// Replaces `present` when set ([`PostChain::set_present_stage`]).
+    present_stage: Option<Box<dyn PresentStage>>,
     present: present::PresentPass,
     bloom: bloom::BloomPass,
     ssao: ssao::SsaoPass,
@@ -271,10 +314,11 @@ impl PostChain {
             ..Default::default()
         });
         PostChain {
+            present_stage: None,
             present: present::PresentPass::new(device, output_format),
             bloom: bloom::BloomPass::new(device),
-            ssao: ssao::SsaoPass::new(device),
-            ssr: ssr::SsrPass::new(device),
+            ssao: ssao::SsaoPass::new(device, &[]),
+            ssr: ssr::SsrPass::new(device, &[]),
             volumetric: volumetric::VolumetricPass::new(device),
             taa: taa::TaaPass::new(device),
             camera: camera::CameraPass::new(device),
@@ -285,6 +329,44 @@ impl PostChain {
             inter: None,
             inter_size: (0, 0),
             output_format,
+        }
+    }
+
+    /// Draws the present step with `stage` in place of the built-in pass
+    /// (`None`: the built-in pass again).
+    pub fn set_present_stage(&mut self, stage: Option<Box<dyn PresentStage>>) {
+        self.present_stage = stage;
+    }
+
+    /// The output format the chain was made for.
+    pub fn output_format(&self) -> wgpu::TextureFormat {
+        self.output_format
+    }
+
+    /// The present step into `dest`: the installed [`PresentStage`] or the
+    /// built-in pass.
+    fn apply_present(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::TextureView, dest: Dest, s: &PostSettings) {
+        let Some(stage) = &self.present_stage else {
+            self.present.apply(device, encoder, &self.sampler, scene, dest, s);
+            return;
+        };
+        let target = match dest {
+            Dest::Inter(view) => PresentTarget { view, format: intermediate_format(self.output_format), srgb_out: false },
+            Dest::Output(view) => PresentTarget { view, format: self.output_format, srgb_out: self.output_format.is_srgb() },
+        };
+        stage.apply(device, encoder, &self.sampler, scene, target, s);
+    }
+
+    /// Rebuilds the passes whose shaders `patches` change (the SSAO's
+    /// `fs_ao`, [`SSAO_AO_STUB`]; the reflections' `ssr_dir`,
+    /// [`SSR_DIR_STUB`]) with them applied; an empty list puts the
+    /// built-in ones back.
+    pub fn set_patches(&mut self, device: &wgpu::Device, patches: &[crate::pipelines::ShaderPatch]) {
+        self.ssao = ssao::SsaoPass::new(device, patches);
+        self.ssr = ssr::SsrPass::new(device, patches);
+        if self.size.0 > 0 && self.size.1 > 0 {
+            self.ssao.resize(device, self.size.0, self.size.1);
+            self.ssr.resize(device, self.size.0, self.size.1);
         }
     }
 
@@ -358,7 +440,7 @@ impl PostChain {
             if self.size != (size.width, size.height) {
                 self.resize(device, size.width, size.height);
             }
-            self.ssr.apply(device, encoder, &self.sampler, scene, depth, vp, &proj, &r);
+            self.ssr.apply(device, encoder, &self.sampler, scene, depth, vp, &proj, &r, inputs.probes, &inputs.view);
         }
         if let Some(ao) = s.ssao
             && let Some(proj) = DepthReconstruction::from_projection(projection)
@@ -397,10 +479,11 @@ impl PostChain {
         depth: &wgpu::TextureView,
         viewport: [u32; 4],
         view: &TaaView,
+        motion: Option<&wgpu::TextureView>,
     ) {
         let size = scene.texture().size();
         let Some(vp) = clip_viewport(viewport, (size.width, size.height)) else { return };
-        self.taa.apply(device, encoder, &self.sampler, scene, depth, vp, view);
+        self.taa.apply(device, encoder, &self.sampler, scene, depth, vp, view, motion);
     }
 
     /// The camera's effects ([`camera`]) on the main world view at
@@ -452,13 +535,14 @@ impl PostChain {
     ) {
         let sharpen = s.sharpen > 0.0;
         if !s.fxaa && !sharpen {
-            self.present.apply(device, encoder, &self.sampler, scene, Dest::Output(target), s);
+            self.apply_present(device, encoder, scene, Dest::Output(target), s);
             return;
         }
         let size = target.texture().size();
         self.resize_inter(device, (size.width.max(1), size.height.max(1)));
         let [(_, i0), (_, i1)] = self.inter.as_ref().expect("resized");
-        self.present.apply(device, encoder, &self.sampler, scene, Dest::Inter(i0), s);
+        let i0: &wgpu::TextureView = i0;
+        self.apply_present(device, encoder, scene, Dest::Inter(i0), s);
         match (s.fxaa, sharpen) {
             (true, true) => {
                 self.fxaa.apply(device, encoder, &self.sampler, i0, self.inter_size, Dest::Inter(i1), s.hdr_peak);
@@ -519,7 +603,10 @@ fn clip_viewport([x, y, w, h]: [u32; 4], size: (u32, u32)) -> Option<[u32; 4]> {
     (w > 0 && h > 0).then_some([x, y, w, h])
 }
 
-const COMMON_WGSL: &str = include_str!("../shaders/post/common.wgsl");
+/// The vertex stage and helpers every post pass shares (`VsOut`,
+/// `vs_main`, `luma`, `finish`); public for the passes of
+/// `q3-renderer-next`.
+pub const COMMON_WGSL: &str = include_str!("../shaders/post/common.wgsl");
 
 /// A pass's shader: [`COMMON_WGSL`] (vertex stage and helpers) and `src`.
 fn module(device: &wgpu::Device, label: &str, src: &str) -> wgpu::ShaderModule {

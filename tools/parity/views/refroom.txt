@@ -1,0 +1,6 @@
+# the reference room's camera points (q3-content room::VIEWS): x y z yaw
+48 384 72 0
+512 132 72 90
+300 300 72 225
+760 600 72 315
+900 384 112 180

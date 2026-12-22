@@ -1,0 +1,15 @@
+[package]
+name = "q3-testmaps"
+description = "Our own test maps, generated in code and compiled with q3-map, and golden files: the behaviour lock of the game (no retail data needed)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+q3-map.workspace = true
+
+[dev-dependencies]
+q3-bg.workspace = true
+q3-common.workspace = true
+q3-shared.workspace = true

@@ -393,7 +393,7 @@ fn reflect_floor(g: &Gpu, w: u32, h: u32, mask: bool, s: &PostSettings) -> (Vec<
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: Some(h) },
         m.size(),
     );
-    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, &ViewInputs { reflections: mask, sun: None }, s));
+    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, &ViewInputs { reflections: mask, sun: None, probes: None, view: crate::frame::IDENTITY }, s));
     (g.read_f16(&scene_tex), is_floor)
 }
 
@@ -456,7 +456,7 @@ fn volumetric_light_follows_the_sun_map() {
     let s = PostSettings { volumetric: Some(VolumetricSettings { intensity: 1.0, show: false }), ..Default::default() };
     let mut chain = PostChain::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
     chain.resize(&g.device, w, h);
-    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, &ViewInputs { reflections: false, sun: Some(sun) }, &s));
+    g.run(|e| chain.apply_view(&g.device, e, &scene, &depth, [0, 0, w, h], &proj, &ViewInputs { reflections: false, sun: Some(sun), probes: None, view: crate::frame::IDENTITY }, &s));
     let out = g.read_f16(&scene_tex);
     let at = |x: u32, y: u32| out[(y * w + x) as usize];
     for y in [10, 48, 85] {
@@ -705,7 +705,7 @@ fn bench_passes_at_1600x1200() {
             for _ in 0..n {
                 if view {
                     e.copy_texture_to_texture(pristine.as_image_copy(), scene_tex.as_image_copy(), scene_tex.size());
-                    chain.apply_view(&g.device, &mut e, &scene, &depth, [0, 0, w, h], &proj, &ViewInputs { reflections: true, sun: None }, &s);
+                    chain.apply_view(&g.device, &mut e, &scene, &depth, [0, 0, w, h], &proj, &ViewInputs { reflections: true, sun: None, probes: None, view: crate::frame::IDENTITY }, &s);
                 } else {
                     chain.present(&g.device, &mut e, &scene, &out_view, &s);
                 }
@@ -740,7 +740,7 @@ fn taa_frames(
     for i in 0..frames {
         let (scene_tex, scene) = g.scene(w, h, &rgb(i));
         let (_depth_tex, d) = g.depth(w, h, &depth(i));
-        g.run(|e| chain.apply_taa(&g.device, e, &scene, &d, [0, 0, w, h], &view(i)));
+        g.run(|e| chain.apply_taa(&g.device, e, &scene, &d, [0, 0, w, h], &view(i), None));
         out = g.read_f16(&scene_tex);
     }
     out

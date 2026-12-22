@@ -18,7 +18,7 @@
 //!
 //! | Group | Modules (C files) | ~C lines |
 //! |-------|-------------------|----------|
-//! | A shaders & images | [`tr_shader`], [`tr_image`], [`tr_image_tga`], [`tr_image_jpg`], [`tr_image_bmp`], [`tr_image_pcx`], [`tr_noise`] | 5600 |
+//! | A shaders & images | [`tr_shader`], [`tr_image`], [`tr_image_tga`], [`tr_image_jpg`], [`tr_image_bmp`], [`tr_image_pcx`], [`tr_image_png`], [`tr_noise`] | 5600 |
 //! | B world | [`tr_bsp`], [`tr_world`], [`tr_curve`], [`tr_light`], [`tr_marks`] | 4000 |
 //! | C front end & API | [`tr_main`], [`tr_scene`], [`tr_cmds`], [`tr_init`] (+ the `Renderer` impl), [`cvars`] | 3550 |
 //! | D back end | [`tr_backend`], [`tr_shade`], [`tr_shade_calc`], [`tr_sky`], [`tr_shadows`] (+ [`qgl`] fixes) | 4900 |
@@ -64,6 +64,9 @@
 pub mod backend;
 pub mod cvars;
 pub mod glimp;
+pub mod light_bounce;
+pub mod probes;
+pub mod lightmap_upsample;
 pub mod qfiles;
 pub mod qgl;
 pub mod quality;
@@ -78,6 +81,7 @@ pub mod tr_font;
 pub mod tr_image;
 pub mod tr_image_bmp;
 pub mod tr_image_jpg;
+pub mod tr_image_png;
 pub mod tr_image_pcx;
 pub mod tr_image_prefetch;
 pub mod tr_image_tga;
@@ -88,7 +92,9 @@ pub mod tr_main;
 pub mod tr_marks;
 pub mod tr_mesh;
 pub mod tr_model;
+pub mod tr_model_gltf;
 pub mod tr_model_smooth;
+pub mod tr_props;
 pub mod tr_noise;
 pub mod tr_scene;
 pub mod tr_shade;
@@ -281,6 +287,14 @@ pub struct Image {
     pub allow_picmip: bool,
     /// `GL_CLAMP` or `GL_REPEAT`.
     pub wrap_clamp_mode: u32,
+    /// Our extension: the mean colour of the picture in linear light
+    /// ([`crate::tr_image::average_linear`]), the shader colour of the
+    /// bounced light ([`crate::light_bounce`]).
+    pub average: [f32; 3],
+    /// Our extension: the mean metalness of its material map (`_orm`,
+    /// blue), 0 without one; the screen-space reflections take metals for
+    /// reflectors.
+    pub metallic: f32,
 }
 
 // ===========================================================================
@@ -598,6 +612,10 @@ pub struct Shader {
     pub sky: SkyParms,
     /// `q3map_sun` of this shader (our addition; see [`Sun`]).
     pub sun: Option<Sun>,
+    /// `q3map_surfacelight`: the light the map compiler made this
+    /// surface give (our addition, 0 if none; the C renderer skips it).
+    /// The modern renderers make its self-lit stages brighter than white.
+    pub surface_light: f32,
     pub fog_parms: FogParms,
     /// Distance to fog out at.
     pub portal_range: f32,
@@ -745,6 +763,9 @@ pub struct TrRefdef {
     /// `drawSurfs` is always `back_end_data.draw_surfs` (from 0); this is
     /// the total count of the frame so far.
     pub num_draw_surfs: usize,
+    /// Our extension: the view is face `layer % 6` of reflection probe
+    /// `layer / 6` of `tr.probes` ([`crate::probes`]).
+    pub probe_layer: Option<u32>,
 }
 
 impl Default for TrRefdef {
@@ -771,6 +792,7 @@ impl Default for TrRefdef {
             first_poly: 0,
             num_polys: 0,
             num_draw_surfs: 0,
+            probe_layer: None,
         }
     }
 }
@@ -1227,6 +1249,9 @@ pub struct TrGlobals {
     /// From the sky shader of this level.
     pub sun_light: Vec3,
     pub sun_direction: Vec3,
+    /// Our extension: the reflection probes of the map and their capture
+    /// ([`crate::probes`]).
+    pub probes: crate::probes::ProbeCapture,
 
     pub pc: FrontEndCounters,
     /// Not in `pc` due to the clearing issue.
@@ -1292,6 +1317,7 @@ impl Default for TrGlobals {
             view_cluster: 0,
             sun_light: Vec3::ZERO,
             sun_direction: Vec3::ZERO,
+            probes: Default::default(),
             pc: FrontEndCounters::default(),
             front_end_msec: 0,
             models: Vec::new(),
@@ -1514,6 +1540,8 @@ pub struct TrRenderer {
     /// Made by [`TrRenderer::with_backend`]: true even while the backend
     /// is taken out.
     pub has_backend: bool,
+    /// Our extension (stage 4): the world's static props ([`tr_props`]).
+    pub props: Vec<RefEntity>,
 }
 
 impl TrRenderer {
@@ -1550,6 +1578,7 @@ impl TrRenderer {
             backend: None,
             tess_sink: None,
             has_backend: false,
+            props: Vec::new(),
         }
     }
 

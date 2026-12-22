@@ -19,9 +19,9 @@ pub const PROP_SMALL_SIZE_SCALE: f32 = 0.75;
 pub const BLINK_DIVISOR: i32 = 200;
 pub const PULSE_DIVISOR: i32 = 75;
 
-const PROPB_GAP_WIDTH: i32 = 4;
-const PROPB_SPACE_WIDTH: i32 = 12;
-const PROPB_HEIGHT: i32 = 36;
+pub const PROPB_GAP_WIDTH: i32 = 4;
+pub const PROPB_SPACE_WIDTH: i32 = 12;
+pub const PROPB_HEIGHT: i32 = 36;
 
 /// `Q_IsColorString` on bytes.
 pub fn is_color_bytes(s: &[u8]) -> bool {
@@ -133,7 +133,7 @@ pub static PROP_MAP: [[i32; 3]; 128] = [
 
 /// `propMapB`: the banner font, A - Z.
 #[rustfmt::skip]
-static PROP_MAP_B: [[i32; 3]; 26] = [
+pub static PROP_MAP_B: [[i32; 3]; 26] = [
     [11, 12, 33], [49, 12, 31], [85, 12, 31], [120, 12, 30], [156, 12, 21], [183, 12, 21], [207, 12, 32],
     [13, 55, 30], [49, 55, 13], [66, 55, 29], [101, 55, 31], [135, 55, 21], [158, 55, 40], [204, 55, 32],
     [12, 97, 31], [48, 97, 31], [82, 97, 30], [118, 97, 30], [153, 97, 30], [185, 97, 25], [213, 97, 30],

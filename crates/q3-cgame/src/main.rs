@@ -1,7 +1,6 @@
 //! Initialization and the entry points of the cgame (port of
 //! `code/cgame/cg_main.c`, retail baseq3).
 
-use q3_bg::items::{BG_ITEMLIST, BG_NUM_ITEMS};
 use q3_bg::{CS_GAME_VERSION, CS_ITEMS, CS_LEVEL_START_TIME, CS_MODELS, CS_MUSIC, CS_PLAYERS, CS_SOUNDS, GAME_VERSION};
 use q3_bg::{GT_CTF, GT_TEAM, PERS_ATTACKER, TEAM_SPECTATOR, WP_MACHINEGUN};
 use q3_common::error::Q3Result;
@@ -41,10 +40,10 @@ impl Cg {
 
         self.force_model_modification_count = self.cv.cg_force_model.modification_count;
 
-        imp.cvar_register(None, "model", DEFAULT_MODEL, CVAR_USERINFO | CVAR_ARCHIVE)?;
-        imp.cvar_register(None, "headmodel", DEFAULT_MODEL, CVAR_USERINFO | CVAR_ARCHIVE)?;
-        imp.cvar_register(None, "team_model", DEFAULT_TEAM_MODEL, CVAR_USERINFO | CVAR_ARCHIVE)?;
-        imp.cvar_register(None, "team_headmodel", DEFAULT_TEAM_HEAD, CVAR_USERINFO | CVAR_ARCHIVE)?;
+        imp.cvar_register(None, "model", default_model(), CVAR_USERINFO | CVAR_ARCHIVE)?;
+        imp.cvar_register(None, "headmodel", default_model(), CVAR_USERINFO | CVAR_ARCHIVE)?;
+        imp.cvar_register(None, "team_model", default_team_model(), CVAR_USERINFO | CVAR_ARCHIVE)?;
+        imp.cvar_register(None, "team_headmodel", default_team_head(), CVAR_USERINFO | CVAR_ARCHIVE)?;
         Ok(())
     }
 
@@ -105,7 +104,7 @@ impl Cg {
     /// `CG_RegisterItemSounds`: the server says this item is used on this
     /// level.
     fn register_item_sounds(&mut self, imp: &mut dyn CgameImport, item_num: usize) -> Q3Result<()> {
-        let item = &BG_ITEMLIST[item_num];
+        let item = &q3_bg::item_list()[item_num];
 
         if let Some(s) = item.pickup_sound {
             imp.s_register_sound(s, false)?;
@@ -243,7 +242,7 @@ impl Cg {
 
         // only register the items that the server says we need (retail
         // registers all item sounds; the CS_ITEMS check is commented out)
-        for i in 1..BG_NUM_ITEMS {
+        for i in 1..q3_bg::num_items() {
             self.register_item_sounds(imp, i)?;
         }
 
@@ -415,7 +414,7 @@ impl Cg {
 
         // only register the items that the server says we need
         let items = self.config_string(CS_ITEMS).as_bytes().to_vec();
-        for i in 1..BG_NUM_ITEMS {
+        for i in 1..q3_bg::num_items() {
             if items.get(i) == Some(&b'1') || build {
                 self.loading_item(imp, i)?;
                 self.register_item_visuals(imp, i)?;

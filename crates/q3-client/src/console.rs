@@ -27,8 +27,6 @@ pub const DEFAULT_CONSOLE_WIDTH: i32 = 78;
 pub const SCREEN_WIDTH: i32 = 640;
 /// The virtual screen height (`SCREEN_HEIGHT`).
 pub const SCREEN_HEIGHT: i32 = 480;
-/// `Q3_VERSION`, drawn in the corner of the console.
-pub const Q3_VERSION: &str = "Q3 1.32b";
 /// `PM_INTERMISSION` (bg_public.h).
 const PM_INTERMISSION: i32 = 5;
 /// `COLOR_WHITE` as a color index.
@@ -40,9 +38,9 @@ const BLANK: u16 = (WHITE << 13) | b' ' as u16;
 const CG_CROSSHAIR_PLAYER: i32 = 4;
 const CG_LAST_ATTACKER: i32 = 5;
 
-/// The commands `Con_Init` registers.
+/// The commands `Con_Init` registers (`togglemenu` from ioq3).
 pub const CONSOLE_COMMANDS: &[&str] =
-    &["toggleconsole", "messagemode", "messagemode2", "messagemode3", "messagemode4", "clear", "condump"];
+    &["toggleconsole", "togglemenu", "messagemode", "messagemode2", "messagemode3", "messagemode4", "clear", "condump"];
 
 /// The console cvars, registered by `Con_Init`.
 #[derive(Debug, Clone)]
@@ -331,10 +329,12 @@ impl ClCtx<'_> {
     }
 
     /// Executes a console command registered by `con_init` (toggleconsole,
-    /// messagemode*, clear, condump); false if `name` isn't one.
+    /// togglemenu, messagemode*, clear, condump); false if `name` isn't
+    /// one.
     pub fn execute_console_command(&mut self, name: &str) -> Q3Result<bool> {
         match name.to_ascii_lowercase().as_str() {
             "toggleconsole" => self.con_toggle_console()?,
+            "togglemenu" => self.con_toggle_menu()?,
             "messagemode" => self.con_message_mode(-1, false, 30),
             "messagemode2" => self.con_message_mode(-1, true, 25),
             "messagemode3" => {
@@ -388,6 +388,15 @@ impl ClCtx<'_> {
         com_printf!("Dumped console text to {}.\n", filename);
         let text = self.cl.con.dump_text();
         self.com.fs.write_file(&filename, &q3_shared::latin1::encode_local_text(&text));
+    }
+
+    /// `Con_ToggleMenu_f` (ioq3's addition): escape pressed and let go,
+    /// so a script or a bind other than escape opens and closes the menu
+    /// as escape does.
+    pub fn con_toggle_menu(&mut self) -> Q3Result<()> {
+        let time = self.com.milliseconds() as u32;
+        self.key_event(K_ESCAPE, true, time)?;
+        self.key_event(K_ESCAPE, false, time)
     }
 
     /// `Con_ToggleConsole_f`.
@@ -574,8 +583,9 @@ impl ClCtx<'_> {
 
         // the version number
         self.cl.re.set_color(Some(G_COLOR_TABLE[1]));
-        let n = Q3_VERSION.len() as i32;
-        for (x, c) in Q3_VERSION.bytes().enumerate() {
+        let version = q3_common::product::get().console_version;
+        let n = version.len() as i32;
+        for (x, c) in version.bytes().enumerate() {
             self.scr_draw_small_char(
                 vid_width - (n - x as i32) * SMALLCHAR_WIDTH,
                 lines - (SMALLCHAR_HEIGHT + SMALLCHAR_HEIGHT / 2),

@@ -35,6 +35,39 @@ pub trait Backend {
     /// [`prepare_upload32`](crate::tr_image::prepare_upload32)); `image`
     /// holds the name, wrap mode, mipmap flag and upload size.
     fn upload_image(&mut self, index: ImageIndex, image: &Image, plan: &UploadPlan);
+    /// Our extension (stage 4): whether the back end draws material maps,
+    /// so the front end looks for them next to each mipmapped image
+    /// ([`crate::tr_image::material_map_names`]) and hands them over in
+    /// [`UploadPlan::material`]. No by default.
+    fn wants_material_maps(&self) -> bool {
+        false
+    }
+    /// Our extension: how much the occlusion of a material map (`_orm`'s
+    /// red) darkens the colour of its image when it is loaded, 0 to 1
+    /// ([`crate::tr_image::apply_occlusion`]). Read for each image. 0
+    /// (none) by default.
+    fn material_occlusion(&self) -> f32 {
+        0.0
+    }
+    /// Our extension: how many times larger the map loader makes the
+    /// lightmap pages, smoothing them with a cubic B-spline
+    /// ([`crate::lightmap_upsample`]). Read at each map load. 1 (retail)
+    /// by default.
+    fn lightmap_scale(&self) -> usize {
+        1
+    }
+    /// Our extension: whether the map loader bakes bounced light into the
+    /// lightmaps, vertex colours and light grid, and how
+    /// ([`crate::light_bounce`]). Read at each map load. Not by default.
+    fn light_bounce(&self) -> Option<crate::light_bounce::BounceParams> {
+        None
+    }
+    /// Our extension: the side in pixels of the cube map faces of the
+    /// reflection probes the back end wants rendered ([`crate::probes`]),
+    /// 0 for none (the default). Read at the first world view of a map.
+    fn probe_face_size(&self) -> u32 {
+        0
+    }
     /// `RE_UploadCinematic` / `RE_StretchRaw`: replaces the pixels of
     /// image `index` (a scratch image) with `width * height` RGBA, unmipped
     /// and clamped; the size may change.

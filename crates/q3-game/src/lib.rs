@@ -90,7 +90,7 @@ mod ai_chat;
 mod ai_cmd;
 mod ai_dmnet;
 mod ai_dmq3;
-mod ai_local;
+pub mod ai_local;
 mod ai_main;
 mod ai_team;
 mod arenas;
@@ -115,6 +115,7 @@ mod team;
 mod trigger;
 mod utils;
 mod weapon;
+mod fv_weapon;
 #[path = "main.rs"]
 mod main;
 pub use game::Game;

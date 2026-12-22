@@ -212,6 +212,8 @@ pub(super) struct TaaPass {
     /// Frames accumulated since the last reset.
     frames: u32,
     last: Option<Last>,
+    /// The motion texture bound when there is none: 1x1, zero.
+    no_motion: wgpu::TextureView,
 }
 
 impl TaaPass {
@@ -227,6 +229,7 @@ impl TaaPass {
                 super::texture_entry(2, float),
                 super::texture_entry(3, wgpu::TextureSampleType::Depth),
                 super::sampler_entry(4),
+                super::texture_entry(5, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         );
         let target = Some(wgpu::ColorTargetState { format: super::SCENE_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL });
@@ -241,7 +244,19 @@ impl TaaPass {
             multiview_mask: None,
             cache: None,
         });
-        TaaPass { bgl, pipeline, size: (0, 0), current: None, history: None, read: 0, frames: 0, last: None }
+        let no_motion = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("post taa no motion"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::motion::MOTION_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        TaaPass { bgl, pipeline, size: (0, 0), current: None, history: None, read: 0, frames: 0, last: None, no_motion }
     }
 
     /// Forgets the history: the next frame starts again.
@@ -283,6 +298,7 @@ impl TaaPass {
         depth: &wgpu::TextureView,
         vp: [u32; 4],
         view: &TaaView,
+        motion: Option<&wgpu::TextureView>,
     ) {
         let size = scene.texture().size();
         self.resize(device, size.width, size.height);
@@ -321,6 +337,7 @@ impl TaaPass {
                 wgpu::BindingResource::TextureView(read),
                 wgpu::BindingResource::TextureView(depth),
                 wgpu::BindingResource::Sampler(sampler),
+                wgpu::BindingResource::TextureView(motion.unwrap_or(&self.no_motion)),
             ],
         );
         let attachment = |view| {
