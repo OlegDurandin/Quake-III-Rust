@@ -31,6 +31,12 @@ MoltenVK. It needs its `models/` folder next to it.
   times. The pack is smaller and maps load faster.
 - `--only <text>` limits the run to names containing the text.
 - `--keep <dir>` keeps the intermediate files.
+- `--net <model>` upscales every image with this model instead of the
+  default (`realesrgan-x4plus`, the anime model for `--ui`), e.g.
+  `realesrgan-x4plus-anime` or `realesr-animevideov3-x4`. With `--only`
+  it makes a small pack of some images through another model, which
+  replaces them when its name sorts after `zz_hires.pk3`, e.g.
+  `zz_hires_players.pk3`.
 - `--ui` makes a pack of the 2D art instead: menus, HUD, icons,
   sprites and level shots (`menu/`, `gfx/`, `icons/`, `sprites/`,
   `levelshots/`). It uses `realesrgan-x4plus-anime`, which keeps flat

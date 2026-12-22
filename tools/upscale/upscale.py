@@ -44,8 +44,11 @@ MODEL = "realesrgan-x4plus"
 UI_MODEL = "realesrgan-x4plus-anime"
 
 
-def model_for(low, ui):
-    """The upscaler's model for the image `low` (lower case name)."""
+def model_for(low, ui, net=None):
+    """The upscaler's model for the image `low` (lower case name): `net`
+    when given (--net), otherwise by kind."""
+    if net:
+        return net
     return UI_MODEL if ui and not low.startswith("levelshots/") else MODEL
 PAD = 16
 
@@ -321,6 +324,7 @@ def main():
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--keep", help="keep the work directory here")
     ap.add_argument("--ui", action="store_true", help="the 2D art (menus, HUD, icons, sprites, level shots) instead")
+    ap.add_argument("--net", help="the upscaler's model for every image, e.g. realesrgan-x4plus-anime or realesr-animevideov3-x4")
     a = ap.parse_args()
 
     if a.pak:
@@ -334,7 +338,8 @@ def main():
     if not files:
         return
     work = a.keep or tempfile.mkdtemp(prefix="q3upscale-")
-    for d in ("src", "png", "pad", "alpha", "up", "crop", "pk3", os.path.join("pad", MODEL), os.path.join("pad", UI_MODEL)):
+    nets = (a.net,) if a.net else (MODEL, UI_MODEL)
+    for d in ("src", "png", "pad", "alpha", "up", "crop", "pk3") + tuple(os.path.join("pad", n) for n in nets):
         os.makedirs(os.path.join(work, d), exist_ok=True)
 
     names, jobs = {}, []
@@ -346,7 +351,7 @@ def main():
         names[key] = member
         # world textures and skies tile; model skins and 2D art don't
         wrap = not a.ui and not low.startswith("models/")
-        jobs.append((key, src, work, model_for(low, a.ui), wrap))
+        jobs.append((key, src, work, model_for(low, a.ui, a.net), wrap))
 
     crops = {}
     with concurrent.futures.ProcessPoolExecutor(a.jobs) as ex:
@@ -357,7 +362,7 @@ def main():
 
     print("upscaling", flush=True)
     models = os.path.join(os.path.dirname(os.path.abspath(a.bin)), "models")
-    for model in (MODEL, UI_MODEL):
+    for model in nets:
         src = os.path.join(work, "pad", model)
         if os.listdir(src):
             subprocess.run([a.bin, "-i", src, "-o", os.path.join(work, "up"), "-n", model, "-s", "4",
