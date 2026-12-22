@@ -34,7 +34,7 @@ echo "renderer,r_quality,run,fps" > "$csv"
 
 one() { # renderer quality -> fps
   local home; home=$(mktemp -d "$out/home.XXXXXX")
-  perl -e 'alarm 300; exec @ARGV' "$bin" +set fs_basepath "$base" +set fs_homepath "$home" \
+  perl -e 'alarm 300; exec @ARGV' "$bin" --no-focus +set fs_basepath "$base" +set fs_homepath "$home" \
     +set com_introplayed 1 +set r_fullscreen 0 +set r_mode -1 +set r_customwidth 1280 +set r_customheight 720 \
     +set r_swapInterval 0 +set com_maxfps 0 +set in_mouse 0 +set s_volume 0 \
     +set cl_renderer "$1" +set r_quality "$2" $extra +set timedemo 1 +set nextdemo quit +demo four > "$home/log" 2>&1 || true

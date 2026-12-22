@@ -214,9 +214,10 @@ bash benchmarks/renderers.sh next 2 3 "+set r_softShadows 0"  # with extra cvars
 
 The script refuses to run on battery (macOS lowers the clocks);
 `Q3_BENCH_ALLOW_BATTERY=1` lets it run to try it, and those numbers are
-not results. Don't type while it runs: each run's window takes the
-focus, and in Quake III any key press stops a demo (the game then waits
-in the menu until the run times out, and the run counts as failed). The stage 0 baseline in AUDIT.md 1.1 was taken without the
+not results. The runs start with `--no-focus`: the window does not take
+the keyboard focus, so you can type in another window meanwhile (in
+Quake III a key press stops a demo; the game would then wait in the menu
+until the run times out). The stage 0 baseline in AUDIT.md 1.1 was taken without the
 warm-up run and spread from 118 to 215 FPS at `r_quality 2`; the results
 of this script are added here at each step of stage 3.
 

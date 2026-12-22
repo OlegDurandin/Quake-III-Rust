@@ -49,7 +49,7 @@ if [[ ! -f $demo ]]; then
     done < "$root/tools/parity/views/refroom.txt"
     echo "stop"; echo "wait 20"; echo "quit"
   } > "$home/baseq3/rec.cfg"
-  perl -e 'alarm 300; exec @ARGV' "$bin" "${common[@]}" +set fs_homepath "$home" +set cl_renderer wgpu +set r_quality 0 +exec rec.cfg > "$home/log" 2>&1 || true
+  perl -e 'alarm 300; exec @ARGV' "$bin" --no-focus "${common[@]}" +set fs_homepath "$home" +set cl_renderer wgpu +set r_quality 0 +exec rec.cfg > "$home/log" 2>&1 || true
   mkdir -p "$(dirname "$demo")"
   cp "$home/baseq3/demos/roombench.dm_68" "$demo" || { echo "recording failed, see $home/log" >&2; exit 1; }
   rm -rf "$home"
@@ -62,7 +62,7 @@ one() { # renderer quality -> fps
   # warms the pipeline caches.
   printf '%s\n' 'set timedemo 1' 'set second "set nextdemo quit; demo roombench"' \
     'set nextdemo "vstr second"' 'demo roombench' > "$home/baseq3/td.cfg"
-  perl -e 'alarm 300; exec @ARGV' "$bin" "${common[@]}" +set fs_homepath "$home" +set com_maxfps 0 \
+  perl -e 'alarm 300; exec @ARGV' "$bin" --no-focus "${common[@]}" +set fs_homepath "$home" +set com_maxfps 0 \
     +set cl_renderer "$1" +set r_quality "$2" $extra +exec td.cfg > "$home/log" 2>&1 || true
   local fps; fps=$(grep -oE '[0-9.]+ fps' "$home/log" | cut -d' ' -f1 | sort -g | tail -1)
   rm -rf "$home"
