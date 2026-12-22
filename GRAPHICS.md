@@ -597,6 +597,17 @@ The game ignores the entity.
   start over. In the same demo the frames around the teleport now stay
   within the run-to-run spikes of the rest of it (12–20 ms at worst,
   median 6).
+  The list helps only from the second session with the same profile, so
+  the first one still stalled at the portal of the teleporter (615 ms:
+  the static pass with the reflection probes and a clip plane). The
+  renderer now also builds, when it starts, one pipeline of each shader
+  variant that its settings can draw: the stages (`TEX_ENV` × `ATEST`)
+  and the static, model specular, dlight and sun shadow passes, with
+  and without the probes and the portal clip plane (76 at `r_quality 3`;
+  1.2–1.6 s with a cold cache, about 20 ms with a warm one). A pipeline
+  that differs from these only in blending or culling reuses the
+  compiled shader and takes about a millisecond. On a first session with
+  an empty profile the worst frame of that demo is now its first (23 ms).
 - **Multisampling on macOS.** The macOS window (NSOpenGL) did not ask
   its pixel format for samples, so `r_ext_multisample` did nothing
   there. It now asks for a multisampled format first and falls back to

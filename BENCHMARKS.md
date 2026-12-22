@@ -315,3 +315,11 @@ cold Metal cache, stalled 7 times in the build before the step (the worst
 shader as a uniform; the list itself helps only from the second launch
 with the same profile, which a run with the Metal cache cleared would
 measure (not done: the cache is shared with other programs).
+
+The stall at frame 47 was the portal of the teleporter: the static pass
+with the reflection probes and a clip plane (377 ms) and the model
+specular likewise (142 ms). Since then the renderer builds one pipeline of
+each shader variant when it starts (76; 1.6 s on the first run of a new
+build, 22 ms after). The first run of the next build, with an empty
+profile, played the same demo with its worst frame the first (23 ms);
+none of the pipelines built during the demo took over 2 ms.

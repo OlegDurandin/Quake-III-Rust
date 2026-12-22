@@ -367,6 +367,34 @@ mod tests {
             t.create_view(&Default::default())
         }
 
+        /// The shader variants the renderer builds when it starts
+        /// (`stage::shader_variant_keys`), with every lit pass on, all
+        /// build, and each is a distinct pipeline.
+        #[test]
+        fn startup_variants_compile() {
+            let Some((device, _queue)) = device() else { return };
+            let lit = super::super::LightingSettings {
+                per_pixel_dlights: true,
+                normal_mapping: true,
+                normal_map_strength: 1.0,
+                deluxe: true,
+                specular: true,
+                specular_scale: 0.25,
+                sun_shadows: 1,
+                dlight_shadows: 1,
+            };
+            let keys = crate::stage::shader_variant_keys(&lit, true, targets());
+            let mut cache = PipelineCache::new(&device, PolygonOffset::default());
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            for &k in &keys {
+                cache.get(&device, k);
+            }
+            assert!(pollster::block_on(scope.pop()).is_none());
+            assert_eq!(cache.len(), keys.len());
+            // with nothing lit, the stages' variants only
+            assert_eq!(crate::stage::shader_variant_keys(&super::super::LightingSettings::default(), false, targets()).len(), 40);
+        }
+
         #[test]
         fn variants_compile() {
             let Some((device, _queue)) = device() else { return };

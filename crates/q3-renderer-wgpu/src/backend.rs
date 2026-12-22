@@ -1570,6 +1570,19 @@ impl Backend for WgpuBackend {
         self.pipelines = Some(pipelines);
         self.gpu = Some(gpu);
         self.create_gfx(tr);
+        // our extension: every shader variant of these settings, so that
+        // none compiles at its first sight in the game (the portal of a
+        // teleporter), even on a first run with no list
+        let targets = self.frame.borrow().targets;
+        if let (Some(gpu), Some(pipelines)) = (&self.gpu, &mut self.pipelines) {
+            let t = std::time::Instant::now();
+            let before = pipelines.len();
+            for key in crate::stage::shader_variant_keys(&crate::lighting::settings(), self.env_reflect, targets) {
+                pipelines.get(&gpu.device, key);
+            }
+            let n = pipelines.len() - before;
+            com_printf!("...built {} shader variants in {} ms\n", n, t.elapsed().as_millis());
+        }
         Ok(())
     }
 

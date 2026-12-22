@@ -42,7 +42,7 @@ use q3_common::drop_error;
 use q3_common::error::Q3Result;
 use q3_renderer::qgl::{GL_MODULATE, GL_REPLACE};
 use q3_renderer::{
-    ColorGen, CullType, EntityRef, FUNCTABLE_SIZE, FUNCTABLE_SIZE2, FogPass, GLS_DSTBLEND_BITS, GLS_SRCBLEND_BITS, GLS_DEFAULT, GLS_DEPTHFUNC_EQUAL, GLS_DEPTHMASK_TRUE, GLS_DSTBLEND_ONE,
+    ColorGen, CullType, EntityRef, FUNCTABLE_SIZE, FUNCTABLE_SIZE2, FogPass, GLS_ATEST_GE_80, GLS_ATEST_GT_0, GLS_ATEST_LT_80, GLS_DSTBLEND_BITS, GLS_SRCBLEND_BITS, GLS_DEFAULT, GLS_DEPTHFUNC_EQUAL, GLS_DEPTHMASK_TRUE, GLS_DSTBLEND_ONE,
     GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA, GLS_POLYMODE_LINE, GLS_SRCBLEND_DST_COLOR, GLS_SRCBLEND_ONE, GLS_SRCBLEND_SRC_ALPHA, ImageIndex,
     SHADER_MAX_INDEXES, StageIterator, TessSink, TrRenderer, sort,
 };
@@ -54,7 +54,7 @@ use q3_shared::tr_types::{RF_DEPTHHACK, RF_FIRST_PERSON};
 use crate::frame::{Frame, TexBinding};
 use crate::lighting::{self, LightingSettings};
 use crate::normalmap::wants_normal_map;
-use crate::pipelines::{LitKey, LitPass, LitVertex, PipelineKey, SamplerKey, StageVertex, TexEnv, validate_blend_bits};
+use crate::pipelines::{LitKey, LitPass, LitVertex, PipelineKey, SamplerKey, StageVertex, TargetFormats, TexEnv, validate_blend_bits};
 use crate::textures::NORMAL_MAP_BIT;
 
 /// `GLHW_PERMEDIA2` of `glHardwareType_t`.
@@ -296,6 +296,58 @@ fn lit_key(lit: &LightingSettings, pass: LitPass, normal_map: bool) -> LitKey {
         dlight_shadow: false,
         env: false,
     }
+}
+
+/// One pipeline of each shader variant the stage code can ask for under
+/// `lit`, drawn into `targets` (our extension): the stages (`TEX_ENV`,
+/// `ATEST`), and the static, model specular, dlight and sun shadow passes
+/// with and without the reflection probes (`env_reflect`), each with and
+/// without a portal's clip plane. The renderer builds them when it starts,
+/// behind the loading screen: a variant first seen mid-game compiles its
+/// shader then, which costs 100–400 ms when the driver's shader cache is
+/// cold (the portal of a teleporter showing the static pass with the
+/// probes, after a new build or a reboot). A pipeline that differs from
+/// these only in state (blending, culling) reuses the compiled shader and
+/// builds in about a millisecond.
+pub(crate) fn shader_variant_keys(lit: &LightingSettings, env_reflect: bool, targets: TargetFormats) -> Vec<PipelineKey> {
+    let normals: &[bool] = if lit.normal_mapping { &[false, true] } else { &[false] };
+    let envs: &[bool] = if env_reflect { &[false, true] } else { &[false] };
+    let shadows: &[bool] = if lit.dlight_shadows > 0 { &[false, true] } else { &[false] };
+    let mut keys = Vec::new();
+    for clip_plane in [false, true] {
+        let base = |bits: u32| PipelineKey::new(bits, CullType::FrontSided, false, false, TexEnv::None, clip_plane, targets);
+        for tex_env in [TexEnv::None, TexEnv::Modulate, TexEnv::Add, TexEnv::Decal, TexEnv::Replace] {
+            for atest in [0, GLS_ATEST_GT_0, GLS_ATEST_LT_80, GLS_ATEST_GE_80] {
+                keys.push(PipelineKey::new(GLS_DEPTHMASK_TRUE | atest, CullType::FrontSided, false, false, tex_env, clip_plane, targets));
+            }
+        }
+        for &normal in normals {
+            if lit.static_pass() {
+                for &env in envs {
+                    keys.push(base(GLS_DEPTHFUNC_EQUAL).with_lit(LitKey { env, ..lit_key(lit, LitPass::Static, normal) }));
+                }
+            }
+            if lit.specular {
+                for &env in envs {
+                    let bits = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL;
+                    keys.push(base(bits).with_lit(LitKey { env, ..lit_key(lit, LitPass::ModelSpecular, normal) }));
+                }
+            }
+            if lit.per_pixel_dlights {
+                for &dlight_shadow in shadows {
+                    for bits in [GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL, GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL] {
+                        keys.push(base(bits).with_lit(LitKey { dlight_shadow, ..lit_key(lit, LitPass::Dlight, normal) }));
+                    }
+                }
+            }
+        }
+        if lit.sun_shadows > 0 {
+            for pass in [LitPass::ShadowWorld, LitPass::ShadowModel] {
+                keys.push(base(GLS_DEPTHFUNC_EQUAL).with_lit(LitKey { pass, ..LitKey::default() }));
+            }
+        }
+    }
+    keys
 }
 
 /// True for stage state without blending.
