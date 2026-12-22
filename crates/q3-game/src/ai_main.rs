@@ -20,7 +20,7 @@ use q3_botlib::ai::chat::{CHAT_ALL, CHAT_GENDERFEMALE, CHAT_GENDERLESS, CHAT_GEN
 use q3_botlib::ai::ea::*;
 use q3_common::cvar::flags::{CHEAT, ROM, SERVERINFO};
 use q3_shared::game::SVF_NOCLIENT;
-use q3_shared::math::{PITCH, ROLL, YAW, Vec3, angle_mod, angle_to_short, angle_vectors, short_to_angle};
+use q3_shared::math::{PITCH, ROLL, YAW, Vec3, angle_mod_vm, angle_to_short, angle_vectors_vm, short_to_angle};
 use q3_shared::state::{EntityState, PlayerState, UserCmd};
 use q3_shared::{ExecWhen, MAX_CLIENTS, MAX_GENTITIES, info};
 
@@ -376,8 +376,8 @@ pub fn angle_difference(ang1: f32, ang2: f32) -> f32 {
 
 /// `BotChangeViewAngle`.
 pub fn bot_change_view_angle(angle: f32, ideal_angle: f32, speed: f32) -> f32 {
-    let angle = angle_mod(angle);
-    let ideal_angle = angle_mod(ideal_angle);
+    let angle = angle_mod_vm(angle);
+    let ideal_angle = angle_mod_vm(ideal_angle);
     if angle == ideal_angle {
         return angle;
     }
@@ -390,7 +390,7 @@ pub fn bot_change_view_angle(angle: f32, ideal_angle: f32, speed: f32) -> f32 {
         mv += 360.0;
     }
     mv = mv.clamp(-speed, speed);
-    angle_mod(angle + mv)
+    angle_mod_vm(angle + mv)
 }
 
 /// `BotChangeViewAngles`.
@@ -419,8 +419,8 @@ pub fn bot_change_view_angles(g: &Game, imp: &mut dyn GameImport, bs: &mut BotSt
             bs.viewangles[i] = bot_change_view_angle(bs.viewangles[i], bs.ideal_viewangles[i], anglespeed);
         } else {
             // over reaction view model
-            bs.viewangles[i] = angle_mod(bs.viewangles[i]);
-            bs.ideal_viewangles[i] = angle_mod(bs.ideal_viewangles[i]);
+            bs.viewangles[i] = angle_mod_vm(bs.viewangles[i]);
+            bs.ideal_viewangles[i] = angle_mod_vm(bs.ideal_viewangles[i]);
             let diff = angle_difference(bs.viewangles[i], bs.ideal_viewangles[i]);
             let disired_speed = diff * factor;
             bs.viewanglespeed[i] += bs.viewanglespeed[i] - disired_speed;
@@ -432,7 +432,7 @@ pub fn bot_change_view_angles(g: &Game, imp: &mut dyn GameImport, bs: &mut BotSt
             }
             let anglespeed = bs.viewanglespeed[i].clamp(-maxchange, maxchange);
             bs.viewangles[i] += anglespeed;
-            bs.viewangles[i] = angle_mod(bs.viewangles[i]);
+            bs.viewangles[i] = angle_mod_vm(bs.viewangles[i]);
             // demping
             bs.viewanglespeed[i] *= 0.45 * (1.0 - factor);
         }
@@ -449,8 +449,8 @@ pub fn bot_change_view_angles(g: &Game, imp: &mut dyn GameImport, bs: &mut BotSt
 /// ioq3 fix: the movement direction is scaled so its largest component
 /// gets the full speed, and the keyboard movement flags set (rather than
 /// add to) the move values; `fabs` instead of the integer `abs` for the
-/// up move.
-pub fn bot_input_to_user_command(bi: &mut BotInput, delta_angles: [i32; 3], time: i32) -> UserCmd {
+/// up move. `retail` keeps the retail QVM's movement (`Game::retail_rules`).
+pub fn bot_input_to_user_command(bi: &mut BotInput, delta_angles: [i32; 3], time: i32, retail: bool) -> UserCmd {
     // clear the whole structure
     let mut ucmd = UserCmd {
         server_time: time,
@@ -495,10 +495,39 @@ pub fn bot_input_to_user_command(bi: &mut BotInput, delta_angles: [i32; 3], time
     angles[PITCH] = if bi.dir[2] != 0.0 { bi.viewangles[PITCH] } else { 0.0 };
     angles[YAW] = bi.viewangles[YAW];
     angles[ROLL] = 0.0;
-    let (forward, right, _) = angle_vectors(angles);
+    let (forward, right, _) = angle_vectors_vm(angles);
     // bot input speed is in the range [0, 400]
     bi.speed = bi.speed * 127.0 / 400.0;
     // set the view independent movement
+    if retail {
+        // retail: the products are truncated to signed chars and the
+        // keyboard movement adds 127, wrapping around; the integer `abs`
+        // of the up move only keeps a vertical look
+        let to_char = |x: f32| x as i32 as i8;
+        ucmd.forwardmove = to_char(forward.dot(bi.dir) * bi.speed);
+        ucmd.rightmove = to_char(right.dot(bi.dir) * bi.speed);
+        ucmd.upmove = to_char((forward[2] as i32).abs() as f32 * bi.dir[2] * bi.speed);
+        let add = |m: i8, d: i32| (i32::from(m) + d) as i8;
+        if bi.actionflags & ACTION_MOVEFORWARD != 0 {
+            ucmd.forwardmove = add(ucmd.forwardmove, 127);
+        }
+        if bi.actionflags & ACTION_MOVEBACK != 0 {
+            ucmd.forwardmove = add(ucmd.forwardmove, -127);
+        }
+        if bi.actionflags & ACTION_MOVELEFT != 0 {
+            ucmd.rightmove = add(ucmd.rightmove, -127);
+        }
+        if bi.actionflags & ACTION_MOVERIGHT != 0 {
+            ucmd.rightmove = add(ucmd.rightmove, 127);
+        }
+        if bi.actionflags & ACTION_JUMP != 0 {
+            ucmd.upmove = add(ucmd.upmove, 127);
+        }
+        if bi.actionflags & ACTION_CROUCH != 0 {
+            ucmd.upmove = add(ucmd.upmove, -127);
+        }
+        return ucmd;
+    }
     let mut f = forward.dot(bi.dir);
     let mut r = right.dot(bi.dir);
     let mut u = forward[2].abs() * bi.dir[2];
@@ -539,7 +568,7 @@ pub fn bot_input_to_user_command(bi: &mut BotInput, delta_angles: [i32; 3], time
 pub fn bot_update_input(g: &Game, imp: &mut dyn GameImport, bs: &mut BotState, time: i32, elapsed_time: i32) {
     // add the delta angles to the bot's current view angles
     for j in 0..3 {
-        bs.viewangles[j] = angle_mod(bs.viewangles[j] + short_to_angle(bs.cur_ps.delta_angles[j]));
+        bs.viewangles[j] = angle_mod_vm(bs.viewangles[j] + short_to_angle(bs.cur_ps.delta_angles[j]));
     }
     // change the bot view angles
     bot_change_view_angles(g, imp, bs, elapsed_time as f32 / 1000.0);
@@ -550,10 +579,10 @@ pub fn bot_update_input(g: &Game, imp: &mut dyn GameImport, bs: &mut BotState, t
         bi.actionflags &= !(ACTION_RESPAWN | ACTION_ATTACK);
     }
     // convert the bot input to a usercmd
-    bs.lastucmd = bot_input_to_user_command(&mut bi, bs.cur_ps.delta_angles, time);
+    bs.lastucmd = bot_input_to_user_command(&mut bi, bs.cur_ps.delta_angles, time, g.retail_rules);
     // subtract the delta angles
     for j in 0..3 {
-        bs.viewangles[j] = angle_mod(bs.viewangles[j] - short_to_angle(bs.cur_ps.delta_angles[j]));
+        bs.viewangles[j] = angle_mod_vm(bs.viewangles[j] - short_to_angle(bs.cur_ps.delta_angles[j]));
     }
 }
 
@@ -642,7 +671,7 @@ fn bot_ai_think(
     }
     // add the delta angles to the bot's current view angles
     for j in 0..3 {
-        bs.viewangles[j] = angle_mod(bs.viewangles[j] + short_to_angle(bs.cur_ps.delta_angles[j]));
+        bs.viewangles[j] = angle_mod_vm(bs.viewangles[j] + short_to_angle(bs.cur_ps.delta_angles[j]));
     }
     // increase the local time of the bot
     bs.ltime += thinktime;
@@ -660,7 +689,7 @@ fn bot_ai_think(
     imp.ea_select_weapon(bs.client, bs.weaponnum);
     // subtract the delta angles
     for j in 0..3 {
-        bs.viewangles[j] = angle_mod(bs.viewangles[j] - short_to_angle(bs.cur_ps.delta_angles[j]));
+        bs.viewangles[j] = angle_mod_vm(bs.viewangles[j] - short_to_angle(bs.cur_ps.delta_angles[j]));
     }
     // everything was ok
     Ok(true)

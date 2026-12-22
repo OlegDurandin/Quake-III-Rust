@@ -7,7 +7,7 @@
 use q3_bg::*;
 use q3_shared::ENTITYNUM_MAX_NORMAL;
 use q3_shared::ENTITYNUM_NONE;
-use q3_shared::math::{Vec3, angle_vectors, dir_to_byte, perpendicular_vector, q_crandom};
+use q3_shared::math::{Vec3, angle_vectors_vm, dir_to_byte, perpendicular_vector, q_crandom};
 use q3_shared::surfaceflags::{CONTENTS_SOLID, SURF_NOIMPACT};
 
 use crate::game::Game;
@@ -71,7 +71,7 @@ pub fn check_gauntlet_attack(g: &mut Game, imp: &mut dyn GameImport, ent: usize)
 
     // set aiming directions
     let ps = *imp.player_state(client);
-    let (forward, right, up) = angle_vectors(ps.viewangles);
+    let (forward, right, up) = angle_vectors_vm(ps.viewangles);
     let w = &mut g.weapon;
     w.forward = forward;
     w.right = right;
@@ -142,10 +142,16 @@ pub fn check_gauntlet_attack(g: &mut Game, imp: &mut dyn GameImport, ent: usize)
 /// into a wall.
 ///
 /// ioq3 fix: `floor` / `ceil` instead of an `int` cast, which rounded
-/// negative coordinates the wrong way.
-pub fn snap_vector_towards(v: &mut Vec3, to: Vec3) {
+/// negative coordinates the wrong way. `retail` keeps the cast
+/// (`Game::retail_rules`).
+pub fn snap_vector_towards(v: &mut Vec3, to: Vec3, retail: bool) {
     for i in 0..3 {
-        v[i] = if to[i] <= v[i] { v[i].floor() } else { v[i].ceil() };
+        v[i] = match (retail, to[i] <= v[i]) {
+            (true, true) => v[i] as i32 as f32,
+            (true, false) => (v[i] as i32 + 1) as f32,
+            (false, true) => v[i].floor(),
+            (false, false) => v[i].ceil(),
+        };
     }
 }
 
@@ -172,7 +178,7 @@ pub fn bullet_fire(g: &mut Game, imp: &mut dyn GameImport, ent: usize, spread: f
     let trace_ent = tr.entity_num as usize;
 
     // snap the endpos to integers, but nudged towards the line
-    snap_vector_towards(&mut tr.endpos, muzzle);
+    snap_vector_towards(&mut tr.endpos, muzzle, g.retail_rules);
 
     // send bullet impact
     let tent = if g.ents[trace_ent].takedamage && g.ents[trace_ent].client.is_some() {
@@ -387,7 +393,7 @@ pub fn rail_with_damage(g: &mut Game, imp: &mut dyn GameImport, ent: usize, base
 
     // snap the endpos to integers to save net bandwidth, but nudged towards
     // the line
-    snap_vector_towards(&mut trace.endpos, muzzle);
+    snap_vector_towards(&mut trace.endpos, muzzle, g.retail_rules);
 
     // send railgun beam effect
     let tent = crate::utils::g_temp_entity(g, imp, trace.endpos, EV_RAILTRAIL)?;
@@ -460,7 +466,7 @@ pub fn weapon_hook_think(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> 
         let oldorigin = imp.gentity(ent).r.current_origin;
         let er = imp.gentity(enemy).r;
         let mut v = er.current_origin + (er.mins + er.maxs) * 0.5;
-        snap_vector_towards(&mut v, oldorigin); // save net bandwidth
+        snap_vector_towards(&mut v, oldorigin, g.retail_rules); // save net bandwidth
         crate::utils::g_set_origin(imp, ent, v);
     }
     let origin = imp.gentity(ent).r.current_origin;
@@ -605,7 +611,7 @@ pub fn fire_weapon(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Resu
     }
 
     // set aiming directions
-    let (forward, right, up) = angle_vectors(ps.viewangles);
+    let (forward, right, up) = angle_vectors_vm(ps.viewangles);
     g.weapon.forward = forward;
     g.weapon.right = right;
     g.weapon.up = up;

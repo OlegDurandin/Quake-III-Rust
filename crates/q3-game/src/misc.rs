@@ -6,7 +6,7 @@
 
 use q3_bg::*;
 use q3_shared::game::SVF_PORTAL;
-use q3_shared::math::{Vec3, angle_vectors, dir_to_byte, perpendicular_vector};
+use q3_shared::math::{Vec3, angle_vectors_vm, dir_to_byte, perpendicular_vector};
 
 use crate::game::Game;
 use crate::main::g_printf;
@@ -87,7 +87,7 @@ pub fn teleport_player(g: &mut Game, imp: &mut dyn GameImport, player: usize, or
     }
     if !no_angles {
         // spit the player out
-        let (forward, _, _) = angle_vectors(angles);
+        let (forward, _, _) = angle_vectors_vm(angles);
         let ps = imp.player_state_mut(c);
         ps.velocity = forward * 400.0;
         ps.pm_time = 160; // hold time

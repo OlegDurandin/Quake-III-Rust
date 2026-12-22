@@ -6,7 +6,7 @@
 
 use q3_bg::*;
 use q3_shared::game::SVF_BOT;
-use q3_shared::math::{PITCH, ROLL, Vec3, YAW, angle_vectors};
+use q3_shared::math::{PITCH, ROLL, Vec3, YAW, angle_vectors_vm};
 use q3_shared::state::tr_type;
 use q3_shared::surfaceflags::{CONTENTS_BODY, CONTENTS_PLAYERCLIP, CONTENTS_SOLID};
 use q3_shared::{ENTITYNUM_WORLD, ExecWhen, MAX_STRING_CHARS};
@@ -100,7 +100,7 @@ fn place_on_pad(g: &Game, imp: &mut dyn GameImport, body: usize, pad_origin: Vec
     angles[PITCH] = 0.0;
     angles[ROLL] = 0.0;
     imp.gentity_mut(body).s.apos.tr_base = angles;
-    let (f, r, u) = angle_vectors(angles);
+    let (f, r, u) = angle_vectors_vm(angles);
     let vec = pad_origin.ma(offset[0], f).ma(offset[1], r).ma(offset[2], u);
     g_set_origin(imp, body, vec);
 }
@@ -205,7 +205,7 @@ const OFFSET_THIRD: Vec3 = Vec3::new(-19.0, -60.0, 45.0);
 fn podium_placement_think(g: &mut Game, imp: &mut dyn GameImport, podium: usize) -> Q3Result<()> {
     g.ents[podium].nextthink = g.level.time + 100;
 
-    let (vec, _, _) = angle_vectors(g.level.intermission_angle);
+    let (vec, _, _) = angle_vectors_vm(g.level.intermission_angle);
     let dist = imp.cvar_variable_integer_value("g_podiumDist");
     let mut origin = g.level.intermission_origin.ma(dist as f32, vec);
     origin[2] -= imp.cvar_variable_integer_value("g_podiumDrop") as f32;
@@ -241,7 +241,7 @@ fn spawn_podium(g: &mut Game, imp: &mut dyn GameImport) -> Q3Result<usize> {
         p.s.modelindex = modelindex;
     }
 
-    let (vec, _, _) = angle_vectors(g.level.intermission_angle);
+    let (vec, _, _) = angle_vectors_vm(g.level.intermission_angle);
     let dist = imp.cvar_variable_integer_value("g_podiumDist");
     let mut origin = g.level.intermission_origin.ma(dist as f32, vec);
     origin[2] -= imp.cvar_variable_integer_value("g_podiumDrop") as f32;

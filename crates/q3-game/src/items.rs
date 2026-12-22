@@ -10,7 +10,7 @@
 
 use q3_bg::*;
 use q3_shared::game::{SVF_BROADCAST, SVF_NOCLIENT, SVF_SINGLECLIENT};
-use q3_shared::math::{Vec3, angle_vectors};
+use q3_shared::math::{Vec3, angle_vectors_vm};
 use q3_shared::state::{Trace, tr_type};
 use q3_shared::strings::S_COLOR_YELLOW;
 use q3_shared::surfaceflags::{CONTENTS_BODY, CONTENTS_NODROP, CONTENTS_SOLID, CONTENTS_TRIGGER};
@@ -118,7 +118,7 @@ pub fn pickup_powerup(g: &mut Game, imp: &mut dyn GameImport, ent: usize, other:
             continue;
         }
         // not facing
-        let (forward, _, _) = angle_vectors(ps.viewangles);
+        let (forward, _, _) = angle_vectors_vm(ps.viewangles);
         if delta.dot(forward) < 0.4 {
             continue;
         }
@@ -502,7 +502,7 @@ pub fn drop_item(g: &mut Game, imp: &mut dyn GameImport, ent: usize, item: &'sta
     angles[q3_shared::math::YAW] += angle;
     angles[q3_shared::math::PITCH] = 0.0; // always forward
 
-    let (forward, _, _) = angle_vectors(angles);
+    let (forward, _, _) = angle_vectors_vm(angles);
     let mut velocity = forward * 150.0;
     velocity[2] += 200.0 + g.crandom() * 50.0;
 

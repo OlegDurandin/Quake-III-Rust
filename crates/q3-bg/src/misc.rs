@@ -3,7 +3,7 @@
 use crate::items::GItem;
 use crate::*;
 use q3_common::{ComError, Q3Result};
-use q3_shared::math::{PITCH, Vec3, YAW, angle_normalize_180, vec_to_angles};
+use q3_shared::math::{PITCH, Vec3, YAW, angle_normalize_180_vm, vec_to_angles_vm};
 use q3_shared::state::{EntityState, PlayerState, Trajectory, tr_type};
 use q3_shared::{MAX_POWERUPS, MAX_PS_EVENTS};
 
@@ -309,8 +309,8 @@ pub fn bg_touch_jump_pad(ps: &mut PlayerState, jumppad: &EntityState) {
     // if we didn't hit this same jumppad the previous frame
     // then don't play the event sound again if we are in a fat trigger
     if ps.jumppad_ent != jumppad.number {
-        let angles = vec_to_angles(jumppad.origin2);
-        let p = angle_normalize_180(angles[PITCH]).abs();
+        let angles = vec_to_angles_vm(jumppad.origin2);
+        let p = angle_normalize_180_vm(angles[PITCH]).abs();
         let effect_num = if p < 45.0 { 0 } else { 1 };
         bg_add_predictable_event_to_playerstate(EV_JUMP_PAD, effect_num, ps);
     }

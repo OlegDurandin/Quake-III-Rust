@@ -296,6 +296,7 @@ pub fn g_init_game(
     g.srand(random_seed);
 
     g_register_cvars(g, imp);
+    g.retail_rules = imp.cvar_variable_integer_value("test_retailRules") != 0;
 
     crate::svcmds::g_process_ip_bans(g, imp);
 

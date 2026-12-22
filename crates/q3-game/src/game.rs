@@ -49,6 +49,11 @@ pub struct Game {
     pub cvar_mod_counts: Vec<i32>,
     /// `randSeed` of bg_lib.c's `rand`.
     pub rand_seed: i32,
+    /// Test only, from the `test_retailRules` cvar at `GAME_INIT`: where an
+    /// ioq3 fix changes what the game sends, do what the retail QVM does,
+    /// so the differential replay can compare the bots past their first
+    /// moves. Off in play.
+    pub retail_rules: bool,
 
     // per-file statics
     pub main: crate::main::State,
@@ -95,6 +100,7 @@ impl Game {
             cv: Cvars::default(),
             cvar_mod_counts: Vec::new(),
             rand_seed: 0,
+            retail_rules: false,
             main: Default::default(),
             utils: Default::default(),
             spawn: Default::default(),

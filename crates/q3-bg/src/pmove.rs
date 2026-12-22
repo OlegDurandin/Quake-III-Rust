@@ -15,7 +15,7 @@
 use crate::items::GItem;
 use crate::misc::bg_add_predictable_event_to_playerstate;
 use crate::*;
-use q3_shared::math::{PITCH, Vec3, angle_vectors, short_to_angle};
+use q3_shared::math::{PITCH, Vec3, angle_vectors_vm, short_to_angle};
 use q3_shared::state::{PlayerState, Trace, UserCmd};
 use q3_shared::surfaceflags::*;
 use q3_shared::{ENTITYNUM_NONE, ENTITYNUM_WORLD, com_printf};
@@ -1428,7 +1428,7 @@ impl<E: PmoveEnv + ?Sized> Pm<'_, '_, E> {
         // update the viewangles
         pm_update_view_angles(pm.ps, &pm.cmd);
 
-        (self.pml.forward, self.pml.right, self.pml.up) = angle_vectors(pm.ps.viewangles);
+        (self.pml.forward, self.pml.right, self.pml.up) = angle_vectors_vm(pm.ps.viewangles);
 
         if pm.cmd.upmove < 10 {
             // not holding jump
