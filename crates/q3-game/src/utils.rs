@@ -4,7 +4,7 @@
 #![allow(clippy::needless_range_loop)] // C index loops, kept for 1:1 reading
 
 use q3_bg::{CS_MODELS, CS_SHADERSTATE, CS_SOUNDS, ET_EVENTS, EV_EVENT_BIT1, EV_EVENT_BITS, EV_GENERAL_SOUND, MOD_TELEFRAG};
-use q3_shared::math::{Vec3, PITCH, YAW, angle_vectors};
+use q3_shared::math::{Vec3, PITCH, YAW, angle_vectors_vm};
 use q3_shared::state::tr_type;
 use q3_shared::{ENTITYNUM_MAX_NORMAL, ENTITYNUM_NONE, MAX_CLIENTS, MAX_GENTITIES, MAX_MODELS, MAX_QPATH, MAX_SOUNDS};
 
@@ -232,7 +232,7 @@ pub fn g_set_movedir(angles: &mut Vec3, movedir: &mut Vec3) {
     } else if *angles == VEC_DOWN {
         *movedir = MOVEDIR_DOWN;
     } else {
-        *movedir = angle_vectors(*angles).0;
+        *movedir = angle_vectors_vm(*angles).0;
     }
     *angles = Vec3::ZERO;
 }

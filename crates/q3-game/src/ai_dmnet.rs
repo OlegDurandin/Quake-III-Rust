@@ -37,7 +37,7 @@ use q3_botlib::ai::movement::{
     BotMoveResult, MOVE_WALK, MOVERESULT_BLOCKEDBYAVOIDSPOT, MOVERESULT_MOVEMENTVIEW, MOVERESULT_MOVEMENTVIEWSET,
     MOVERESULT_MOVEMENTWEAPON, MOVERESULT_SWIMVIEW, MOVERESULT_WAITING,
 };
-use q3_shared::math::{Vec3, angle_vectors};
+use q3_shared::math::{Vec3, angle_vectors_vm};
 use q3_shared::surfaceflags::{CONTENTS_LAVA, CONTENTS_PLAYERCLIP, CONTENTS_SLIME, CONTENTS_SOLID, CONTENTS_WATER, MASK_SHOT};
 
 /// `GFL_AIR`: goal flag for air goals (see be_ai_goal.h for the others).
@@ -396,7 +396,7 @@ pub fn bot_get_long_term_goal(g: &mut Game, imp: &mut dyn GameImport, bs: &mut B
                     });
                     if touch {
                         // if the followed client looks in the direction of this bot
-                        let (mut dir, _, _) = angle_vectors(entinfo.angles);
+                        let (mut dir, _, _) = angle_vectors_vm(entinfo.angles);
                         dir[2] = 0.0;
                         dir.normalize();
                         let mut dir2 = bs.origin - entinfo.origin;

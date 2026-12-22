@@ -11,7 +11,7 @@
 
 use q3_bg::*;
 use q3_shared::game::{SVF_NOCLIENT, SVF_USE_CURRENT_ORIGIN};
-use q3_shared::math::{PITCH, ROLL, Vec3, YAW, add_point_to_bounds, angle_to_short, angle_vectors, radius_from_bounds};
+use q3_shared::math::{PITCH, ROLL, Vec3, YAW, add_point_to_bounds, angle_to_short, angle_vectors_vm, radius_from_bounds};
 use q3_shared::state::{Trace, tr_type};
 use q3_shared::surfaceflags::CONTENTS_TRIGGER;
 use q3_shared::{ENTITYNUM_NONE, MAX_GENTITIES};
@@ -72,7 +72,7 @@ pub fn g_test_entity_position(g: &Game, imp: &mut dyn GameImport, ent: usize) ->
 
 /// `G_CreateRotationMatrix`.
 pub fn g_create_rotation_matrix(angles: Vec3) -> [Vec3; 3] {
-    let (forward, right, up) = angle_vectors(angles);
+    let (forward, right, up) = angle_vectors_vm(angles);
     [forward, -right, up]
 }
 

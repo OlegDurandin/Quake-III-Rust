@@ -349,6 +349,53 @@ pub fn vec_to_angles(v: Vec3) -> Vec3 {
     Vec3([-pitch, yaw, 0.0])
 }
 
+/// `vectoangles` as the retail QVMs compute it (q_math.c). The QVM atan2
+/// trap computes in double precision and returns a float. On macOS arm64,
+/// atan2f(0, -1) rounds one ULP lower, changing the network damageYaw for
+/// hits from directly behind.
+pub fn vec_to_angles_vm(v: Vec3) -> Vec3 {
+    let [x, y, z] = v.0;
+    if x == 0.0 && y == 0.0 {
+        return Vec3([if z > 0.0 { -90.0 } else { -270.0 }, 0.0, 0.0]);
+    }
+
+    let degrees = |y: f32, x: f32| {
+        let radians = f64::from(y).atan2(f64::from(x)) as f32;
+        let angle = radians * 180.0 / std::f32::consts::PI;
+        if angle < 0.0 { angle + 360.0 } else { angle }
+    };
+    let yaw = if x != 0.0 {
+        degrees(y, x)
+    } else if y > 0.0 {
+        90.0
+    } else {
+        270.0
+    };
+    let forward = (x * x + y * y).sqrt();
+    Vec3([-degrees(z, forward), yaw, 0.0])
+}
+
+/// `AngleVectors` as the retail game, cgame and ui QVMs compute it: q_math.c
+/// is compiled into each QVM, where lcc folds `M_PI*2 / 360` into a float
+/// constant and multiplies in float; only `sin` and `cos` are engine calls,
+/// which work in double and return a float. About one angle in ten gets a
+/// different radian value than the engine's [`angle_vectors`], which keeps
+/// the native C double product (collision, botlib, renderer).
+pub fn angle_vectors_vm(angles: Vec3) -> (Vec3, Vec3, Vec3) {
+    const DEG2RAD: f32 = (std::f64::consts::PI * 2.0 / 360.0) as f32;
+    let sc = |a: f32| {
+        let angle = f64::from(a * DEG2RAD);
+        (angle.sin() as f32, angle.cos() as f32)
+    };
+    let (sy, cy) = sc(angles[YAW]);
+    let (sp, cp) = sc(angles[PITCH]);
+    let (sr, cr) = sc(angles[ROLL]);
+    let forward = Vec3([cp * cy, cp * sy, -sp]);
+    let right = Vec3([-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp]);
+    let up = Vec3([cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp]);
+    (forward, right, up)
+}
+
 /// `AngleVectors`: returns (forward, right, up).
 pub fn angle_vectors(angles: Vec3) -> (Vec3, Vec3, Vec3) {
     // C: `angle = angles[i] * (M_PI*2 / 360)` with a double M_PI, stored in
@@ -439,6 +486,20 @@ pub fn angles_subtract(a: Vec3, b: Vec3) -> Vec3 {
 /// `AngleMod` / `AngleNormalize360`: `[0, 360)` in 16-bit steps.
 pub fn angle_mod(a: f32) -> f32 {
     (360.0 / 65536.0) * (((a as f64 * (65536.0 / 360.0)) as i32 & 65535) as f32)
+}
+
+/// `AngleMod` as the retail QVMs compute it: lcc folds `65536/360.0` into a
+/// float constant and multiplies in float, where the engine's [`angle_mod`]
+/// keeps the native C double product.
+pub fn angle_mod_vm(a: f32) -> f32 {
+    const SCALE: f32 = (65536.0f64 / 360.0) as f32;
+    (360.0 / 65536.0) * (((a * SCALE) as i32 & 65535) as f32)
+}
+
+/// `AngleNormalize180` as the retail QVMs compute it (see [`angle_mod_vm`]).
+pub fn angle_normalize_180_vm(a: f32) -> f32 {
+    let a = angle_mod_vm(a);
+    if a > 180.0 { a - 360.0 } else { a }
 }
 
 pub fn angle_normalize_360(a: f32) -> f32 {
@@ -788,6 +849,20 @@ mod tests {
         n.normalize();
         let p = Plane::new(n, 0.0);
         assert_eq!(p.box_on_side(Vec3([-1.0; 3]), Vec3([1.0; 3])), 3);
+    }
+
+    /// The QVM forms multiply by a float constant where the engine keeps
+    /// the C double product; a bot yaw and pitch from the retail replay
+    /// where the two disagree.
+    #[test]
+    fn vm_angles_round_like_the_qvm() {
+        let yaw = Vec3::new(0.0, 119.54773, 0.0);
+        assert_ne!(angle_vectors_vm(yaw).0, angle_vectors(yaw).0);
+        let square = Vec3::new(0.0, 90.0, 0.0);
+        assert_eq!(angle_vectors_vm(square).0, angle_vectors(square).0);
+        assert_eq!(angle_mod(-254.718), 360.0 / 65536.0 * 19167.0);
+        assert_eq!(angle_mod_vm(-254.718), 360.0 / 65536.0 * 19166.0);
+        assert_eq!(angle_normalize_180_vm(270.0), -90.0);
     }
 
     #[test]

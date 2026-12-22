@@ -22,7 +22,7 @@ use q3_botlib::ai::movement::{
     MOVE_CROUCH, MOVE_JUMP, MOVE_WALK, MOVERESULT_ONTOPOFOBSTACLE, RESULTTYPE_INSOLIDAREA,
 };
 use q3_botlib::ai::weapon::{DAMAGETYPE_RADIAL, WFL_FIRERELEASED};
-use q3_shared::math::{PITCH, Vec3, YAW, angle_mod, angle_vectors};
+use q3_shared::math::{PITCH, Vec3, YAW, angle_mod_vm, angle_vectors_vm};
 use q3_shared::state::EntityState;
 use q3_shared::strings::{atoi, clean_str, eq_nocase};
 use q3_shared::surfaceflags::*;
@@ -1321,8 +1321,8 @@ pub fn bot_same_team(g: &Game, bs: &BotState, entnum: i32) -> bool {
 /// `InFieldOfVision`.
 pub fn in_field_of_vision(viewangles: Vec3, fov: f32, mut angles: Vec3) -> bool {
     for i in 0..2 {
-        let angle = angle_mod(viewangles[i]);
-        angles[i] = angle_mod(angles[i]);
+        let angle = angle_mod_vm(viewangles[i]);
+        angles[i] = angle_mod_vm(angles[i]);
         let mut diff = angles[i] - angle;
         if angles[i] > angle {
             if diff > 180.0 {
@@ -1838,9 +1838,9 @@ pub fn bot_aim_at_enemy(g: &mut Game, imp: &mut dyn GameImport, bs: &mut BotStat
     bs.ideal_viewangles = vec_to_angles(dir);
     // take the weapon spread into account for lower skilled bots
     bs.ideal_viewangles[PITCH] += 6.0 * wi.vspread * crandom(g) * (1.0 - aim_accuracy);
-    bs.ideal_viewangles[PITCH] = angle_mod(bs.ideal_viewangles[PITCH]);
+    bs.ideal_viewangles[PITCH] = angle_mod_vm(bs.ideal_viewangles[PITCH]);
     bs.ideal_viewangles[YAW] += 6.0 * wi.hspread * crandom(g) * (1.0 - aim_accuracy);
-    bs.ideal_viewangles[YAW] = angle_mod(bs.ideal_viewangles[YAW]);
+    bs.ideal_viewangles[YAW] = angle_mod_vm(bs.ideal_viewangles[YAW]);
     // if the bots should be really challenging
     // if the bot is really accurate and has the enemy in view for some time
     if g.ai_dmq3.bot_challenge.integer != 0 && aim_accuracy > 0.9 && bs.enemysight_time < float_time(g) - 1.0 {
@@ -1909,7 +1909,7 @@ pub fn bot_check_attack(g: &mut Game, imp: &mut dyn GameImport, bs: &mut BotStat
     // get the start point shooting from
     let mut start = bs.origin;
     start[2] += bs.cur_ps.viewheight as f32;
-    let (forward, right, _) = angle_vectors(bs.viewangles);
+    let (forward, right, _) = angle_vectors_vm(bs.viewangles);
     start[0] += forward[0] * wi.offset[0] + right[0] * wi.offset[1];
     start[1] += forward[1] * wi.offset[0] + right[1] * wi.offset[1];
     start[2] += forward[2] * wi.offset[0] + right[2] * wi.offset[1] + wi.offset[2];
@@ -2008,9 +2008,9 @@ pub fn bot_map_scripts(g: &mut Game, imp: &mut dyn GameImport, bs: &mut BotState
         bs.ideal_viewangles = vec_to_angles(buttonorg - bs.eye);
         let aim_accuracy = imp.characteristic_bfloat(bs.character, CHARACTERISTIC_AIM_ACCURACY, 0.0, 1.0);
         bs.ideal_viewangles[PITCH] += 8.0 * crandom(g) * (1.0 - aim_accuracy);
-        bs.ideal_viewangles[PITCH] = angle_mod(bs.ideal_viewangles[PITCH]);
+        bs.ideal_viewangles[PITCH] = angle_mod_vm(bs.ideal_viewangles[PITCH]);
         bs.ideal_viewangles[YAW] += 8.0 * crandom(g) * (1.0 - aim_accuracy);
-        bs.ideal_viewangles[YAW] = angle_mod(bs.ideal_viewangles[YAW]);
+        bs.ideal_viewangles[YAW] = angle_mod_vm(bs.ideal_viewangles[YAW]);
         if in_field_of_vision(bs.viewangles, 20.0, bs.ideal_viewangles) {
             imp.ea_attack(bs.client);
         }
@@ -2028,7 +2028,7 @@ pub fn bot_set_movedir(angles: Vec3) -> Vec3 {
     } else if angles == VEC_DOWN {
         MOVEDIR_DOWN
     } else {
-        angle_vectors(angles).0
+        angle_vectors_vm(angles).0
     }
 }
 
@@ -2551,7 +2551,7 @@ pub fn bot_print_activate_goal_info(imp: &mut dyn GameImport, bs: &BotState, act
 /// `BotRandomMove`.
 pub fn bot_random_move(g: &mut Game, imp: &mut dyn GameImport, bs: &BotState, moveresult: &mut BotMoveResult) {
     let angles = Vec3([0.0, random(g) * 360.0, 0.0]);
-    let dir = angle_vectors(angles).0;
+    let dir = angle_vectors_vm(angles).0;
     imp.bot_move_in_direction(bs.ms, dir, 400.0, MOVE_WALK);
     moveresult.failure = 0;
     moveresult.movedir = dir;
@@ -2610,7 +2610,7 @@ pub fn bot_ai_blocked(
     // if no direction just take a random direction
     if hordir.normalize() < 0.1 {
         let angles = Vec3([0.0, 360.0 * random(g), 0.0]);
-        hordir = angle_vectors(angles).0;
+        hordir = angle_vectors_vm(angles).0;
     }
     let movetype = MOVE_WALK;
     // get the sideward vector

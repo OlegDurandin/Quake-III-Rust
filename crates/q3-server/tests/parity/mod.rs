@@ -86,12 +86,23 @@ fn place_actor(ctx: &mut Ctx<'_>, ci: usize, origin: Vec3) -> Q3Result<()> {
     ctx.link_entity(ci as i32)
 }
 
-fn replay(base: &Path, map: &str, mode: &str, bots: bool, backend: &str, home: &Path) -> Q3Result<Vec<Sample>> {
+#[allow(clippy::too_many_arguments)]
+fn replay(
+    base: &Path,
+    map: &str,
+    mode: &str,
+    bots: bool,
+    retail: bool,
+    backend: &str,
+    home: &Path,
+) -> Q3Result<Vec<Sample>> {
     std::fs::create_dir_all(home).unwrap();
     let mut vars = Cvars::new();
     for (k, v) in [
         ("vm_game", backend),
         ("test_gameInitSeed", "187"),
+        // the QVM ignores it; the native game keeps retail where ioq3 differs
+        ("test_retailRules", if retail { "1" } else { "0" }),
         ("sv_pure", "1"),
         ("dedicated", "1"),
         ("sv_maxclients", "3"),
@@ -440,25 +451,26 @@ fn retail_game_parity() -> Q3Result<()> {
             .unwrap()
             .as_nanos()
     ));
-    for (map, mode, bots, expected) in [
-        ("q3dm17", "0", false, "8e86f6716bb7405b7701a05b7d815578"),
-        ("q3dm6", "0", false, "56a146d5ebf959210556001fd9c7de2c"),
-        ("q3dm7", "0", false, "c5045bdfc1b09beac6c7ac646519b5b7"),
-        ("q3dm2", "0", false, "4b527a6f3fede8679f5a22f20a776ab2"),
-        ("q3dm19", "0", false, "d87e2b71655f8d3c99b32cd4b9a25927"),
-        ("train_route_test", "0", false, "b2bff6f1f105274780c0831922d543dd"),
-        ("q3ctf1", "4", false, "5dfffc9ee7559d9d8a4c1b559bba04ae"),
-        ("q3tourney3", "1", false, "52f0c4c2cb3ed9a63771e0654c107f16"),
-        ("q3dm17", "0", true, "34a7779017bf65a600e4262e79a7b857"),
+    for (map, mode, bots, retail, expected) in [
+        ("q3dm17", "0", false, false, "8e86f6716bb7405b7701a05b7d815578"),
+        ("q3dm6", "0", false, false, "56a146d5ebf959210556001fd9c7de2c"),
+        ("q3dm7", "0", false, false, "c5045bdfc1b09beac6c7ac646519b5b7"),
+        ("q3dm2", "0", false, false, "4b527a6f3fede8679f5a22f20a776ab2"),
+        ("q3dm19", "0", false, false, "d87e2b71655f8d3c99b32cd4b9a25927"),
+        ("train_route_test", "0", false, false, "b2bff6f1f105274780c0831922d543dd"),
+        ("q3ctf1", "4", false, false, "5dfffc9ee7559d9d8a4c1b559bba04ae"),
+        ("q3tourney3", "1", false, false, "52f0c4c2cb3ed9a63771e0654c107f16"),
+        ("q3dm17", "0", true, false, "cc59d69ccadfbbc785ff7ee28ea90bba"),
+        ("q3dm17", "0", true, true, "500e1da5454884761a66bb4693080da3"),
     ] {
-        let home = root.join(format!("{map}-{bots}"));
-        let a = replay(&base, map, mode, bots, "2", &home.join("qvm"))?;
-        let control = replay(&base, map, mode, bots, "2", &home.join("control"))?;
+        let home = root.join(format!("{map}-{bots}-{retail}"));
+        let a = replay(&base, map, mode, bots, retail, "2", &home.join("qvm"))?;
+        let control = replay(&base, map, mode, bots, retail, "2", &home.join("control"))?;
         let repeat = differences(&a, &control);
         assert!(repeat.iter().all(|d| d == "equal"), "{map} QVM control {repeat:?}");
         drop(control);
-        let b = replay(&base, map, mode, bots, "0", &home.join("native"))?;
-        let control = replay(&base, map, mode, bots, "0", &home.join("native-control"))?;
+        let b = replay(&base, map, mode, bots, retail, "0", &home.join("native"))?;
+        let control = replay(&base, map, mode, bots, retail, "0", &home.join("native-control"))?;
         let repeat = differences(&b, &control);
         assert!(repeat.iter().all(|d| d == "equal"), "{map} native control {repeat:?}");
         drop(control);
@@ -490,11 +502,11 @@ fn retail_game_parity() -> Q3Result<()> {
             "snapshots",
             "bot usercmd",
         ];
-        eprintln!("PARITY {map} bots={bots}");
+        eprintln!("PARITY {map} bots={bots} retail={retail}");
         for (stream, difference) in streams.iter().zip(differences(&a, &b)) {
             eprintln!("  {stream}: {difference}");
         }
-        assert_eq!(digest, expected, "changed retail delta on {map} bots={bots}");
+        assert_eq!(digest, expected, "changed retail delta on {map} bots={bots} retail={retail}");
     }
     std::fs::remove_dir_all(root).unwrap();
     Ok(())

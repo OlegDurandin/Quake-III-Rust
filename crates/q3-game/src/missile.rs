@@ -141,14 +141,14 @@ pub fn g_missile_impact(g: &mut Game, imp: &mut dyn GameImport, ent: usize, trac
             let or = imp.gentity(other).r;
             v = or.current_origin + (or.mins + or.maxs) * 0.5;
 
-            snap_vector_towards(&mut v, tr_base); // save net bandwidth
+            snap_vector_towards(&mut v, tr_base, g.retail_rules); // save net bandwidth
         } else {
             v = trace.endpos;
             crate::utils::g_add_event(g, imp, nent, EV_MISSILE_MISS, dir_to_byte(trace.plane.normal));
             g.ents[ent].enemy = None;
         }
 
-        snap_vector_towards(&mut v, tr_base); // save net bandwidth
+        snap_vector_towards(&mut v, tr_base, g.retail_rules); // save net bandwidth
 
         g.ents[nent].free_after_event = true;
         // change over to a normal entity right at the point of impact
@@ -195,7 +195,7 @@ pub fn g_missile_impact(g: &mut Game, imp: &mut dyn GameImport, ent: usize, trac
     imp.gentity_mut(ent).s.e_type = ET_GENERAL;
 
     let tr_base = imp.gentity(ent).s.pos.tr_base;
-    snap_vector_towards(&mut trace.endpos, tr_base); // save net bandwidth
+    snap_vector_towards(&mut trace.endpos, tr_base, g.retail_rules); // save net bandwidth
 
     crate::utils::g_set_origin(imp, ent, trace.endpos);
 

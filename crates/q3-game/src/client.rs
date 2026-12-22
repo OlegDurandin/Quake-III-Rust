@@ -381,10 +381,25 @@ pub fn set_client_view_angle(g: &mut Game, imp: &mut dyn GameImport, ent: usize,
 /// `respawn` (ioq3 `ClientRespawn`).
 ///
 /// ioq3 fix: the teleport-in effect is made by `ClientSpawn` (only when
-/// the client really enters the world), not here.
+/// the client really enters the world), not here; `Game::retail_rules`
+/// keeps the retail event after `ClientSpawn`.
 pub fn respawn(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Result<()> {
     copy_to_body_que(g, imp, ent)?;
-    client_spawn(g, imp, ent)
+    client_spawn(g, imp, ent)?;
+    if g.retail_rules {
+        retail_teleport_in(g, imp, ent)?;
+    }
+    Ok(())
+}
+
+/// The retail teleport-in effect after `ClientSpawn` in `respawn` and
+/// `ClientBegin` (`Game::retail_rules`).
+fn retail_teleport_in(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Result<()> {
+    let client = imp.gentity(ent).s.client_num;
+    let origin = imp.player_state(client as usize).origin;
+    let tent = crate::utils::g_temp_entity(g, imp, origin, EV_PLAYER_TELEPORT_IN)?;
+    imp.gentity_mut(tent).s.client_num = client;
+    Ok(())
 }
 
 /// `TeamCount`: number of players on a team.
@@ -712,7 +727,8 @@ pub fn client_connect(
 /// ready to be placed into the level. This will happen every level load,
 /// and on transition between teams, but doesn't happen on respawns.
 ///
-/// ioq3 fix: the teleport-in effect moved to `ClientSpawn`.
+/// ioq3 fix: the teleport-in effect moved to `ClientSpawn`, except under
+/// `Game::retail_rules`.
 pub fn client_begin(g: &mut Game, imp: &mut dyn GameImport, client_num: usize) -> Q3Result<()> {
     let ent = client_num;
     let client = client_num;
@@ -741,6 +757,9 @@ pub fn client_begin(g: &mut Game, imp: &mut dyn GameImport, client_num: usize) -
     // locate ent at a spawn point
     client_spawn(g, imp, ent)?;
 
+    if g.retail_rules && g.clients[client].sess.session_team != TEAM_SPECTATOR {
+        retail_teleport_in(g, imp, ent)?;
+    }
     if g.clients[client].sess.session_team != TEAM_SPECTATOR && g.cv.g_gametype.integer != GT_TOURNAMENT {
         let msg = format!("print \"{}^7 entered the game\n\"", g.clients[client].pers.netname);
         imp.send_server_command(None, &msg);
@@ -949,10 +968,12 @@ pub fn client_spawn(g: &mut Game, imp: &mut dyn GameImport, ent: usize) -> Q3Res
             let origin = imp.player_state(client).origin;
             imp.gentity_mut(ent).r.current_origin = origin;
 
-            let tent = crate::utils::g_temp_entity(g, imp, origin, EV_PLAYER_TELEPORT_IN)?;
-            // ClientSpawn emits the ioq3 event before the first conversion of
-            // playerState to entityState. The latter still holds zero on first join.
-            imp.gentity_mut(tent).s.client_num = index as i32;
+            if !g.retail_rules {
+                let tent = crate::utils::g_temp_entity(g, imp, origin, EV_PLAYER_TELEPORT_IN)?;
+                // ClientSpawn emits the ioq3 event before the first conversion of
+                // playerState to entityState. The latter still holds zero on first join.
+                imp.gentity_mut(tent).s.client_num = index as i32;
+            }
 
             imp.link_entity(ent);
         }

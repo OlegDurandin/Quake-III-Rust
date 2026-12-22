@@ -48,6 +48,7 @@ in the overall first frame.
 | q3ctf1 capture | 242 | 32 | 32 | 32 | 32 | 32 |
 | q3tourney3 duel | 242 | 1 | 24 | 24 | 181 | 24 |
 | q3dm17 Sarge | 242 | 1 | 1 | 8 | 8 | 8 |
+| q3dm17 Sarge, retail rules | 242 | — | — | — | — | — |
 
 ## Causes
 
@@ -57,7 +58,33 @@ in the overall first frame.
 - Team_TouchOurFlag excludes the capturing client from assist awards in ioquake3. An early capture triggers the retail self-assist. At frame 32 the reward flags differ, and at frame 42 the scores command reports six points in retail versus five in Rust.
 - G_AddBot emits the skill string with ioquake3 formatting. The retail QVM formatter produces four leading spaces before 3.00. This propagates into the bot configstring, server command and log at frame 1. BotInputToUserCommand scales movement to the largest component in ioquake3. At frame 8 the first different command has identical view angles but forward/right movement of -35/121 in retail and -36/127 in native. Later bot decisions are on different trajectories.
 
+## Bots under the retail rules
+
+The last scenario sets `test_retailRules 1`, which only the native game
+reads (`Game::retail_rules`). It keeps the retail behaviour at the four ioq3
+fixes above that change what a bot match sends: the `%5.2f` skill text of the
+QVM formatter, BotInputToUserCommand's truncated and wrapping movement, the
+integer cast of SnapVectorTowards and the teleport-in event after
+ClientSpawn. Play never sets it. With these four kept, every stream of the
+Sarge match is equal to the retail QVM for all 242 samples: the bot's
+movement, aim, weapon choice, rocket shots and the usercmd it builds each
+frame.
+
+The run first showed two porting errors, now fixed for play too.
+q_math.c is compiled into the retail QVMs, where lcc folds `M_PI*2/360` and
+`65536/360.0` into float constants and multiplies in float; only sin, cos,
+atan2 and sqrt are engine calls. The port computed AngleVectors and
+AngleMod with the double products of the engine's native C build. About one
+angle in ten got a different radian value. BotCheckAttack's muzzle point was
+one ULP off at frame 31, and Sarge's position at frame 74. The game, the bot
+AI and pmove now use `angle_vectors_vm`, `angle_mod_vm` and
+`vec_to_angles_vm` from q3-shared. The engine side (collision, botlib,
+renderer) keeps the double forms. The human-only scenarios keep their
+digests.
+
 Across the seven non-CTF human-only runs, configstrings, reliable commands
 and the game log match byte for byte. CTF differs only in the reliable
 scoreboard among those three streams. The scripts sample a fixed seed and
-route and do not exhaust item interactions, bot decisions or tournament rules.
+route and do not exhaust item interactions, bot decisions or tournament rules:
+the bot scenario is one bot on one map for twelve seconds, without team play,
+chat or orders.

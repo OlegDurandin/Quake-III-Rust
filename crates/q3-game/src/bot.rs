@@ -485,6 +485,27 @@ fn set_key(imp: &mut dyn GameImport, info: &mut String, key: &str, value: &str) 
     }
 }
 
+/// `AddFloat` of the retail QVM's bg_lib.c `vsprintf`, kept for
+/// `Game::retail_rules`: the width pads only the digits before the point,
+/// and the fraction digits are cut off rather than rounded.
+fn retail_float(v: f32, width: usize, prec: usize) -> String {
+    let mut fval = v.abs();
+    let mut text = (fval as i32).to_string();
+    if v < 0.0 {
+        text.insert(0, '-');
+    }
+    let mut out = format!("{text:>width$}");
+    if prec > 0 {
+        out.push('.');
+        for _ in 0..prec {
+            fval -= fval as i32 as f32;
+            fval *= 10.0;
+            out.push(char::from(b'0' + (fval as i32 % 10) as u8));
+        }
+    }
+    out
+}
+
 /// `G_AddBot`.
 ///
 /// ioq3 fixes: the client slot is allocated first and freed again
@@ -567,7 +588,9 @@ fn g_add_bot(
     set_key(imp, &mut userinfo, "name", botname);
     set_key(imp, &mut userinfo, "rate", "25000");
     set_key(imp, &mut userinfo, "snaps", "20");
-    set_key(imp, &mut userinfo, "skill", &format!("{skill:.2}"));
+    // ioq3 prints `%.2f`; the retail QVM's formatter pads `%5.2f`
+    let skill_text = if g.retail_rules { retail_float(skill, 5, 2) } else { format!("{skill:.2}") };
+    set_key(imp, &mut userinfo, "skill", &skill_text);
 
     if (1.0..2.0).contains(&skill) {
         set_key(imp, &mut userinfo, "handicap", "50");
@@ -836,3 +859,16 @@ pub fn g_init_bots(g: &mut Game, imp: &mut dyn GameImport, restart: bool) -> Q3R
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::retail_float;
+
+    /// The retail QVM pads only the integer digits and cuts the fraction.
+    #[test]
+    fn retail_skill_text() {
+        assert_eq!(retail_float(3.0, 5, 2), "    3.00");
+        assert_eq!(retail_float(4.5, 5, 2), "    4.50");
+        assert_eq!(retail_float(-1.25, 1, 2), "-1.25");
+        assert_eq!(retail_float(2.999, 5, 2), "    2.99");
+    }
+}
