@@ -15,9 +15,9 @@
 ошибок и уязвимостей из [ioquake3](https://github.com/ioquake/ioq3) учитываются
 там, где они применимы.
 
-Игровых данных в проекте нет. Чтобы играть или запускать тесты, которым нужны
-данные, нужны retail-архивы `baseq3` (`pak0.pk3` … `pak8.pk3`) из вашей копии
-игры.
+Для игры и части тестов нужны архивы `pak0.pk3`–`pak8.pk3` из вашей копии
+Quake III Arena. Они хранятся отдельно от движка.
+См. [инструкцию по подключению архивов](#игровые-данные).
 
 ## Почему Rust
 
@@ -119,6 +119,41 @@ bash tools/map/compile-map.sh mymap.map
 ```
 
 ## Запуск
+
+### Игровые данные
+
+Используйте `pak0.pk3`–`pak8.pk3` из своей копии Quake III Arena.
+Если архивы уже есть, переходите к запуску ниже. При наличии доступа можно
+восстановить их из приватной резервной копии [Quake-III-maps](https://github.com/OlegDurandin/Quake-III-maps).
+
+Нужны доступ к приватному репозиторию, SSH-ключ для GitHub и
+[Git LFS](https://git-lfs.com/) (на macOS с Homebrew выполните `brew install git-lfs`).
+Выполните команды из корня **Quake-III-Rust**. Данные появятся в соседнем каталоге.
+
+```sh
+git lfs install
+git clone git@github.com:OlegDurandin/Quake-III-maps.git ../Quake-III-maps
+git -C ../Quake-III-maps lfs pull
+git -C ../Quake-III-maps lfs fsck
+```
+
+Если репозиторий с данными уже есть, обновите его из того же каталога движка.
+
+```sh
+git -C ../Quake-III-maps pull --ff-only
+git -C ../Quake-III-maps lfs pull
+```
+
+Запустите игру из **Quake-III-Rust**. В `fs_basepath` укажите **родительский каталог**
+для `baseq3/`. Движок сам добавляет `baseq3` к пути.
+
+```sh
+cargo run --release -p quake3 --bin quake3 -- +set fs_basepath "$PWD/../Quake-III-maps"
+```
+
+Для запуска из Finder на macOS скопируйте только `pak0.pk3`–`pak8.pk3` из
+`../Quake-III-maps/baseq3/` в `~/Library/Application Support/Quake3/baseq3/`.
+Сохраните имеющиеся настройки и файлы `zz_*.pk3`.
 
 ### macOS на Apple Silicon
 

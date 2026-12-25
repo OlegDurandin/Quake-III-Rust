@@ -16,6 +16,7 @@ function each piece comes from. Bug and security fixes from
 
 No game data is included. To play or run the data-dependent tests you need the
 retail `baseq3` paks (`pak0.pk3` … `pak8.pk3`) from your own copy of the game.
+See [Game data](#game-data) for setup instructions.
 
 ## Why Rust
 
@@ -115,6 +116,41 @@ bash tools/map/compile-map.sh mymap.map
 ```
 
 ## Running
+
+### Game data
+
+Use `pak0.pk3` through `pak8.pk3` from your own copy of Quake III Arena.
+If you already have them, skip to the launch instructions below. The private
+[Quake-III-maps](https://github.com/OlegDurandin/Quake-III-maps) backup is optional.
+
+You need access to the private repository, a GitHub SSH key and
+[Git LFS](https://git-lfs.com/) (`brew install git-lfs` on macOS with Homebrew).
+Run these commands from the **Quake-III-Rust** root to clone the data alongside it.
+
+```sh
+git lfs install
+git clone git@github.com:OlegDurandin/Quake-III-maps.git ../Quake-III-maps
+git -C ../Quake-III-maps lfs pull
+git -C ../Quake-III-maps lfs fsck
+```
+
+If you already have the clone, update it from the same engine directory.
+
+```sh
+git -C ../Quake-III-maps pull --ff-only
+git -C ../Quake-III-maps lfs pull
+```
+
+Launch the game from **Quake-III-Rust**. Set `fs_basepath` to the **parent**
+of `baseq3/`. The engine appends `baseq3` automatically.
+
+```sh
+cargo run --release -p quake3 --bin quake3 -- +set fs_basepath "$PWD/../Quake-III-maps"
+```
+
+For a Finder launch on macOS, copy only `pak0.pk3` through `pak8.pk3` from
+`../Quake-III-maps/baseq3/` into `~/Library/Application Support/Quake3/baseq3/`.
+Keep any existing settings and `zz_*.pk3` files in place.
 
 ### macOS on Apple Silicon
 
